@@ -120,6 +120,89 @@ def extract_parameters(js_content: str) -> List[str]:
     return sorted(list(params))
 
 
+def categorize_js_parameter(param_name: str) -> Dict[str, str]:
+    """
+    Infers the vulnerability testing context and suggested attack suite
+    for a JavaScript-discovered parameter name based on semantic naming conventions.
+    Links JS miner discoveries directly to targeted Fuzzer Payload Vault vectors.
+    """
+    p = (param_name or "").strip().lower()
+
+    # 1. Open Redirect & SSRF
+    if re.search(r'^(?:redirect|redirect_uri|return_to|next|url|dest|destination|target|out|callback|continue|endpoint|link|to|uri|domain)$', p) or 'redirect' in p:
+        return {
+            "name": param_name,
+            "param_context": "URL_REDIRECT",
+            "suggested_vuln": "SSRF / Open Redirect",
+            "priority": "HIGH"
+        }
+
+    # 2. Server-Side Template Injection (SSTI)
+    if re.search(r'^(?:template|tpl|view|render|theme|layout|snippet|include)$', p) or 'template' in p:
+        return {
+            "name": param_name,
+            "param_context": "CODE_TEMPLATE",
+            "suggested_vuln": "Server-Side Template Injection (SSTI)",
+            "priority": "HIGH"
+        }
+
+    # 3. Path Traversal & Local File Inclusion (LFI)
+    if (
+        re.search(r'^(?:file|path|filepath|doc|document|folder|dir|download|filename|attachment|read|load)$', p)
+        or ('file' in p and 'profile' not in p)
+        or any(k in p for k in ('path', 'filepath', 'folder', 'download', 'filename', 'document'))
+    ):
+        return {
+            "name": param_name,
+            "param_context": "PATH_FILE",
+            "suggested_vuln": "Path Traversal / Local File Inclusion (LFI)",
+            "priority": "HIGH"
+        }
+
+    # 4. OS Command Injection
+    if re.search(r'^(?:cmd|exec|command|run|ping|eval|process|shell|host|ip)$', p):
+        return {
+            "name": param_name,
+            "param_context": "COMMAND",
+            "suggested_vuln": "OS Command Injection",
+            "priority": "CRITICAL"
+        }
+
+    # 5. Broken Object Level Authorization (BOLA/IDOR)
+    if re.search(r'^(?:id|uid|user_id|userId|account_id|accountId|org_id|orgId|uuid|guid|tenant_id|order_id|invoice_id)$', p) or p.endswith('_id') or (p.endswith('id') and len(p) <= 6):
+        return {
+            "name": param_name,
+            "param_context": "NUMERIC",
+            "suggested_vuln": "Broken Object Level Authorization (BOLA/IDOR)",
+            "priority": "HIGH"
+        }
+
+    # 6. SQL Injection & Search Filter
+    if re.search(r'^(?:q|query|search|filter|sort|order|by|keyword|find|category|group)$', p):
+        return {
+            "name": param_name,
+            "param_context": "STRING",
+            "suggested_vuln": "SQL Injection (SQLi)",
+            "priority": "MEDIUM"
+        }
+
+    # 7. Mass Assignment & Privilege Escalation
+    if re.search(r'^(?:role|admin|is_admin|isAdmin|privilege|verified|status|group|tier)$', p):
+        return {
+            "name": param_name,
+            "param_context": "JSON_OBJECT",
+            "suggested_vuln": "Mass Assignment / Privilege Escalation",
+            "priority": "HIGH"
+        }
+
+    return {
+        "name": param_name,
+        "param_context": "STRING",
+        "suggested_vuln": "Generic Fuzzing",
+        "priority": "LOW"
+    }
+
+
 def extract_secrets(js_content: str) -> List[Dict[str, Any]]:
     """Identifies sensitive credentials and leaked API keys with line locations."""
     findings: List[Dict[str, Any]] = []
@@ -441,6 +524,7 @@ async def mine_javascript(
 
     final_routes = sorted(list(routes))
     final_params = sorted(list(params))
+    categorized_params = [categorize_js_parameter(p) for p in final_params]
 
     # Optional Auto-Registration into Target Knowledge Graph & Database Findings
     if auto_register:
@@ -468,7 +552,7 @@ async def mine_javascript(
                             host=ep_host,
                             url=full_endpoint_url,
                             method="GET",
-                            parameters=final_params[:10] if final_params else [],
+                            parameters=final_params[:15] if final_params else [],
                             tested_status="UNTESTED",
                             notes=f"Discovered via JS Recon Miner ({source_url or 'inline_script'})"
                         )
@@ -518,6 +602,7 @@ async def mine_javascript(
         "source_url": source_url or "inline_content",
         "endpoints_found": final_routes,
         "parameters_found": final_params,
+        "categorized_parameters": categorized_params,
         "secrets_leaked": [
             {
                 "title": s["title"],

@@ -8,6 +8,9 @@ rewrite payloads, strip security controls, or return synthetic mock responses wi
 import os
 import re
 import json
+import time
+import uuid
+import random
 import fnmatch
 from datetime import datetime, timezone
 from typing import Dict, Any, List, Optional, Tuple
@@ -35,6 +38,41 @@ def _match_pattern(pattern: str, text: str, is_regex: bool = False) -> bool:
     if "*" in pattern or "?" in pattern:
         return fnmatch.fnmatch(text.lower(), pattern.lower())
     return pattern.lower() in text.lower()
+
+
+def evaluate_dynamic_variables(template: str) -> str:
+    """
+    Evaluates dynamic runtime tokens in Match & Replace values:
+    - {{TIMESTAMP}}: Current Unix epoch in milliseconds
+    - {{UUID}}: Cryptographically random UUID4 string
+    - {{RANDOM_IP}}: Random public IPv4 address
+    - {{RANDOM_INT:min:max}}: Random integer in range [min, max]
+    """
+    if not template or not isinstance(template, str) or "{{" not in template:
+        return template
+
+    res = template
+
+    if "{{TIMESTAMP}}" in res:
+        res = res.replace("{{TIMESTAMP}}", str(int(time.time() * 1000)))
+
+    if "{{UUID}}" in res:
+        res = res.replace("{{UUID}}", str(uuid.uuid4()))
+
+    if "{{RANDOM_IP}}" in res:
+        rand_ip = f"{random.randint(11, 220)}.{random.randint(1, 254)}.{random.randint(1, 254)}.{random.randint(1, 254)}"
+        res = res.replace("{{RANDOM_IP}}", rand_ip)
+
+    def _replace_rand_int(m):
+        try:
+            low = int(m.group(1))
+            high = int(m.group(2))
+            return str(random.randint(low, high))
+        except Exception:
+            return m.group(0)
+
+    res = re.sub(r'\{\{RANDOM_INT:([0-9]+):([0-9]+)\}\}', _replace_rand_int, res)
+    return res
 
 
 def reload_interception_rules():
@@ -216,6 +254,7 @@ def apply_request_rules(
         action_target = rule.get("action_target", "")
         action_value = rule.get("action_value", "")
         action_extra = rule.get("action_extra", {})
+        effective_val = evaluate_dynamic_variables(action_value)
 
         if action_type == "MOCK_RESPONSE" or rule_type == "MOCK":
             # Return synthetic mock response immediately
@@ -232,7 +271,7 @@ def apply_request_rules(
             mock_res = {
                 "status_code": status_code,
                 "headers": mock_headers,
-                "body": action_value or '{"status": "mocked", "message": "Synthetic response by Proxsynth Interception Rule"}'
+                "body": effective_val or '{"status": "mocked", "message": "Synthetic response by Proxsynth Interception Rule"}'
             }
             return True, mod_method, mod_url, mod_headers, mod_body, mock_res
 
@@ -243,7 +282,7 @@ def apply_request_rules(
                 keys_to_remove = [k for k in mod_headers if k.lower() == target_lower]
                 for k in keys_to_remove:
                     del mod_headers[k]
-                mod_headers[action_target] = action_value
+                mod_headers[action_target] = effective_val
 
         elif action_type == "REMOVE_HEADER":
             if action_target:
@@ -255,16 +294,16 @@ def apply_request_rules(
         elif action_type == "REPLACE_BODY":
             if action_target and mod_body:
                 try:
-                    mod_body = re.sub(action_target, action_value, mod_body)
+                    mod_body = re.sub(action_target, effective_val, mod_body)
                 except Exception:
-                    mod_body = mod_body.replace(action_target, action_value)
+                    mod_body = mod_body.replace(action_target, effective_val)
 
         elif action_type == "REWRITE_URL":
             if action_target:
                 try:
-                    mod_url = re.sub(action_target, action_value, mod_url)
+                    mod_url = re.sub(action_target, effective_val, mod_url)
                 except Exception:
-                    mod_url = mod_url.replace(action_target, action_value)
+                    mod_url = mod_url.replace(action_target, effective_val)
 
     return False, mod_method, mod_url, mod_headers, mod_body, None
 
@@ -305,6 +344,7 @@ def apply_response_rules(
         action_type = rule.get("action_type", "")
         action_target = rule.get("action_target", "")
         action_value = rule.get("action_value", "")
+        effective_val = evaluate_dynamic_variables(action_value)
 
         if action_type == "REMOVE_HEADER":
             if action_target:
@@ -319,13 +359,76 @@ def apply_response_rules(
                 for k in list(mod_headers.keys()):
                     if k.lower() == t_lower:
                         del mod_headers[k]
-                mod_headers[action_target] = action_value
+                mod_headers[action_target] = effective_val
 
         elif action_type == "REPLACE_BODY":
             if action_target and mod_body:
                 try:
-                    mod_body = re.sub(action_target, action_value, mod_body)
+                    mod_body = re.sub(action_target, effective_val, mod_body)
                 except Exception:
-                    mod_body = mod_body.replace(action_target, action_value)
+                    mod_body = mod_body.replace(action_target, effective_val)
 
     return mod_status, mod_headers, mod_body
+
+
+def apply_waf_evasion_preset(preset_name: str, project: str = "default") -> List[Dict[str, Any]]:
+    """
+    Applies built-in WAF evasion presets as active SQLite Match & Replace rules:
+    - 'WAF_IP_BYPASS': Spoofs trusted internal loopback IP headers (X-Forwarded-For, X-Real-IP, etc.)
+    - 'DROP_CACHE_CONTROL': Strips client-side caching headers to force backend re-computation
+    """
+    p_name = (preset_name or "").strip().upper()
+    proj = (project or "default").strip().lower()
+    created_rules = []
+
+    if p_name in ["WAF_IP_BYPASS", "WAF_BYPASS", "IP_SPOOF"]:
+        headers = [
+            ("X-Forwarded-For", "127.0.0.1"),
+            ("X-Originating-IP", "127.0.0.1"),
+            ("X-Real-IP", "127.0.0.1"),
+            ("X-Remote-IP", "127.0.0.1"),
+            ("X-Client-IP", "127.0.0.1")
+        ]
+        for idx, (hk, hv) in enumerate(headers, 1):
+            rule = add_interception_rule(
+                name=f"WAF Bypass IP Spoof: {hk}",
+                rule_type="REQUEST",
+                match_url="*",
+                match_method="*",
+                action_type="REPLACE_HEADER",
+                action_target=hk,
+                action_value=hv,
+                project=proj,
+                priority=5 + idx,
+                enabled=True
+            )
+            created_rules.append(rule)
+
+    elif p_name in ["DROP_CACHE_CONTROL", "CACHE_BYPASS", "NO_CACHE"]:
+        rule1 = add_interception_rule(
+            name="WAF Bypass Cache: Force No-Cache",
+            rule_type="REQUEST",
+            match_url="*",
+            match_method="*",
+            action_type="REPLACE_HEADER",
+            action_target="Cache-Control",
+            action_value="no-cache, no-store, must-revalidate",
+            project=proj,
+            priority=5,
+            enabled=True
+        )
+        rule2 = add_interception_rule(
+            name="WAF Bypass Cache: Remove If-None-Match",
+            rule_type="REQUEST",
+            match_url="*",
+            match_method="*",
+            action_type="REMOVE_HEADER",
+            action_target="If-None-Match",
+            action_value="",
+            project=proj,
+            priority=6,
+            enabled=True
+        )
+        created_rules.extend([rule1, rule2])
+
+    return created_rules

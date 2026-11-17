@@ -30,6 +30,7 @@ POWER_MODE_TOOLS: Set[str] = {
     # Essential Project Workspace Context & Security Harness Manifest
     "set_active_project",
     "get_active_project",
+    "proxsynth_get_proxy_env",
     "get_tool_harness_manifest",
 }
 
@@ -48,6 +49,7 @@ HEXAGON_MODE_TOOLS: Set[str] = {
     # Essential Project Workspace Context & Security Harness Manifest
     "set_active_project",
     "get_active_project",
+    "proxsynth_get_proxy_env",
     "get_tool_harness_manifest",
     "proxsynth_compress_context",
     "proxsynth_harness_state",
@@ -55,9 +57,10 @@ HEXAGON_MODE_TOOLS: Set[str] = {
 
 
 TOOL_PERMS: Dict[str, Dict[str, Any]] = {
-    # 1. Project Context & Workspace (2 tools)
+    # 1. Project Context & Workspace (3 tools)
     "set_active_project": {"read_only": False, "destructive": False, "category": "context"},
     "get_active_project": {"read_only": True, "destructive": False, "category": "context"},
+    "proxsynth_get_proxy_env": {"read_only": True, "destructive": False, "category": "context"},
 
     # 2. HTTP Traffic & Inspection (8 tools)
     "send_http_request": {"read_only": False, "destructive": False, "category": "traffic"},

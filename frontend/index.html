@@ -98,6 +98,25 @@
     .glow-amber {
       box-shadow: 0 0 12px rgba(245, 158, 11, 0.3);
     }
+
+    /* Polish per make-interfaces-feel-better */
+    .tabular-nums, .ds-nav__count, [font-variant-numeric~="tabular-nums"], td, th, .metric-val {
+      font-variant-numeric: tabular-nums;
+    }
+
+    button:not([disabled]), .btn-interactive:not([disabled]) {
+      transition: transform 75ms cubic-bezier(0, 0, 0.2, 1), background-color 150ms ease, border-color 150ms ease, opacity 150ms ease;
+    }
+
+    button:not([disabled]):active, .btn-interactive:not([disabled]):active {
+      transform: scale(0.96);
+    }
+
+    button[disabled], button:disabled {
+      transform: none !important;
+      cursor: not-allowed;
+      opacity: 0.5;
+    }
   </style>
 </head>
 
@@ -1355,10 +1374,27 @@
                 <template x-for="finding in selectedLogDetail.findings" :key="finding.id">
                   <div class="p-4 rounded-lg bg-[#0B0F17] border space-y-3"
                     :class="finding.severity === 'CRITICAL' || finding.severity === 'HIGH' ? 'border-rose-800/80 glow-rose' : 'border-amber-800/60'">
-                    <div class="flex items-center justify-between">
-                      <span class="px-2 py-0.5 rounded text-[10px] font-bold"
-                        :class="finding.severity === 'CRITICAL' || finding.severity === 'HIGH' ? 'bg-rose-950 text-rose-300' : 'bg-amber-950 text-amber-300'"
-                        x-text="finding.severity"></span>
+                    <div class="flex items-center justify-between flex-wrap gap-2">
+                      <div class="flex items-center space-x-2">
+                        <span class="px-2 py-0.5 rounded text-[10px] font-bold"
+                          :class="finding.severity === 'CRITICAL' || finding.severity === 'HIGH' ? 'bg-rose-950 text-rose-300' : 'bg-amber-950 text-amber-300'"
+                          x-text="finding.severity"></span>
+                        <template x-if="finding.verification_status === 'VERIFIED_BY_ORACLE'">
+                          <span class="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-950/90 text-emerald-300 border border-emerald-500/80 shadow-[0_0_8px_rgba(16,185,129,0.3)] inline-flex items-center space-x-1">
+                            <span x-text="'🛡️ VERIFIED BY ' + (finding.oracle_name || 'ORACLE')"></span>
+                          </span>
+                        </template>
+                        <template x-if="finding.verification_status === 'FALSE_POSITIVE'">
+                          <span class="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-900 text-slate-400 border border-slate-700 inline-flex items-center space-x-1">
+                            <span>❌ REJECTED (FALSE POSITIVE)</span>
+                          </span>
+                        </template>
+                        <template x-if="!finding.verification_status || finding.verification_status === 'UNVERIFIED'">
+                          <span class="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-950/70 text-amber-300 border border-amber-700/60 inline-flex items-center space-x-1">
+                            <span>⚠️ UNCONFIRMED CANDIDATE</span>
+                          </span>
+                        </template>
+                      </div>
                       <h4 class="text-sm font-bold text-slate-100 flex-1 ml-2" x-text="finding.title"></h4>
                     </div>
                     <p class="text-xs text-slate-300" x-text="finding.description"></p>
@@ -5271,9 +5307,21 @@
                       <td class="px-3 py-2.5 font-bold text-slate-200" x-text="f.title"></td>
                       <td class="px-3 py-2.5 text-slate-400 text-[11px]" x-text="f.category"></td>
                       <td class="px-3 py-2.5">
-                        <span class="px-1.5 py-0.5 rounded text-[10px] font-bold"
-                          :class="f.flag_status === 'CONFIRMED' ? 'bg-rose-950/80 text-rose-400 border border-rose-700' : 'bg-slate-900 text-slate-400'"
-                          x-text="f.flag_status"></span>
+                        <template x-if="f.verification_status === 'VERIFIED_BY_ORACLE' || f.flag_status === 'CONFIRMED'">
+                          <span class="px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-950 text-emerald-300 border border-emerald-600 shadow-[0_0_8px_rgba(16,185,129,0.3)] inline-flex items-center space-x-1" :title="f.oracle_name ? 'Verified by ' + f.oracle_name : 'Verified by Oracle'">
+                            <span>🛡️ VERIFIED</span>
+                          </span>
+                        </template>
+                        <template x-if="f.verification_status === 'FALSE_POSITIVE' || f.flag_status === 'FALSE_POSITIVE'">
+                          <span class="px-1.5 py-0.5 rounded text-[10px] font-bold bg-slate-900 text-slate-400 border border-slate-700 inline-flex items-center space-x-1">
+                            <span>❌ FALSE POSITIVE</span>
+                          </span>
+                        </template>
+                        <template x-if="(!f.verification_status || f.verification_status === 'UNVERIFIED') && f.flag_status !== 'CONFIRMED' && f.flag_status !== 'FALSE_POSITIVE'">
+                          <span class="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-950/80 text-amber-300 border border-amber-700 inline-flex items-center space-x-1">
+                            <span>⚠️ CANDIDATE</span>
+                          </span>
+                        </template>
                       </td>
                       <td class="px-3 py-2.5 text-right space-x-1.5">
                         <button @click="generateFindingDossier(f.id)"

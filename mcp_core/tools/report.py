@@ -141,7 +141,12 @@ async def report_vulnerability(
         try:
             entry = db.query(HttpLog).filter(HttpLog.id == log_id).first()
             if not entry:
-                return f"[!] Log ID #{log_id} was not found in the Proxynth Dashboard ({get_backend_url()}) or local database. Cannot attach finding."
+                return json.dumps({
+                    "status": "rejected",
+                    "error_code": "ANTI_HALLUCINATION_GATE_REJECTED",
+                    "message": f"Anti-Hallucination Gate: Log ID #{log_id} was not found in ground-truth traffic telemetry. You cannot attach a vulnerability to an unobserved transaction.",
+                    "guidance": "Trigger or observe real target traffic using proxsynth_traffic before claiming a finding."
+                })
 
             existing_finding = db.query(Finding).filter(
                 Finding.log_id == entry.id,

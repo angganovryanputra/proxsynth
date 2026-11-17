@@ -35,6 +35,56 @@ def get_backend_url() -> str:
 BACKEND_URL = get_backend_url()
 DEFAULT_PROJECT = os.getenv("PROXSYNTH_PROJECT", "default").strip().lower()
 
+
+class GroundTruthValidationError(Exception):
+    """Raised when an agent attempts to register or assert a finding without ground-truth HTTP traffic."""
+    def __init__(self, message: str, log_id: Optional[int] = None):
+        super().__init__(message)
+        self.message = message
+        self.log_id = log_id
+        self.error_code = "ANTI_HALLUCINATION_GATE_REJECTED"
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "status": "rejected",
+            "error_code": self.error_code,
+            "message": self.message,
+            "log_id": self.log_id,
+            "guidance": "You must trigger or observe real HTTP traffic before registering a security finding."
+        }
+
+
+def validate_ground_truth_log(db: SessionLocal, project: str, log_id: Optional[int]) -> HttpLog:
+    """
+    Validates that a specified log_id exists in the database and belongs to the active project.
+    Raises GroundTruthValidationError if the log_id is missing, forged, or belongs to another project.
+    """
+    if not log_id:
+        raise GroundTruthValidationError(
+            "ANTI_HALLUCINATION_GATE_REJECTED: A valid ground-truth log_id is required to record or verify a finding. "
+            "Inspect existing traffic with proxsynth_traffic(action='search') or send a request first.",
+            log_id=None
+        )
+
+    log_entry = db.query(HttpLog).filter(HttpLog.id == log_id).first()
+    if not log_entry:
+        raise GroundTruthValidationError(
+            f"ANTI_HALLUCINATION_GATE_REJECTED: HttpLog #{log_id} does not exist in ground-truth traffic telemetry. "
+            f"You cannot claim a finding on a non-existent log.",
+            log_id=log_id
+        )
+
+    clean_proj = (project or "default").strip().lower()
+    if clean_proj not in ("all", "*", "any", "global") and log_entry.project != clean_proj:
+        raise GroundTruthValidationError(
+            f"ANTI_HALLUCINATION_GATE_REJECTED: HttpLog #{log_id} belongs to project '{log_entry.project}', "
+            f"which does not match active project '{clean_proj}'.",
+            log_id=log_id
+        )
+
+    return log_entry
+
+
 # Session State Scope Management
 _active_project: Optional[str] = None
 _active_write_project: Optional[str] = None

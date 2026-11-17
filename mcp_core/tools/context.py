@@ -66,3 +66,24 @@ async def get_active_project() -> str:
         "default_project": DEFAULT_PROJECT,
         "is_global_stream": is_global
     }, indent=2)
+
+
+@proxsynth_tool(name="proxsynth_get_proxy_env")
+async def proxsynth_get_proxy_env(project: Optional[str] = None, agent_id: str = "primary_agent") -> str:
+    """
+    [HARNESS: READ_ONLY]
+    Returns proxy configuration environment variables (HTTP_PROXY, HTTPS_PROXY, SSL_CERT_FILE)
+    and CLI prefix guidance to route all external terminal tools through ProxSynth Forward Proxy (port 8088).
+    """
+    from backend.proxy_tunnel_wrapper import get_agent_proxy_env
+    proj = _resolve_project(project, allow_all=False)
+    env = get_agent_proxy_env(project=proj, agent_id=agent_id)
+    return json.dumps({
+        "status": "success",
+        "project": proj,
+        "proxy_address": "http://127.0.0.1:8088",
+        "dashboard_address": "http://127.0.0.1:8000",
+        "environment_variables": env,
+        "curl_example": f'curl -k -x http://127.0.0.1:8088 -H "X-Proxsynth-Project: {proj}" <TARGET_URL>',
+        "python_requests_example": f'import os; os.environ.update({json.dumps(env)})'
+    }, indent=2)

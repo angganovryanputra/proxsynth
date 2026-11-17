@@ -341,7 +341,9 @@ async def execute_bola_shadow_replay(
                                     category="Broken Object Level Authorization (BOLA/IDOR)",
                                     evidence=evidence_str,
                                     description=description,
-                                    remediation=remediation
+                                    remediation=remediation,
+                                    verification_status="VERIFIED_BY_ORACLE",
+                                    oracle_name="BOLA_ORACLE"
                                 )
                                 db_write.add(finding)
                                 db_write.commit()
@@ -366,6 +368,131 @@ async def execute_bola_shadow_replay(
                             db_write.close()
         except Exception:
             continue
+
+    # =========================================================================
+    # Phase 2: Autonomous Zero-Setup Horizontal BOLA Replay (Neighbor Object IDs)
+    # =========================================================================
+    if res_id and res_id.isdigit():
+        curr_num = int(res_id)
+        # Test neighbor object offsets (+1, -1, 1)
+        neighbor_offsets = []
+        if curr_num + 1 <= 9999999:
+            neighbor_offsets.append(curr_num + 1)
+        if curr_num > 1:
+            neighbor_offsets.append(curr_num - 1)
+        elif curr_num != 2:
+            neighbor_offsets.append(2)
+
+        for target_num in neighbor_offsets:
+            target_str = str(target_num)
+            # Permute URL: path or query
+            target_url = url
+            if _rid_match and _rid_match.group(2) == res_id:
+                # Replace resource ID in path
+                orig_segment = f"/{_rid_match.group(1)}/{res_id}"
+                new_segment = f"/{_rid_match.group(1)}/{target_str}"
+                target_url = url.replace(orig_segment, new_segment, 1)
+            elif parsed.query and res_id in parsed.query:
+                # Replace in query string
+                target_url = re.sub(
+                    rf'([?&][a-zA-Z0-9_-]*=){re.escape(res_id)}([&#]|$)',
+                    rf'\g<1>{target_str}\2',
+                    url,
+                    count=1
+                )
+
+            if target_url == url:
+                continue
+
+            # Execute authenticated replay with candidate target URL
+            try:
+                auth_test_headers = dict(req_headers)
+                auth_test_headers, _ = apply_rotating_user_agent(auth_test_headers, force_rotate=True)
+
+                async with httpx.AsyncClient(verify=False, follow_redirects=False, timeout=8.0, proxy=None, trust_env=False) as client:
+                    res = await client.request(
+                        method=method,
+                        url=target_url,
+                        headers=auth_test_headers,
+                        content=req_body if req_body else None
+                    )
+
+                    res_body = res.text or ""
+                    res_status = res.status_code
+
+                    if res_status in [200, 201]:
+                        soft = detect_soft_errors(res_status, res_body)
+                        if soft.get("is_soft_403") or soft.get("is_soft_404"):
+                            continue
+                        if any(k in res_body.lower() for k in _ERROR_DENIAL_KEYWORDS):
+                            continue
+                        if len(res_body.strip()) < 30:
+                            continue
+
+                        echo = target_str in res_body
+                        title = f"Confirmed Horizontal BOLA / IDOR via Object ID Offset ({res_id} -> {target_str})"
+                        evidence_str = (
+                            f"Original Object Request:\n{method} {url} -> HTTP {orig_status}\n\n"
+                            f"Permuted Neighbor Object Request:\n{method} {target_url} -> HTTP {res_status}\n\n"
+                            f"Object ID Echoed in Response: {echo}\n\n"
+                            f"Response Snippet:\n{res_body[:300]}"
+                        )
+                        description = (
+                            f"Target endpoint allowed authenticated horizontal access to neighbor object ID '{target_str}' "
+                            f"(permuted from original object ID '{res_id}') returning HTTP {res_status} with full record data. "
+                            f"This confirms broken horizontal object-level authorization (IDOR)."
+                        )
+                        remediation = (
+                            "Verify that the requesting authenticated subject has explicit ownership rights or tenant authorization "
+                            "for the requested object record before retrieving or mutating data."
+                        )
+
+                        db_write = SessionLocal()
+                        try:
+                            log_obj = db_write.query(HttpLog).filter(HttpLog.id == log_id).first()
+                            if log_obj:
+                                log_obj.flag_status = "CONFIRMED"
+
+                            existing = db_write.query(Finding).filter(
+                                Finding.log_id == log_id,
+                                Finding.title == title
+                            ).first()
+
+                            if not existing:
+                                finding = Finding(
+                                    log_id=log_id,
+                                    title=title,
+                                    severity="HIGH",
+                                    category="Broken Object Level Authorization (BOLA/IDOR)",
+                                    evidence=evidence_str,
+                                    description=description,
+                                    remediation=remediation,
+                                    verification_status="VERIFIED_BY_ORACLE",
+                                    oracle_name="BOLA_ORACLE"
+                                )
+                                db_write.add(finding)
+                                db_write.commit()
+                                db_write.refresh(finding)
+                                finding_dict = finding.to_dict()
+                                finding_dict["confidence"] = 0.90
+                                finding_dict["echo"] = echo
+
+                                if ws_broadcast_callback:
+                                    try:
+                                        await ws_broadcast_callback({
+                                            "type": "BOLA_HIT",
+                                            "finding": finding_dict,
+                                            "url": target_url,
+                                            "role": "neighbor_offset"
+                                        })
+                                    except Exception:
+                                        pass
+
+                                return finding_dict
+                        finally:
+                            db_write.close()
+            except Exception:
+                continue
 
     return None
 
@@ -407,9 +534,14 @@ def classify_bac_vectors(url: str, method: str, path: str = "", req_body: str = 
     vectors: List[str] = []
     if is_candidate_for_bola(url, m, req_body):
         vectors.append("BOLA")
-        rid = _RESOURCE_ID_PATH_REGEX.search(urllib.parse.urlparse(url).path)
+        parsed_u = urllib.parse.urlparse(url)
+        rid = _RESOURCE_ID_PATH_REGEX.search(parsed_u.path)
         if rid and rid.group(2).isdigit():
             vectors.append("IDOR")
+        elif parsed_u.query:
+            qid = _RESOURCE_ID_PARAM_REGEX.search(parsed_u.query)
+            if qid and qid.group(2).isdigit():
+                vectors.append("IDOR")
     if _PRIVILEGED_FUNC_REGEX.search(p) or m in ("DELETE", "PUT", "PATCH"):
         vectors.append("BFLA")
     return list(dict.fromkeys(vectors))

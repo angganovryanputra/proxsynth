@@ -546,8 +546,8 @@ async def _execute_campaign_pipeline(
                 try:
                     mine_res = await mine_javascript(content_or_url=script_url, project=project)
                     if mine_res.get("secrets_leaked"):
-                        for sec in mine_res["secrets_found"]:
-                            report["high_priority_actions"].append(f"Secret detected in {script_url}: {sec.get('type')}")
+                        for sec in mine_res.get("secrets_leaked", []):
+                            report["high_priority_actions"].append(f"Secret detected in {script_url}: {sec.get('title') or sec.get('category')}")
                     # Feedback loop: auto-ingest discovered endpoints into Target Knowledge Graph
                     if mine_res.get("endpoints_found"):
                         try:
@@ -779,13 +779,14 @@ async def _execute_campaign_pipeline(
                                     orig_status=orig_log.status_code,
                                     orig_body=orig_log.response_body
                                 )
-                                if b_res and b_res.get("vulnerable"):
+                                if b_res:
                                     report["high_priority_actions"].append(f"Confirmed BOLA/IDOR on {orig_log.url}")
                                     report["metrics"]["vulnerabilities_confirmed"] += 1
                                     report["autonomous_decisions"].append({
                                         "decision": "BOLA_VULNERABILITY_CONFIRMED",
                                         "url": orig_log.url,
-                                        "role": b_res.get("role")
+                                        "title": b_res.get("title", "BOLA Vulnerability"),
+                                        "role": b_res.get("role", "attacker")
                                     })
                     report["phases_executed"].append("bola_shadow_matrix")
                 except Exception as ex:

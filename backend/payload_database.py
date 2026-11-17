@@ -11,6 +11,7 @@ import logging
 from typing import List, Dict, Any, Optional
 from sqlalchemy.orm import Session
 from backend.database import SessionLocal, FuzzerPayloadEntry
+from backend.swissky_payloads import SWISSKY_CURATED_PAYLOADS
 
 logger = logging.getLogger("proxsynth.payload_database")
 
@@ -686,6 +687,9 @@ CURATED_GITHUB_SEED_DATA: List[Dict[str, Any]] = [
     }
 ]
 
+# Incorporate Swissky PayloadsAllTheThings curated vectors into seed vault
+CURATED_GITHUB_SEED_DATA.extend(SWISSKY_CURATED_PAYLOADS)
+
 
 def seed_github_payload_vault(force: bool = False) -> Dict[str, Any]:
     """
@@ -698,8 +702,8 @@ def seed_github_payload_vault(force: bool = False) -> Dict[str, Any]:
 
     try:
         existing_count = db.query(FuzzerPayloadEntry).count()
-        if existing_count > 0 and not force:
-            logger.info(f"Payload vault already seeded with {existing_count} vectors.")
+        if existing_count >= len(CURATED_GITHUB_SEED_DATA) and not force:
+            logger.info(f"Payload vault already fully seeded with {existing_count} vectors.")
             return {
                 "status": "already_seeded",
                 "total_payloads": existing_count,

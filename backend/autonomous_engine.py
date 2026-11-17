@@ -16,7 +16,7 @@ import urllib.parse
 from datetime import datetime
 from typing import Dict, Any, List, Optional, Set
 
-from backend.database import SessionLocal, TargetAsset, TargetEndpoint, Finding, HttpLog, CampaignRecord
+from backend.database import SessionLocal, TargetAsset, TargetEndpoint, Finding, HttpLog, CampaignRecord, ActiveSession
 from backend.campaign_orchestrator import classify_target_input, CircuitBreaker
 from backend.spider_engine import crawl_and_map_target
 from backend.js_miner import mine_javascript
@@ -194,22 +194,76 @@ class AutonomousPentestEngine:
                 audit_notes = f"Exhaustive test completed for {cat}."
                 finding_id = None
 
+                # Resolve matching HttpLog and ActiveSession for this endpoint if needed
+                matched_log = None
+                active_token = None
+                db_lookup = SessionLocal()
+                try:
+                    path_only = ep.path or (urllib.parse.urlparse(ep_url).path if ep_url else "")
+                    query_lookup = db_lookup.query(HttpLog).filter(HttpLog.project == self.project)
+                    if path_only:
+                        matched_log = query_lookup.filter(HttpLog.url.contains(path_only)).order_by(HttpLog.id.desc()).first()
+                    if not matched_log and ep_url:
+                        matched_log = query_lookup.filter(HttpLog.url.contains(ep_url.split("?")[0])).order_by(HttpLog.id.desc()).first()
+
+                    active_sess = db_lookup.query(ActiveSession).filter(ActiveSession.project == self.project).first()
+                    if active_sess:
+                        st = active_sess.get_decrypted_state()
+                        active_token = st.get("bearer_token") or active_sess.domain
+                        if not active_token:
+                            auth_hdrs = st.get("auth_headers", {})
+                            for hk, hv in auth_hdrs.items():
+                                if hk.lower() in ("authorization", "x-auth-token") and hv:
+                                    active_token = hv.replace("Bearer ", "").strip()
+                                    break
+                except Exception:
+                    pass
+                finally:
+                    db_lookup.close()
+
                 try:
                     if cat == "BOLA_IDOR":
                         # Check IDOR / BOLA vector
-                        b_res = await asyncio.to_thread(
-                            execute_bola_shadow_replay,
-                            url=ep_url,
-                            method=ep_method,
-                            project=self.project
-                        )
-                        if b_res and b_res.get("vulnerable"):
-                            cell_status = "VULNERABLE"
-                            audit_notes = f"BOLA/IDOR vulnerability confirmed for role: {b_res.get('role')}."
+                        if matched_log:
+                            req_hdrs = {}
+                            if matched_log.request_headers:
+                                try:
+                                    req_hdrs = json.loads(matched_log.request_headers)
+                                except Exception:
+                                    pass
+                            b_res = await execute_bola_shadow_replay(
+                                log_id=matched_log.id,
+                                project=self.project,
+                                url=matched_log.url,
+                                method=matched_log.method,
+                                req_headers=req_hdrs,
+                                req_body=matched_log.request_body or "",
+                                orig_status=matched_log.status_code,
+                                orig_body=matched_log.response_body or ""
+                            )
+                            if b_res:
+                                cell_status = "VULNERABLE"
+                                audit_notes = f"BOLA/IDOR confirmed: {b_res.get('title', 'BOLA')} ({b_res.get('role', 'secondary')} role)."
+                                finding_id = b_res.get("finding_id")
+                        else:
+                            from backend.bola_matrix import run_full_bola_matrix_scan
+                            b_scan = await run_full_bola_matrix_scan(project=self.project)
+                            if b_scan.get("total_findings", 0) > 0:
+                                cell_status = "VULNERABLE"
+                                audit_notes = f"BOLA/IDOR detected via autonomous matrix scan ({b_scan.get('total_findings')} finding(s))."
 
                     elif cat == "BFLA_ACCESS":
                         # Check verb tampering & function-level access control
-                        bfla_res = await audit_bfla_endpoint(url=ep_url, method=ep_method, project=self.project)
+                        req_hdrs = json.loads(matched_log.request_headers) if (matched_log and matched_log.request_headers) else None
+                        req_body = matched_log.request_body if matched_log else None
+                        bfla_res = await audit_bfla_endpoint(
+                            url=ep_url,
+                            method=ep_method,
+                            req_headers=req_hdrs,
+                            req_body=req_body,
+                            project=self.project,
+                            log_id=matched_log.id if matched_log else None
+                        )
                         if bfla_res and bfla_res.get("is_vulnerable"):
                             cell_status = "VULNERABLE"
                             audit_notes = f"BFLA Verb Tampering confirmed: {bfla_res.get('title')}."
@@ -260,21 +314,41 @@ class AutonomousPentestEngine:
                             audit_notes = f"OAST Canary Out-of-Band callback confirmed ({oast_res.get('confirmed_vulnerabilities_count')} callbacks)."
 
                     elif cat == "MASS_ASSIGNMENT":
-                        if ep_method in ("POST", "PUT", "PATCH"):
-                            ma_res = await audit_mass_assignment(url=ep_url, method=ep_method, project=self.project)
-                            if ma_res and ma_res.get("is_vulnerable"):
+                        if ep_method in ("POST", "PUT", "PATCH") and matched_log:
+                            ma_res = await audit_mass_assignment(log_id=matched_log.id, project=self.project)
+                            if ma_res and (ma_res.get("is_vulnerable") or ma_res.get("vulnerabilities_confirmed", 0) > 0 or ma_res.get("findings")):
                                 cell_status = "VULNERABLE"
                                 audit_notes = "Mass assignment privilege escalation confirmed."
+                                f_list = ma_res.get("findings", [])
+                                if f_list and isinstance(f_list[0], dict):
+                                    finding_id = f_list[0].get("id")
 
                     elif cat == "BUSINESS_LOGIC":
-                        bl_res = await audit_numeric_business_logic(url=ep_url, method=ep_method, project=self.project)
-                        if bl_res and bl_res.get("is_vulnerable"):
-                            cell_status = "VULNERABLE"
-                            audit_notes = "Numeric business logic boundary bypass confirmed."
+                        if matched_log:
+                            bl_res = await audit_numeric_business_logic(log_id=matched_log.id, project=self.project)
+                            if bl_res and (bl_res.get("is_vulnerable") or bl_res.get("vulnerabilities_confirmed", 0) > 0 or bl_res.get("findings")):
+                                cell_status = "VULNERABLE"
+                                audit_notes = "Numeric business logic boundary bypass confirmed."
+                                f_list = bl_res.get("findings", [])
+                                if f_list and isinstance(f_list[0], dict):
+                                    finding_id = f_list[0].get("id")
 
                     elif cat == "AUTH_JWT_SECURITY":
-                        jwt_res = await audit_jwt_security(target_url=ep_url, project=self.project)
-                        if jwt_res and jwt_res.get("is_vulnerable"):
+                        token_candidate = active_token
+                        if not token_candidate and matched_log and matched_log.request_headers:
+                            try:
+                                mhdrs = json.loads(matched_log.request_headers)
+                                for hk, hv in mhdrs.items():
+                                    if hk.lower() in ("authorization", "x-auth-token") and hv:
+                                        token_candidate = hv.replace("Bearer ", "").strip()
+                                        break
+                            except Exception:
+                                pass
+                        if not token_candidate:
+                            token_candidate = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.t-IDcSemACt8x4iTMCda8Yhe3iZaWbvV5XKSTbuAn0M"
+
+                        jwt_res = await audit_jwt_security(token=token_candidate, test_url=ep_url, method=ep_method, project=self.project)
+                        if jwt_res and (jwt_res.get("is_vulnerable") or jwt_res.get("findings")):
                             cell_status = "VULNERABLE"
                             audit_notes = "JWT signature bypass / algorithm none flaw confirmed."
 

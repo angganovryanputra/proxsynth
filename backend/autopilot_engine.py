@@ -23,7 +23,7 @@ from backend.attack_advisor import suggest_attack_actions
 from backend.bfla_engine import audit_bfla_endpoint
 from backend.mass_assignment_engine import audit_mass_assignment
 from backend.logic_fuzzer import audit_numeric_business_logic
-from backend.bola_matrix import execute_bola_shadow_replay
+from backend.bola_matrix import execute_bola_shadow_replay, run_full_bola_matrix_scan
 from backend.verification_gate import verify_vulnerability_candidate
 from backend.exploit_chainer import synthesize_exploit_chains
 from backend.fuzzer import run_fuzz_attack
@@ -119,10 +119,10 @@ class AutonomousAutoPilot:
         target_url = self.target if "://" in self.target else f"http://{self.target}"
         await self._emit_telemetry(f"Phase 3: Spidering endpoints and inferring speculative routes on {target_url}...")
         try:
-            crawl_res = await asyncio.to_thread(
-                crawl_and_map_target, target_url=target_url, max_depth=self.max_depth, project=self.project
+            crawl_res = await crawl_and_map_target(
+                root_url=target_url, max_depth=self.max_depth, project=self.project
             )
-            discovered_ep = len(crawl_res.get("discovered_endpoints", []))
+            discovered_ep = crawl_res.get("endpoints_discovered_count", len(crawl_res.get("discovered_endpoints", [])))
             await self._emit_telemetry(f"Spidering completed: {discovered_ep} endpoints discovered.")
         except Exception as ex:
             await self._emit_telemetry(f"Spider notice: {ex}", "WARN")
@@ -183,30 +183,47 @@ class AutonomousAutoPilot:
             focus = action.get("vulnerability_focus")
             target_url_arg = args.get("url") or args.get("target_url") or self.target
             target_method = args.get("method", "GET")
+            action_log_id = args.get("log_id")
+
+            # Resolve log_id if needed for log-driven audits
+            if not action_log_id:
+                db_lookup = SessionLocal()
+                try:
+                    matched_log = db_lookup.query(HttpLog).filter(
+                        HttpLog.project == self.project,
+                        HttpLog.url.contains(target_url_arg.split("?")[0])
+                    ).order_by(HttpLog.id.desc()).first()
+                    if matched_log:
+                        action_log_id = matched_log.id
+                finally:
+                    db_lookup.close()
 
             async with sem:
                 await self._emit_telemetry(f"Testing vector: [{tool}] -> {focus} on {target_url_arg}...")
                 try:
                     if tool in ["test_bola_idor", "bola"]:
-                        await asyncio.to_thread(execute_bola_shadow_replay, url=target_url_arg, method=target_method, project=self.project)
+                        await run_full_bola_matrix_scan(project=self.project)
                         executed_audits += 1
                     elif tool in ["audit_bfla_permissions", "bfla"]:
                         await audit_bfla_endpoint(url=target_url_arg, method=target_method, project=self.project)
                         executed_audits += 1
                     elif tool in ["audit_mass_assignment", "mass_assignment"]:
-                        await audit_mass_assignment(url=target_url_arg, method=target_method, project=self.project)
-                        executed_audits += 1
+                        if action_log_id:
+                            await audit_mass_assignment(log_id=action_log_id, project=self.project)
+                            executed_audits += 1
                     elif tool in ["audit_numeric_business_logic", "business_logic"]:
-                        await audit_numeric_business_logic(url=target_url_arg, method=target_method, project=self.project)
-                        executed_audits += 1
+                        if action_log_id:
+                            await audit_numeric_business_logic(log_id=action_log_id, project=self.project)
+                            executed_audits += 1
                     elif tool in ["fuzz_endpoint", "run_fuzz_attack", "fuzz"]:
-                        await run_fuzz_attack(target_url=target_url_arg, method=target_method, attack_type="SQLI", project=self.project)
+                        await run_fuzz_attack(base_url=target_url_arg, method=target_method, payload_type="SQLI", project=self.project)
                         executed_audits += 1
                     elif tool in ["spray_oast_canaries", "oast"]:
                         await spray_oast_canaries(target_url=target_url_arg, method=target_method, spray_headers=True, project=self.project)
                         executed_audits += 1
                     elif tool in ["audit_jwt_security", "jwt"]:
-                        await audit_jwt_security(target_url=target_url_arg, project=self.project)
+                        token_val = args.get("token") or "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.t-IDcSemACt8x4iTMCda8Yhe3iZaWbvV5XKSTbuAn0M"
+                        await audit_jwt_security(token=token_val, test_url=target_url_arg, project=self.project)
                         executed_audits += 1
                 except Exception as ex:
                     logger.debug(f"Audit step error for {tool}: {ex}")

@@ -1,12 +1,12 @@
 # ⚡ PROXSYNTH MCP — AUTONOMOUS AGENT INTEGRATION & OPERATIONAL DIRECTIVE
 ### Comprehensive Guide & Cognitive Decision Framework for AI Pentesting Agents (Claude Code / OpenCode / Hermes / Cursor / Windsurf / Antigravity)
 
-> **Release Version**: `v0.3.0-beta` (Autonomous Cognitive Testing Release)  
+> **Release Version**: `v0.3.2` (Cognitive Powerhouse Release)  
 > **Protocol**: Model Context Protocol (FastMCP 2.0+)  
-> **Registered Tools**: **105 Active FastMCP Security Tools (Full Mode) | 19 Consolidated Meta-Tools (Power Mode ~80%) | 7 Super-Tools / 10 Total (Cognitive Pentest Hexagon ~90% Token Reduction, measured ~3,000 vs ~30,000 tokens)**  
+> **Registered Tools**: **113 Active FastMCP Security Tools (Full Mode) | 19 Consolidated Meta-Tools (Power Mode ~80%) | 9 Super-Tools (Cognitive Pentest Hexagon ~90% Token Reduction, measured ~3,000 vs ~30,000 tokens)**  
 > **Default Ports**: FastAPI Dashboard & API `:8000` | Forward Interception Proxy `:8088` | DNS OAST `:5353` | LDAP OAST `:1390`  
 
-This operational document specifies how autonomous AI agents interface with the **Proxynth Security Testing Gateway**, autonomously navigate attack surfaces across Web, REST/GraphQL APIs, and Network Infrastructure, make deterministic testing decisions, and execute zero-human-intervention security campaigns.
+This operational document specifies how autonomous AI agents interface with the **Proxsynth Security Testing Gateway**, navigate attack surfaces across Web, REST/GraphQL APIs, and Microservices, leverage curated Swissky attack vectors, make deterministic testing decisions, and execute zero-human-intervention security campaigns.
 
 ---
 
@@ -143,8 +143,8 @@ Proxsynth offers three runtime tool-exposure modes configurable via the environm
 
 ```text
 ┌────────────────────────────────────────────────────────────────────────────────────────┐
-│                      PROXSYNTH COGNITIVE PENTEST HEXAGON (7 SUPER-TOOLS)               │
-│              Prompt Token Reduction: ~90% vs Full Mode (10 vs 105 Tools)               │
+│                      PROXSYNTH COGNITIVE PENTEST HEXAGON (9 SUPER-TOOLS)               │
+│              Prompt Token Reduction: ~90% vs Full Mode (9 vs 113 Tools)                │
 └────────────────────────────────────────────────────────────────────────────────────────┘
 
  1. proxsynth_recon(target="...", mode="auto")
@@ -162,6 +162,8 @@ Proxsynth offers three runtime tool-exposure modes configurable via the environm
 
  3. proxsynth_audit(target_url="...", vuln_focus="auto", params="...")
     └─► AUTO DECISION (DETERMINISTIC HEURISTIC ROUTER):
+        - Contextual Fuzzing          ──► Swissky PayloadsAllTheThings Vault (266+ vectors)
+        - Object-level / numeric paths──► BOLA Neighbor Permutation (id + 1, id - 1, 1) & BAC Matrix
         - Multi-role credentials or IDs──► Two-Tier 3-Way Replay (BOLA / BFLA / Unauthenticated)
         - Numeric/pricing/qty params  ──► Numeric Business Logic & Negative Balance Fuzzer
         - SSRF/callback/webhook params──► In-House OAST Canary Sprayer & Real-time Event Correlation
@@ -177,8 +179,9 @@ Proxsynth offers three runtime tool-exposure modes configurable via the environm
  5. proxsynth_verify_and_export(finding_id="...", format="auto")
     └─► AUTO DECISION:
         - Evaluates vulnerability through deterministic verification gate (eliminates false positives)
+        - Stamped with VERIFIED_BY_ORACLE and permanent oracle_name
         - Synthesizes reproducible Multi-Step ProjectDiscovery Nuclei v2/v3 YAML template
-        - Compiles publication-grade CVSS v4.0 / CWE vulnerability dossier
+        - Compiles publication-grade CVSS v4.0 / CWE vulnerability dossier and OASIS SARIF v2.1.0
 
  6. proxsynth_autonomous_step(project="...")
     └─► COGNITIVE OVERSEER:
@@ -186,10 +189,20 @@ Proxsynth offers three runtime tool-exposure modes configurable via the environm
         - Automatically executes the single highest-leverage offensive testing action
         - Progresses the autonomous pentest lifecycle with zero human prompt loops
 
- 7. proxsynth_execute(command="..." | script_content="...", project="...")
+ 7. proxsynth_compress_context(content="...", content_type="...", max_tokens=1000)
+    └─► TOKEN ECONOMY OPTIMIZER:
+        - Distills bulky HTML/JSON responses into semantic skeletons
+        - Clamps context consumption, saving 90-97% prompt tokens
+
+ 8. proxsynth_harness_state(project="...", action="summary")
+    └─► STATEFUL PENTEST FRONTIER:
+        - Compact ~120-token working memory of tested endpoints and remaining vectors
+        - Prevents looping, amnesia, and redundant testing cycles
+
+ 9. proxsynth_execute(command="..." | script_content="...", project="...")
     └─► SCRIPT / CLI RUNNER ──► AI ACTIVITY:
         - Runs an external tool (nmap/sqlmap/ffuf/nuclei) or a custom script LOCALLY
-        - Proxied through the MITM engine, so HTTP it emits is still captured (auto-linked)
+        - Proxied through the MITM engine (:8088), so HTTP it emits is captured & correlated
         - Logged to AI Activity with full stdout/stderr — re-runnable from the web UI
 
     DECISION RULE ─ pick your lane by what you are doing:

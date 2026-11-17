@@ -512,6 +512,7 @@ async def crawl_and_map_target(
         "is_spa_detected": spa_detected,
         "pages_visited_count": len(visited_urls),
         "endpoints_discovered_count": len(discovered_endpoints),
+        "discovered_endpoints": discovered_endpoints,
         "forms_found_count": len(discovered_forms),
         "scripts_mined_count": len(discovered_scripts),
         "high_value_sinks_count": len(vulnerable_sinks),

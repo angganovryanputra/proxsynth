@@ -187,6 +187,8 @@ class Finding(Base):
     evidence = Column(Text, nullable=True)
     description = Column(Text, nullable=True)
     remediation = Column(Text, nullable=True)
+    verification_status = Column(String(64), default="UNVERIFIED", index=True)  # UNVERIFIED, VERIFIED_BY_ORACLE, FALSE_POSITIVE, MANUAL_REVIEW_REQUIRED
+    oracle_name = Column(String(128), default="NONE", index=True)  # DIFFERENTIAL_SEMANTIC_ORACLE, CHROMIUM_DOM_ORACLE, OAST_CORRELATION_ORACLE, HEURISTIC
 
     log = relationship("HttpLog", back_populates="findings")
 
@@ -199,7 +201,9 @@ class Finding(Base):
             "category": self.category,
             "evidence": self.evidence,
             "description": self.description,
-            "remediation": self.remediation
+            "remediation": self.remediation,
+            "verification_status": self.verification_status or "UNVERIFIED",
+            "oracle_name": self.oracle_name or "NONE"
         }
 
 
@@ -702,6 +706,13 @@ def _run_migrations():
         if "script_content" not in cmd_cols:
             cur.execute("ALTER TABLE agent_command_logs ADD COLUMN script_content TEXT DEFAULT ''")
 
+        cur.execute("PRAGMA table_info(findings)")
+        finding_cols = [row[1] for row in cur.fetchall()]
+        if "verification_status" not in finding_cols:
+            cur.execute("ALTER TABLE findings ADD COLUMN verification_status VARCHAR(64) DEFAULT 'UNVERIFIED'")
+        if "oracle_name" not in finding_cols:
+            cur.execute("ALTER TABLE findings ADD COLUMN oracle_name VARCHAR(128) DEFAULT 'NONE'")
+
         # Performance Indexes for zero-lag filtering & sorting
         cur.execute("CREATE INDEX IF NOT EXISTS ix_http_logs_proj_id ON http_logs(project, id DESC)")
         cur.execute("CREATE INDEX IF NOT EXISTS ix_http_logs_id_desc ON http_logs(id DESC)")
@@ -730,6 +741,8 @@ def _run_migrations():
         cur.execute("CREATE INDEX IF NOT EXISTS ix_payload_category_stack ON fuzzer_payload_vault(vuln_category, tech_stack)")
         cur.execute("CREATE INDEX IF NOT EXISTS ix_payload_context_category ON fuzzer_payload_vault(param_context, vuln_category)")
         cur.execute("CREATE INDEX IF NOT EXISTS ix_payload_source ON fuzzer_payload_vault(source)")
+        cur.execute("CREATE INDEX IF NOT EXISTS ix_findings_verif_status ON findings(verification_status)")
+        cur.execute("CREATE INDEX IF NOT EXISTS ix_findings_oracle ON findings(oracle_name)")
         con.commit()
         con.close()
     except Exception as ex:

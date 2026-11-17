@@ -245,14 +245,23 @@ async def verify_vulnerability_candidate(
                 log.flag_status = "CONFIRMED" if verdict == "VERIFIED_EXPLOITABLE" else (
                     "FALSE_POSITIVE" if verdict == "FALSE_POSITIVE" else "POTENTIAL"
                 )
+            if verdict == "VERIFIED_EXPLOITABLE":
+                finding.verification_status = "VERIFIED_BY_ORACLE"
+            elif verdict == "FALSE_POSITIVE":
+                finding.verification_status = "FALSE_POSITIVE"
+            else:
+                finding.verification_status = "UNVERIFIED"
+            finding.oracle_name = oracle_used
             finding.evidence = f"{finding.evidence or ''}\n[ORACLE VERDICT: {verdict}] {verification_evidence}".strip()
             db.commit()
 
         return {
             "status": "completed",
             "verdict": verdict,
+            "verification_status": finding.verification_status if finding else ("VERIFIED_BY_ORACLE" if verdict == "VERIFIED_EXPLOITABLE" else ("FALSE_POSITIVE" if verdict == "FALSE_POSITIVE" else "UNVERIFIED")),
             "is_confirmed": verdict == "VERIFIED_EXPLOITABLE",
             "oracle_engine": oracle_used,
+            "oracle_name": oracle_used,
             "confidence_score": confidence,
             "target_url": target_url,
             "evidence": verification_evidence,

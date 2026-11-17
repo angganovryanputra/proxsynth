@@ -530,6 +530,20 @@ async def record_and_broadcast_log(log_data: dict, db: Session) -> HttpLog:
     res_body = (log_data.get("response_body") or "")[:PROXSYNTH_MAX_BODY]
     agent_id = (log_data.get("agent_id") or "primary_agent").strip()
 
+    cmd_id = log_data.get("command_id")
+    if not cmd_id:
+        try:
+            from backend.proxy_tunnel_wrapper import correlate_cli_command_to_traffic
+            cmd_id = correlate_cli_command_to_traffic(
+                db=db,
+                project=project_name,
+                agent_id=agent_id,
+                url=log_data.get("url", ""),
+                path=log_data.get("path", "/")
+            )
+        except Exception:
+            cmd_id = None
+
     log_entry = HttpLog(
         project=project_name,
         agent_id=agent_id,
@@ -540,6 +554,7 @@ async def record_and_broadcast_log(log_data: dict, db: Session) -> HttpLog:
         path=log_data.get("path", "/"),
         status_code=log_data.get("status_code"),
         duration_ms=log_data.get("duration_ms", 0),
+        command_id=cmd_id,
         request_headers=json.dumps(log_data.get("request_headers", {})),
         request_body=req_body,
         response_headers=json.dumps(log_data.get("response_headers", {})),

@@ -403,6 +403,20 @@ async def _dispatch_log(log_payload: Dict[str, Any]):
             db.add(Project(name=proj, description="Auto-created workspace"))
             db.commit()
 
+        cmd_id = log_payload.get("command_id")
+        if not cmd_id:
+            try:
+                from backend.proxy_tunnel_wrapper import correlate_cli_command_to_traffic
+                cmd_id = correlate_cli_command_to_traffic(
+                    db=db,
+                    project=proj,
+                    agent_id=log_payload.get("agent_id", "primary_agent") or "primary_agent",
+                    url=log_payload.get("url", ""),
+                    path=log_payload.get("path", "/")
+                )
+            except Exception:
+                cmd_id = None
+
         entry = HttpLog(
             project=proj,
             agent_id=log_payload.get("agent_id", "primary_agent") or "primary_agent",
@@ -413,6 +427,7 @@ async def _dispatch_log(log_payload: Dict[str, Any]):
             path=log_payload.get("path", "/"),
             status_code=log_payload.get("status_code"),
             duration_ms=log_payload.get("duration_ms", 0),
+            command_id=cmd_id,
             request_headers=json.dumps(log_payload.get("request_headers", {})),
             request_body=(log_payload.get("request_body") or "")[:5242880],
             response_headers=json.dumps(log_payload.get("response_headers", {})),

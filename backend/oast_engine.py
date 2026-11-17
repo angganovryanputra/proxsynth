@@ -476,13 +476,19 @@ def record_oast_hit(
                     category=f"Out-of-Band Vulnerability ({effective_vuln})",
                     evidence=evidence_str,
                     description=desc_str,
-                    remediation=rem_str
+                    remediation=rem_str,
+                    verification_status="VERIFIED_BY_ORACLE",
+                    oracle_name="OAST_ORACLE"
                 )
                 db.add(finding)
                 db.commit()
                 db.refresh(finding)
                 event_dict["finding"] = finding.to_dict()
             else:
+                existing_finding.verification_status = "VERIFIED_BY_ORACLE"
+                existing_finding.oracle_name = "OAST_ORACLE"
+                db.commit()
+                db.refresh(existing_finding)
                 event_dict["finding"] = existing_finding.to_dict()
 
             # 4. Auto-sync to testing hypothesis working memory
@@ -510,12 +516,9 @@ def record_oast_hit(
         # Dispatch to configured webhook forwarder asynchronously
         try:
             from backend.oast_listener import dispatch_oast_webhook
-            loop = asyncio.get_event_loop()
-            if loop.is_running():
-                asyncio.create_task(dispatch_oast_webhook(event_dict))
-            else:
-                loop.run_until_complete(dispatch_oast_webhook(event_dict))
-        except Exception:
+            loop = asyncio.get_running_loop()
+            loop.create_task(dispatch_oast_webhook(event_dict))
+        except (RuntimeError, Exception):
             pass
 
         return event_dict
@@ -608,5 +611,72 @@ def list_recent_oast_events(project: str = "default", limit: int = 50) -> List[D
             query = query.filter(OastEvent.project == project.lower())
         events = query.order_by(OastEvent.id.desc()).limit(min(limit, 200)).all()
         return [e.to_dict() for e in events]
+    finally:
+        db.close()
+
+
+def correlate_pending_oast_events(project: str = "default") -> Dict[str, Any]:
+    """
+    Scans recent OAST interaction events and ensures all events are correlated to
+    their originating outbound HttpLogs and verified by the OAST Oracle.
+    """
+    target_project = (project or "default").strip().lower()
+    db = SessionLocal()
+    correlated_count = 0
+    promoted_findings = 0
+
+    try:
+        events = db.query(OastEvent).filter(OastEvent.project == target_project).all()
+        for ev in events:
+            token = ev.token
+            if not token:
+                continue
+
+            matching_log = db.query(HttpLog).filter(
+                HttpLog.project == target_project,
+                (HttpLog.url.contains(token) | HttpLog.request_body.contains(token))
+            ).order_by(HttpLog.id.desc()).first()
+
+            if matching_log:
+                correlated_count += 1
+                if matching_log.flag_status != "CONFIRMED":
+                    matching_log.flag_status = "CONFIRMED"
+
+                finding_title = f"Confirmed Out-of-Band Callback ({ev.vuln_type}) [Zero False-Positive]"
+                f_obj = db.query(Finding).filter(
+                    Finding.log_id == matching_log.id,
+                    Finding.title == finding_title
+                ).first()
+
+                if not f_obj:
+                    f_obj = Finding(
+                        log_id=matching_log.id,
+                        title=finding_title,
+                        severity="CRITICAL",
+                        category=f"Out-of-Band Vulnerability ({ev.vuln_type})",
+                        evidence=f"Token: {token}\nProtocol: {ev.protocol}\nClient: {ev.client_ip}",
+                        description=ev.description or "Automated OAST Oracle verification",
+                        remediation="Sanitize inputs and restrict egress traffic.",
+                        verification_status="VERIFIED_BY_ORACLE",
+                        oracle_name="OAST_ORACLE"
+                    )
+                    db.add(f_obj)
+                    promoted_findings += 1
+                else:
+                    if f_obj.verification_status != "VERIFIED_BY_ORACLE":
+                        f_obj.verification_status = "VERIFIED_BY_ORACLE"
+                        f_obj.oracle_name = "OAST_ORACLE"
+                        promoted_findings += 1
+
+        db.commit()
+        return {
+            "status": "success",
+            "total_events_checked": len(events),
+            "correlated_logs": correlated_count,
+            "promoted_findings": promoted_findings
+        }
+    except Exception as ex:
+        db.rollback()
+        return {"status": "error", "message": str(ex)}
     finally:
         db.close()

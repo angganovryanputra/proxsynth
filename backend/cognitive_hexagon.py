@@ -310,6 +310,7 @@ async def recon_intent_router(
             max_pages=max_pages,
             project=proj
         )
+        mapped_count = res.get("endpoints_discovered_count", len(res.get("discovered_endpoints", [])))
         return {
             "status": "success",
             "facet": "recon",
@@ -317,10 +318,10 @@ async def recon_intent_router(
             "target": url_target,
             "project": proj,
             "results": res,
-            "cognitive_advice": f"Mapped {len(res.get('discovered_endpoints', []))} endpoints. Inspect with proxsynth_traffic or proxsynth_audit.",
+            "cognitive_advice": f"Mapped {mapped_count} endpoints. Inspect with proxsynth_traffic or proxsynth_audit.",
             "next_action": _next_action(
                 "proxsynth_autonomous_step",
-                f"Crawl mapped {len(res.get('discovered_endpoints', []))} endpoints; hand off to the overseer to audit them in priority order.",
+                f"Crawl mapped {mapped_count} endpoints; hand off to the overseer to audit them in priority order.",
                 confidence=0.78, project=proj
             )
         }
@@ -1289,7 +1290,20 @@ async def verify_export_intent_router(
                 finding = db.query(Finding).filter(Finding.log_id == log_id).first()
 
         if not finding and not log_record:
-            return {"status": "error", "message": "Specify valid finding_id or log_id."}
+            return {
+                "status": "rejected",
+                "error_code": "ANTI_HALLUCINATION_GATE_REJECTED",
+                "message": f"Anti-Hallucination Gate: Neither Finding #{finding_id} nor HttpLog #{log_id} exists in ground-truth telemetry for project '{proj}'. You must provide a valid observed traffic record.",
+                "guidance": "Run proxsynth_traffic or proxsynth_audit to generate ground-truth traffic before verifying or exporting."
+            }
+
+        if log_record and proj not in ("all", "*", "any") and log_record.project != proj:
+            return {
+                "status": "rejected",
+                "error_code": "ANTI_HALLUCINATION_GATE_REJECTED",
+                "message": f"Anti-Hallucination Gate: HttpLog #{log_record.id} belongs to project '{log_record.project}', which does not match active project '{proj}'.",
+                "guidance": "Switch active project or reference a log from the current project."
+            }
 
         # 1. Deterministic Verification Gate
         from backend.verification_gate import verify_vulnerability_candidate
@@ -1429,23 +1443,45 @@ async def autonomous_step_router(
                 format="auto",
                 project=proj
             )
-            # Stamp finding evidence with oracle verdict to prevent re-verification loop
+            # Stamp finding evidence and verification status with oracle verdict to prevent re-verification loop
             verdict = verify_res.get("verification_verdict", "UNCONFIRMED")
+            oracle_used = verify_res.get("oracle_name") or verify_res.get("oracle_engine") or "HEURISTIC"
             unverified_finding.evidence = f"{unverified_finding.evidence or ''}\n[ORACLE VERDICT: {verdict}]"
-            if unverified_finding.log:
-                unverified_finding.log.flag_status = "CONFIRMED" if "VERIFIED" in str(verdict) else "FLAGGED"
+            unverified_finding.oracle_name = oracle_used
+
+            if "VERIFIED" in str(verdict):
+                unverified_finding.verification_status = "VERIFIED_BY_ORACLE"
+                if unverified_finding.log:
+                    unverified_finding.log.flag_status = "CONFIRMED"
+                action_summary = f"Executed deterministic verification gate on Finding #{unverified_finding.id} ({unverified_finding.title}) -> CONFIRMED ({oracle_used})."
+                next_guidance = "Finding confirmed by oracle and stamped; call again to continue auditing the remaining surface."
+            elif "FALSE_POSITIVE" in str(verdict):
+                unverified_finding.verification_status = "FALSE_POSITIVE"
+                if unverified_finding.log:
+                    unverified_finding.log.flag_status = "FALSE_POSITIVE"
+                action_summary = f"Executed deterministic verification gate on Finding #{unverified_finding.id} ({unverified_finding.title}) -> REJECTED as FALSE_POSITIVE by {oracle_used}. Pruned AI slop."
+                next_guidance = "False-positive candidate pruned; call again to continue auditing the remaining surface."
+            else:
+                unverified_finding.verification_status = "UNVERIFIED"
+                if unverified_finding.log:
+                    unverified_finding.log.flag_status = "FLAGGED"
+                action_summary = f"Executed deterministic verification gate on Finding #{unverified_finding.id} ({unverified_finding.title}) -> Verdict: {verdict}."
+                next_guidance = "Finding stamped; call again to continue auditing the remaining surface."
+
             db.commit()
 
             return {
                 "status": "success",
                 "facet": "autonomous_step",
                 "phase": "VERIFICATION_AND_EXPORT",
-                "action_taken": f"Executed deterministic verification gate on Finding #{unverified_finding.id} ({unverified_finding.title}) -> Verdict: {verdict}.",
+                "action_taken": action_summary,
+                "verification_status": unverified_finding.verification_status,
+                "oracle_name": unverified_finding.oracle_name,
                 "result": verify_res,
                 "next_recommended_call": "Review verified finding and proceed with autonomous audit on next endpoint.",
                 "next_action": _next_action(
                     "proxsynth_autonomous_step",
-                    "Finding verified and stamped; call again to continue auditing the remaining surface.",
+                    next_guidance,
                     confidence=0.9, project=proj
                 )
             }
