@@ -47,6 +47,7 @@ HEXAGON_MODE_TOOLS: Set[str] = {
     "set_active_project",
     "get_active_project",
     "get_tool_harness_manifest",
+    "proxsynth_compress_context",
 }
 
 

@@ -613,13 +613,11 @@ async def traffic_intent_router(
                         status = resp.status_code
                         waf_healed = True
 
-            # Auto-Distillation if body > 50KB or HTML (pure CPU, no DB)
+            # Auto-Distillation & Token Clamping for AI Pentest Harness
             ct = resp.headers.get("content-type", "")
-            is_large = len(resp_body_text) > 50000
-            distilled_summary = None
-            if is_large or "text/html" in ct.lower():
-                dist = distill_http_response(resp_body_text, content_type=ct)
-                distilled_summary = dist.get("compact_summary")
+            dist = distill_http_response(resp_body_text, content_type=ct, max_tokens=500, reflected_query=body)
+            distilled_summary = dist.get("compact_summary")
+            token_stats = dist.get("stats", {})
 
             # --- DB phase 2: persist on a FRESH short-lived session ---
             wdb = SessionLocal()
@@ -678,7 +676,8 @@ async def traffic_intent_router(
                 "waf_auto_healed": waf_healed,
                 "response_body_length": len(resp_body_text),
                 "distilled_summary": distilled_summary,
-                "body_preview": (resp_body_text[:1500] if not distilled_summary else None),
+                "token_savings": token_stats,
+                "body_preview": (resp_body_text[:500] if not distilled_summary else None),
                 "recommended_follow_ups": suggestions[:3],
                 "next_action": next_action
             }

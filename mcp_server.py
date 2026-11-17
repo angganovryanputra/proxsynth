@@ -49,6 +49,9 @@ from mcp_core.tools.autonomous import *
 from mcp_core.tools.session import *
 from mcp_core.tools.report import *
 from mcp_core.tools.audit_new import *
+from mcp_core.tools.powertools import *
+from mcp_core.tools.hexagon import *
+from mcp_core.tools.harness_compression import *
 
 
 class _ProxynthMcpModule(types.ModuleType):
