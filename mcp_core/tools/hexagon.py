@@ -81,7 +81,8 @@ async def proxsynth_traffic(
     log_id_b: Optional[int] = None,
     payload: Optional[str] = None,
     query_search: Optional[str] = None,
-    project: Optional[str] = None
+    project: Optional[str] = None,
+    allow_unobserved: bool = False
 ) -> str:
     """
     [HEXAGON SUPER-TOOL: TRAFFIC ENGINE & SEMANTIC DIFFING]
@@ -103,7 +104,8 @@ async def proxsynth_traffic(
             log_id_b=log_id_b,
             payload=payload,
             query_search=query_search,
-            project=project
+            project=project,
+            allow_unobserved=allow_unobserved
         )
         return _emit(res)
     except Exception as ex:

@@ -24,7 +24,12 @@ CANARY_HEADER_CANDIDATES = [
     "Referer",
     "X-Api-Version",
     "X-Client-IP",
-    "CF-Connecting-IP"
+    "CF-Connecting-IP",
+    "X-Wap-Profile",
+    "Contact",
+    "True-Client-IP",
+    "X-Originating-IP",
+    "X-Forwarded-Host"
 ]
 
 
@@ -65,11 +70,19 @@ async def spray_oast_canaries(
     vuln_types: Optional[List[str]] = None,
     project: str = "default",
     agent_id: str = "primary_agent",
-    upstream_proxy: Optional[str] = None
+    upstream_proxy: Optional[str] = None,
+    spray_headers: bool = True,
+    inject_hidden_headers: Optional[bool] = None,
+    vuln_type: Optional[str] = None
 ) -> Dict[str, Any]:
     """
     Automates multi-parameter OAST canary spraying across target endpoints.
     """
+    if inject_hidden_headers is not None:
+        spray_headers = bool(inject_hidden_headers)
+    if vuln_type and not vuln_types:
+        vuln_types = [vuln_type] if isinstance(vuln_type, str) else list(vuln_type)
+
     proj = (project or "default").strip().lower()
     headers = dict(headers or {})
     apply_rotating_user_agent(headers)
@@ -196,6 +209,70 @@ async def spray_oast_canaries(
                     except Exception:
                         pass
 
+        # 2b. Spray high-impact hidden request headers if enabled
+        if spray_headers:
+            header_vuln_types = [v for v in vuln_types if v.lower() in ["ssrf", "log4j", "all"]] or ["ssrf"]
+            for h_cand in CANARY_HEADER_CANDIDATES:
+                for v_type in header_vuln_types:
+                    token_obj = generate_oast_token(
+                        project=proj,
+                        description=f"Canary for header '{h_cand}' [{v_type.upper()}] on {target_url}",
+                        vuln_type=v_type.upper()
+                    )
+                    token = token_obj["token"]
+                    tokens_generated.append(token)
+                    payloads = _build_canary_payloads(token, v_type, base_cb_url)
+
+                    for p_load in payloads:
+                        req_headers = dict(headers)
+                        req_headers[h_cand] = p_load
+                        req_url = target_url
+                        req_body = body
+
+                        inventory_item = {
+                            "param": f"header:{h_cand}",
+                            "token": token,
+                            "vuln_type": v_type.upper(),
+                            "payload": p_load,
+                            "injected_url": req_url,
+                            "injected_header": h_cand
+                        }
+                        canary_inventory.append(inventory_item)
+
+                        try:
+                            content_bytes = req_body.encode("utf-8") if req_body else None
+                            resp = await client.request(
+                                method=method,
+                                url=req_url,
+                                headers=req_headers,
+                                content=content_bytes
+                            )
+                            try:
+                                parsed_injected = urllib.parse.urlparse(req_url)
+                                await _dispatch_log({
+                                    "project": proj,
+                                    "agent_id": agent_id,
+                                    "source": "OAST_SPRAYER",
+                                    "method": method,
+                                    "url": req_url,
+                                    "host": parsed_injected.netloc,
+                                    "path": parsed_injected.path or "/",
+                                    "status_code": resp.status_code,
+                                    "duration_ms": 100,
+                                    "request_headers": req_headers,
+                                    "request_body": req_body or "",
+                                    "response_headers": dict(resp.headers),
+                                    "response_body": resp.text[:500] if resp.text else "",
+                                    "reasoning": f"[OAST Hidden Header Spray] Token: {token} | Header: {h_cand} | Type: {v_type.upper()}",
+                                    "flag_status": "POTENTIAL",
+                                    "finding_title": "",
+                                    "finding_severity": "INFO"
+                                })
+                            except Exception:
+                                pass
+                        except Exception:
+                            pass
+
     # 3. Brief wait and poll for immediate hits
     await asyncio.sleep(0.5)
     confirmed_hits = []
@@ -214,6 +291,7 @@ async def spray_oast_canaries(
         "target_url": target_url,
         "method": method,
         "parameters_tested": target_param_list,
+        "headers_tested": CANARY_HEADER_CANDIDATES if spray_headers else [],
         "vuln_types": [v.upper() for v in vuln_types],
         "total_canaries_sprayed": len(canary_inventory),
         "canary_inventory": canary_inventory,

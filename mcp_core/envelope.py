@@ -83,7 +83,10 @@ def register_tool(server, name: Optional[str] = None, description: Optional[str]
             async def structured_wrapper(*args, **kwargs) -> CallToolResult:
                 token = _structured_ctx.set(None)
                 try:
-                    raw_res = await fn(*args, **kwargs)
+                    if inspect.iscoroutinefunction(fn):
+                        raw_res = await fn(*args, **kwargs)
+                    else:
+                        raw_res = fn(*args, **kwargs)
 
                     if isinstance(raw_res, CallToolResult):
                         return raw_res

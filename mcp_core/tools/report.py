@@ -306,11 +306,38 @@ async def generate_audit_ci_report(
     output_format: str = "markdown"
 ) -> str:
     """
-    Generates a publication-grade Markdown or JSON security report for CI/CD pipelines (GitHub Actions, GitLab CI).
+    Generates a publication-grade Markdown, JSON, or SARIF security report for CI/CD pipelines (GitHub Actions, GitLab CI).
     """
+    if (output_format or "").strip().lower() == "sarif":
+        from backend.report_generator import generate_sarif_export
+        proj = _resolve_project(project, allow_all=True)
+        db = SessionLocal()
+        try:
+            return json.dumps(generate_sarif_export(project_name=proj, db=db), indent=2)
+        finally:
+            db.close()
+
     from backend.ci_auditor import generate_audit_ci_report as gen_report
     proj = _resolve_project(project, allow_all=True)
     return gen_report(project=proj, output_format=output_format)
+
+
+@proxsynth_tool(name="export_findings_sarif")
+async def export_findings_sarif(project: Optional[str] = None) -> str:
+    """
+    [ENTERPRISE COMPLIANCE]
+    Exports all project vulnerability findings in OASIS SARIF v2.1.0 format.
+    Industry-standard compliance format for GitHub Advanced Security, GitLab Security Dashboard,
+    DefectDojo, and CI/CD quality gates.
+    """
+    from backend.report_generator import generate_sarif_export
+    proj = _resolve_project(project, allow_all=True)
+    db = SessionLocal()
+    try:
+        sarif_data = generate_sarif_export(project_name=proj, db=db)
+        return json.dumps(sarif_data, indent=2)
+    finally:
+        db.close()
 
 
 # ==============================================================================

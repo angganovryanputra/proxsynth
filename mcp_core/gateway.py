@@ -52,7 +52,7 @@ def _resolve_project(project: Optional[str] = None, allow_all: bool = True, targ
     if p in ("all", "*", "any", "global"):
         if allow_all:
             return "all"
-        return _active_write_project or (_active_project if (_active_project and _active_project not in ("all", "*", "any", "global")) else DEFAULT_PROJECT)
+        return (_active_write_project or (_active_project if (_active_project and _active_project not in ("all", "*", "any", "global")) else DEFAULT_PROJECT) or "default").strip().lower()
     if p:
         return p
 
@@ -72,43 +72,52 @@ def _resolve_project(project: Optional[str] = None, allow_all: bool = True, targ
 
     if _active_project:
         if not allow_all and _active_project in ("all", "*", "any", "global"):
-            return _active_write_project or DEFAULT_PROJECT
+            return _active_write_project or DEFAULT_PROJECT or "default"
         return _active_project
 
-    return "all" if allow_all else (_active_write_project or DEFAULT_PROJECT)
+    return "all" if allow_all else (_active_write_project or DEFAULT_PROJECT or "default")
 
 
 # Connection Pools
 _dashboard_client: Optional[httpx.AsyncClient] = None
 _client_loop = None
+_client_lock: Optional[asyncio.Lock] = None
 _outbound_clients: Dict[str, httpx.AsyncClient] = {}
 _outbound_loop = None
+
+
+def _get_client_lock() -> asyncio.Lock:
+    global _client_lock
+    if _client_lock is None:
+        _client_lock = asyncio.Lock()
+    return _client_lock
 
 
 async def _get_dashboard_client() -> httpx.AsyncClient:
     global _dashboard_client, _client_loop
     current_loop = asyncio.get_running_loop()
-    if _dashboard_client is None or _dashboard_client.is_closed or _client_loop != current_loop:
-        if _dashboard_client and not _dashboard_client.is_closed:
-            try:
-                await _dashboard_client.aclose()
-            except Exception:
-                diag.exc("gateway#2")
-        hdrs = {}
-        api_key = os.getenv("PROXSYNTH_API_KEY", "").strip()
-        if api_key:
-            # Must match the dashboard REST middleware header (backend/app.py). The WS
-            # handler also accepts the legacy "X-Proxynth-Key"; we send the current spelling.
-            hdrs["X-Proxsynth-Key"] = api_key
-        _dashboard_client = httpx.AsyncClient(
-            headers=hdrs,
-            timeout=2.0,
-            proxy=None,
-            trust_env=False,
-            limits=httpx.Limits(max_keepalive_connections=20, max_connections=50, keepalive_expiry=30.0)
-        )
-        _client_loop = current_loop
-    return _dashboard_client
+    async with _get_client_lock():
+        if _dashboard_client is None or _dashboard_client.is_closed or _client_loop != current_loop:
+            if _dashboard_client and not _dashboard_client.is_closed:
+                try:
+                    await _dashboard_client.aclose()
+                except Exception:
+                    diag.exc("gateway#2")
+            hdrs = {}
+            api_key = os.getenv("PROXSYNTH_API_KEY", "").strip()
+            if api_key:
+                # Must match the dashboard REST middleware header (backend/app.py). The WS
+                # handler also accepts the legacy "X-Proxynth-Key"; we send the current spelling.
+                hdrs["X-Proxsynth-Key"] = api_key
+            _dashboard_client = httpx.AsyncClient(
+                headers=hdrs,
+                timeout=2.0,
+                proxy=None,
+                trust_env=False,
+                limits=httpx.Limits(max_keepalive_connections=20, max_connections=50, keepalive_expiry=30.0)
+            )
+            _client_loop = current_loop
+        return _dashboard_client
 
 
 async def _get_outbound_client(proxy_cfg: str = "") -> httpx.AsyncClient:

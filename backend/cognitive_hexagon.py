@@ -50,6 +50,7 @@ from backend.target_manager import (
     get_attack_surface_graph
 )
 from backend.target_health import probe_target_health
+from backend.harness_state_manager import get_agent_ledger_summary
 
 
 def _resolve_proj(project: Optional[str] = None, allow_all: bool = False) -> str:
@@ -376,7 +377,8 @@ async def traffic_intent_router(
     log_id_b: Optional[int] = None,
     payload: Optional[str] = None,
     query_search: Optional[str] = None,
-    project: Optional[str] = None
+    project: Optional[str] = None,
+    allow_unobserved: bool = False
 ) -> Dict[str, Any]:
     """
     Cognitive Traffic Facet:
@@ -551,6 +553,18 @@ async def traffic_intent_router(
             is_allowed, block_reason = await async_check_scope(proj, url, db)
             if not is_allowed:
                 return {"status": "error", "message": f"Blocked by Proxynth Scope Guard: {block_reason}"}
+
+            # Pre-Flight Route Reality Filter (Anti-Hallucination Guard)
+            from backend.route_reality_filter import is_endpoint_observed_in_graph
+            is_real_route, reality_reason = is_endpoint_observed_in_graph(url, proj, db)
+            if not is_real_route and not allow_unobserved:
+                return {
+                    "status": "error",
+                    "code": "TARGET_ROUTE_NOT_OBSERVED",
+                    "facet": "traffic",
+                    "message": f"Pre-Flight Reality Filter: {reality_reason}",
+                    "cognitive_advice": "LLM attempted to test an unobserved endpoint. Run proxsynth_recon(target='...', mode='spider') to discover real routes, or set allow_unobserved=True."
+                }
 
             if not any(k.lower() in ("authorization", "cookie") for k in req_headers.keys()):
                 sess = db.query(ActiveSession).filter(
@@ -1377,12 +1391,15 @@ async def autonomous_step_router(
 
     db = SessionLocal()
     try:
+        ledger = get_agent_ledger_summary(proj, db)
+
         # Step A: If no assets exist, prompt for recon
         if total_assets == 0 and total_endpoints == 0:
             return {
                 "status": "success",
                 "facet": "autonomous_step",
                 "phase": "RECON_REQUIRED",
+                "harness_ledger": ledger["compact_agent_prompt"],
                 "action_taken": "Inspected attack graph; workspace is empty.",
                 "next_recommended_call": "proxsynth_recon(target='<TARGET_URL_OR_DOMAIN>', mode='auto')",
                 "next_action": _next_action(

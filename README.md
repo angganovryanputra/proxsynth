@@ -3,17 +3,17 @@
 > **An Agent-First HTTP/HTTPS Interception Proxy, FastMCP Security Testing Gateway, and Autonomous Bug Bounty Engine.**  
 > Engineered specifically for Autonomous AI Pentesting Agents (*Claude Code*, *Cursor*, *Windsurf*, *OpenCode*, *Hermes*, and *Antigravity*) communicating via the **Model Context Protocol (FastMCP 2.0+)**.
 
-[![Release](https://img.shields.io/badge/Release-v0.3.0--beta-orange.svg)](#-overview)
+[![Release](https://img.shields.io/badge/Release-v0.3.1--beta-orange.svg)](#-overview)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-blue.svg)](https://python.org)
-[![Cognitive Hexagon](https://img.shields.io/badge/Cognitive%20Hexagon-7%20Super--Tools%20(90%25%20Token%20Cut)-ec4899.svg)](#12-the-cognitive-pentest-hexagon-mode-hexagon)
-[![FastMCP Tools](https://img.shields.io/badge/FastMCP%20Tools-104%20Registered%20(Full%20Mode)-8b5cf6.svg)](#-complete-fastmcp-tools-reference-98-tools)
-[![Power Mode](https://img.shields.io/badge/Power--Mode-18%20Meta--Tools%20(80%25%20Token%20Cut)-10b981.svg)](#option-b-power-mode-18-consolidated-meta-tools)
+[![Cognitive Hexagon](https://img.shields.io/badge/Cognitive%20Hexagon-9%20Super--Tools%20(90%25%20Token%20Cut)-ec4899.svg)](#12-the-cognitive-pentest-hexagon-mode-hexagon)
+[![FastMCP Tools](https://img.shields.io/badge/FastMCP%20Tools-113%20Registered%20(Full%20Mode)-8b5cf6.svg)](#-complete-fastmcp-tools-reference-98-tools)
+[![Token Economy](https://img.shields.io/badge/Token%20Economy-90--97%25%20Savings-10b981.svg)](#15-ai-harness-token-economy--semantic-distillation)
+[![Anti-Hallucination](https://img.shields.io/badge/Anti--Hallucination-Ground--Truth%20Oracles-06b6d4.svg)](#16-pre-flight-route-reality-filter--deterministic-anti-hallucination-oracles)
+[![SARIF v2.1.0](https://img.shields.io/badge/SARIF-OASIS%20v2.1.0%20(GitHub%20Scanning)-6366f1.svg)](#17-enterprise-sarif-v210--reproducible-nuclei-exports)
 [![Two-Tier Orchestrator](https://img.shields.io/badge/Access%20Control-Two--Tier%20Orchestrator%20(3--Way%20Swap)-ec4899.svg)](#11-two-tier-hybrid-access-control--business-logic-orchestrator)
 [![Interactive Workbenches](https://img.shields.io/badge/UI%20Workbenches-Dual--Pane%20%2B%20Splitters-0ea5e9.svg)](#13-interactive-human-in-the-loop-pentest-workbenches--dual-pane-ui)
-[![API Guardrails](https://img.shields.io/badge/API%20Guardrails-Idempotency%20%2B%20RFC%207807-6366f1.svg)](#14-enterprise-api-contract-standardization--guardrails)
 [![FastAPI](https://img.shields.io/badge/FastAPI-High%20Performance-009688.svg)](https://fastapi.tiangolo.com)
 [![Auto-Pilot](https://img.shields.io/badge/Auto--Pilot-7--Phase%20Closed%20Loop-e11d48.svg)](#1-autonomous-closed-loop-auto-pilot-state-machine)
-[![Worker Swarm](https://img.shields.io/badge/Worker%20Swarm-Distributed%20%2B%20Adaptive%20Rate%20Limit-f59e0b.svg)](#2-distributed-multi-agent-swarm-worker-pool)
 [![In-House OAST](https://img.shields.io/badge/In--House%20OAST-HTTP%20%7C%20DNS%20%3A5353%20%7C%20LDAP%20%3A1390-38bdf8.svg)](#3-in-house-out-of-band-oast-listener--webhook-dispatcher)
 [![WAF Auto-Heal](https://img.shields.io/badge/Proxy%20Auto--Heal-X--Proxsynth--AutoHealed-a855f7.svg)](#6-dynamic-waf-evasion--rate-limit-backoff-in-forward-proxy-8088)
 [![CLI Wrappers](https://img.shields.io/badge/CLI%20Wrappers-proxsynth--exec-0ea5e9.svg)](#-agentic-cli-execution-wrappers-proxsynth-exec)
@@ -27,13 +27,15 @@ Traditional penetration testing proxies (*Burp Suite*, *Caido*, *mitmproxy*, *OW
 
 | Operational Bottleneck | Burp Suite / Caido / ZAP | PROXSYNTH Autonomous Solution |
 | :--- | :--- | :--- |
-| **Token Exhaustion** | Dumps 100KB–1MB raw HTML/CSS/JS into LLM prompts. | **85–99% Token Reduction:** LLM Semantic Body Distiller auto-engages on large bodies (measured 99.2% on a 37 KB page). |
-| **Prompt Bloat (Schema)** | Massive tool registries bloat prompt context by ~30,000 tokens. | **Tri-Tier Registry:** Hexagon Mode exposes 7 intent-driven super-tools cutting prompt schema tokens by **~90%** (measured ~3,000 vs ~30,000) with heuristic auto-decisions. |
-| **Agent Amnesia & Loops** | Stateless; agent repeats tests, gets stuck in loops, and forgets state. | **Hypothesis Working Memory Ledger:** Tracks `PLANNED` ➔ `TESTING` ➔ `CONFIRMED` / `REFUTED` state transitions. |
+| **Token Exhaustion** | Dumps 100KB–1MB raw HTML/CSS/JS into LLM prompts. | **90–97% Token Reduction:** LLM Semantic Body Distiller auto-engages on all responses with strict token clamping (`proxsynth_compress_context`). |
+| **Prompt Bloat (Schema)** | Massive tool registries bloat prompt context by ~30,000 tokens. | **Tri-Tier Registry:** Hexagon Mode exposes 9 intent-driven super-tools cutting prompt schema tokens by **~90%** with heuristic auto-decisions. |
+| **Agent Amnesia & Loops** | Stateless; agent repeats tests, gets stuck in loops, and forgets state. | **Stateful Pentest Ledger (`proxsynth_harness_state`):** Compact ~120-token attack frontier tracking tested endpoints in SQLite. |
+| **Fictitious Route Hallucinations** | Agent invents non-existent paths, wasting dozens of rounds. | **Pre-Flight Route Reality Filter:** Intercepts unobserved URLs and rejects them before any network round-trip. |
+| **False-Positive Hallucinations** | Agent guesses XSS or SQLi from reflected strings. | **Deterministic Verification Gate:** Sandboxed Headless Chromium DOM Oracle with **Screenshot Proof** (`evidence/xss_proof_{hash}.png`), 3-Point Boolean Diff, and Welch's t-test. |
+| **DevSecOps Integration** | Non-standard proprietary report formats. | **Enterprise OASIS SARIF v2.1.0 Exporter:** Native CWE classification for direct ingestion into GitHub Code Scanning & GitLab Security Dashboards. |
 | **Subprocess Proxy Bypass** | CLI tools (`curl`, `nmap`, `nuclei`, `sqlmap`) bypass local proxy. | **Transparent Interception:** `sitecustomize.py` + `proxsynth-exec` CLI wrappers enforce proxying (:8088) and CA trust. |
-| **False-Positive Hallucinations** | Agent guesses XSS or SQLi from reflected strings. | **Deterministic Verification Gate:** Sandboxed Headless Chromium DOM Oracle with **Screenshot Proof** (`evidence/xss_proof_{hash}.png`) & Welch's t-test. |
 | **Blind Vulnerabilities** | Out-of-band SSRF/RCE requires complex manual setup. | **In-House Multi-Protocol OAST:** Native HTTP, DNS (:5353), and LDAP (:1390) listeners with **HMAC-SHA256 Webhook Dispatch**. |
-| **Multi-Hop Kill Chains** | Manual correlation of disconnected findings. | **Autonomous Exploit Chainer:** Automatically synthesizes multi-hop pivots (SSRF ➔ Cloud IMDS, BOLA ➔ Privilege Escalation) and exports **Nuclei v2/v3 YAML**. |
+| **Multi-Hop Kill Chains** | Manual correlation of disconnected findings. | **Autonomous Exploit Chainer:** Automatically synthesizes multi-hop pivots (SSRF ➔ AWS IMDSv2 Token ➔ IAM Role Escalation) and exports **Nuclei v2/v3 YAML**. |
 | **Session Invalidation** | Expired tokens cause cascading 401 Unauthorized failures. | **Session State Auto-Refresher:** Monitors proxy stream, auto-detects 401s, replays auth recipes, and retries with `X-Proxsynth-Session-Refreshed: TRUE`. |
 | **WAF Bans & Rate Limits** | Immediate 429/403 block stops agent execution. | **Forward Proxy Auto-Healing:** Exponential backoff on 429/503 and auto-spoofed evasion headers on 403/406 with `X-Proxsynth-AutoHealed: TRUE`. |
 
@@ -62,11 +64,14 @@ flowchart TD
     subgraph S3["3. COGNITIVE ORCHESTRATION ENGINE"]
         HEX["Cognitive Pentest Hexagon<br/>(PROXSYNTH_TOOL_MODE=hexagon, ~91% Token Reduction)"]
         HEX --- H1["proxsynth_recon<br/>(Passive CT, Port Scan, JS Miner, Shadow Routes)"]
-        HEX --- H2["proxsynth_traffic<br/>(Semantic Diffing, Distiller, WAF Auto-Heal)"]
+        HEX --- H2["proxsynth_traffic<br/>(Semantic Diffing, Distiller, WAF Auto-Heal, Reality Filter)"]
         HEX --- H3["proxsynth_audit<br/>(Two-Tier Orchestrator, BOLA, BFLA, Logic, Fuzzing)"]
         HEX --- H4["proxsynth_session<br/>(3-Way Identity Swap: User A / User B / Anon)"]
-        HEX --- H5["proxsynth_verify_and_export<br/>(DOM Oracle Proof, Nuclei YAML, CVSS v4.0)"]
+        HEX --- H5["proxsynth_verify_and_export<br/>(DOM Oracle Proof, Nuclei YAML, SARIF v2.1.0)"]
         HEX --- H6["proxsynth_autonomous_step<br/>(Hypothesis Working Memory & State Machine)"]
+        HEX --- H7["proxsynth_compress_context<br/>(Response Distiller & Token Clamping)"]
+        HEX --- H8["proxsynth_harness_state<br/>(Live Pentest Ledger & Attack Frontier)"]
+        HEX --- H9["proxsynth_execute<br/>(Sandboxed Pentest Tool Execution)"]
     end
 
     subgraph S4["4. EXECUTION & ACTIVE TESTING CORE"]
@@ -520,11 +525,14 @@ Standard MCP servers expose 90+ granular functions, forcing the LLM to spend pre
 ```
 
 1. **`proxsynth_recon`**: Surface mapping, passive scope expansion (`crt.sh`), port scanning, JS bundle scraping, and OpenAPI ingestion via a single `mode="auto" | "passive" | "active"` intent router.
-2. **`proxsynth_traffic`**: Unified traffic workbench supporting raw/semantic diffing, request replay, and parameter distillation.
+2. **`proxsynth_traffic`**: Unified traffic workbench supporting raw/semantic diffing, request replay, response distillation, and Pre-Flight Route Reality checking.
 3. **`proxsynth_audit`**: Multi-vector vulnerability audit orchestrating BOLA/IDOR, BFLA, SQLi, SSRF, JWT, and Race Conditions based on architectural heuristic profiling.
 4. **`proxsynth_session`**: Cross-identity authentication manager supporting primary/attacker/victim identity swapping, CSRF vaulting, and HITL browser sessions.
-5. **`proxsynth_verify_and_export`**: Deterministic verification gate uniting the Playwright Headless Chromium DOM oracle (with screenshot evidence), PoC generator, and ProjectDiscovery Nuclei v2/v3 YAML exporter.
-6. **`proxsynth_autonomous_step`**: Autonomous cognitive stepping engine evaluating the current state, resolving highest-priority hypotheses, executing targeted probes, and returning structured telemetry (`metrics` and `findings_summary`).
+5. **`proxsynth_verify_and_export`**: Deterministic verification gate uniting the Playwright Headless Chromium DOM oracle (with screenshot evidence), PoC generator, ProjectDiscovery Nuclei v2/v3 YAML exporter, and OASIS SARIF v2.1.0 generator.
+6. **`proxsynth_autonomous_step`**: Autonomous cognitive stepping engine evaluating the current state, resolving highest-priority hypotheses, executing targeted probes, and returning structured telemetry (`metrics`, `findings_summary`, and `harness_ledger`).
+7. **`proxsynth_compress_context`**: Real-time semantic response distillation and token budgeting engine reducing 100KB+ payloads down to ~400 tokens (90-97% token savings).
+8. **`proxsynth_harness_state`**: Stateful pentest ledger tracking tested vs untested endpoints and active hypotheses in SQLite, eliminating conversational prompt bloat.
+9. **`proxsynth_execute`**: Sandboxed pentest tool executor for running CLI security utilities with output telemetry streaming.
 
 ---
 
@@ -553,6 +561,143 @@ Proxsynth strictly adheres to enterprise-grade API design and security testing g
 * **CVSS v4.0 & MITRE ATT&CK Mapping:** Verified findings automatically compute official **CVSS v4.0** base scores and map techniques against the latest **MITRE ATT&CK Enterprise & Mobile Matrix**.
 
 ---
+
+### 15. AI Harness Token Economy & Semantic Distillation
+* **Modules:** [`backend/body_distiller.py`](file:///d:/0x3.%20Projects/proxsynth/backend/body_distiller.py), [`backend/harness_state_manager.py`](file:///d:/0x3.%20Projects/proxsynth/backend/harness_state_manager.py), [`mcp_core/tools/harness_compression.py`](file:///d:/0x3.%20Projects/proxsynth/mcp_core/tools/harness_compression.py)
+* **Average Token Reduction:** **90–97% Token Savings** per HTTP round-trip (e.g. 48 KB raw payload &rarr; 340 bytes / 85 tokens).
+
+Traditional interception proxies dump 50KB–500KB raw HTML, CSS resets, SVG vectors, and repetitive JSON arrays into LLM context windows, rapidly exhausting model token limits and triggering expensive billing tiers ($0.45/turn). 
+
+Proxsynth features an autonomous **Token Economy Layer**:
+1. **Semantic Response Distiller (`proxsynth_compress_context`)**: Strips non-actionable markup (inline styles, layout trees, footer blobs) while deterministically preserving and highlighting security-critical surfaces:
+   - `<form>` actions, inputs, types, and hidden CSRF tokens.
+   - Discovered API endpoints and internal fetch routes.
+   - Reflected query parameters (immediate XSS/injection feedback).
+   - High-value JSON keys (`jwt`, `bearer`, `apikey`, `secret`, `role`, `id`).
+2. **Deterministic Token Clamping (`max_tokens: int = 500`)**: Enforces strict token ceilings on response summaries. Large bodies are clamped gracefully with prioritized attack vectors preserved.
+3. **Stateful Pentest Ledger (`proxsynth_harness_state`)**: Maintains the active attack frontier (`TESTED`, `UNTESTED`, `VULNERABLE`) in SQLite. Agents query a dense ~120-token markdown block rather than maintaining verbose conversational test histories.
+4. **Live Token Economy Monitor UI**: An accessible WAI-ARIA tabbed component in [`frontend/index.html`](file:///d:/0x3.%20Projects/proxsynth/frontend/index.html) displaying live tokens saved, compression ratio, and raw vs. distilled payload comparisons.
+
+---
+
+### 16. Pre-Flight Route Reality Filter & Deterministic Anti-Hallucination Oracles
+* **Modules:** [`backend/route_reality_filter.py`](file:///d:/0x3.%20Projects/proxsynth/backend/route_reality_filter.py), [`backend/verification_gate.py`](file:///d:/0x3.%20Projects/proxsynth/backend/verification_gate.py), [`backend/differential_oracle.py`](file:///d:/0x3.%20Projects/proxsynth/backend/differential_oracle.py)
+
+Autonomous AI pentesting agents are prone to hallucinations: inventing fictitious backdoor routes, interpreting 500 server errors as SQL injections, or assuming HTTP 200 on an IDOR endpoint confirms cross-tenant leakage.
+
+Proxsynth anchors the AI agent strictly to ground truth:
+1. **Pre-Flight Route Reality Filter**: Rejects unobserved URL testing attempts before network dispatch. If an agent attempts to target `/api/v1/admin/secret_backdoor` without prior discovery in the Attack Knowledge Graph (Recon/Spider/OpenAPI), the engine intercepts with `TARGET_ROUTE_NOT_OBSERVED`, saving 100% of network latency and token waste.
+2. **Headless Chromium DOM Oracle with Screenshot Evidence**: Potential XSS findings are replayed inside a sandboxed browser. Findings are only marked `VERIFIED_EXPLOITABLE` if real JavaScript execution (dialogs/event sinks) is proven. Immutable screenshot evidence is saved to `evidence/xss_proof_{hash}.png`.
+3. **3-Point Boolean Differential Oracle**: Validates blind injections by comparing `True Probe` vs `False Probe` vs `Baseline`. If the normalized Jaccard similarity is identical (`1.0`), the candidate is refuted as a `FALSE_POSITIVE`.
+4. **BOLA/IDOR Semantic Divergence Oracle**: Evaluates multi-identity responses (User A vs User B vs Unauthenticated). If an unauthenticated probe returns HTTP 200 but the body is an empty `{}` or a soft login redirect, it is classified as `PROTECTED_CONFIRMED`. If the body is identical to User A's public profile, it is tagged as a `PUBLIC_RESOURCE` rather than an authenticated data leak.
+
+---
+
+### 17. Enterprise OASIS SARIF v2.1.0 & Reproducible Nuclei Exports
+* **Modules:** [`backend/report_generator.py`](file:///d:/0x3.%20Projects/proxsynth/backend/report_generator.py), [`backend/nuclei_generator.py`](file:///d:/0x3.%20Projects/proxsynth/backend/nuclei_generator.py)
+* **REST Endpoint:** `GET /api/findings/export/sarif?project={project}`
+* **FastMCP Tool:** `export_findings_sarif` / `generate_audit_ci_report(output_format="sarif")`
+
+For frictionless DevSecOps pipelines and automated CI/CD integration, Proxsynth generates standard **OASIS SARIF v2.1.0** reports:
+* **Native CWE Mapping**: Automatically correlates categories to Common Weakness Enumeration (CWE-89 SQLi, CWE-79 XSS, CWE-639 BOLA/IDOR, CWE-918 SSRF, CWE-285 Access Control).
+* **GitHub & GitLab Security Dashboard Ingestion**: Direct upload to GitHub Code Scanning via `github/codeql-action/upload-sarif`.
+* **Reproducible ProjectDiscovery Nuclei PoCs**: Every verified vulnerability compiles a standalone, replayable Nuclei YAML template.
+
+---
+
+### 18. Interactive CSS Animation Walkthrough Demo
+* **File:** [`frontend/harness_walkthrough_animation.html`](file:///d:/0x3.%20Projects/proxsynth/frontend/harness_walkthrough_animation.html)
+
+A lightweight, resolution-independent CSS animation demo illustrating the end-to-end token efficiency pipeline:
+1. **Scene 1 (Raw Bloat)**: Visualizes a 45,820 token HTTP response entering LLM context with rate-limit warnings.
+2. **Scene 2 (Cognitive Pruning)**: Real-time laser scanning stripping 95.8% of boilerplate HTML/CSS noise and extracting interactive attack surfaces.
+3. **Scene 3 (AI Distilled Action)**: High-density 420-token card (99.1% saved) accompanied by auto-generated Nuclei templates and CVSS v4.0 scores.
+* Features interactive Play/Pause, step scrubber, and timeline controls. Zero external runtime dependencies.
+
+---
+
+### 19. Advanced Red Team Weaponization Layer (WAF Evasion, Hidden Header OAST, & Cloud IMDSv2 Pivoting)
+* **Modules:** [`backend/waf_mutator.py`](file:///d:/0x3.%20Projects/proxsynth/backend/waf_mutator.py), [`backend/oast_sprayer.py`](file:///d:/0x3.%20Projects/proxsynth/backend/oast_sprayer.py), [`backend/exploit_chainer.py`](file:///d:/0x3.%20Projects/proxsynth/backend/exploit_chainer.py)
+
+Gives AI agents elite offensive capabilities to evade modern edge protections and automatically pivot from initial footholds to cloud infrastructure compromise:
+
+1. **Multi-Strategy WAF Evasion Engine (`mutate_payload`):**
+   * **Unicode Homoglyphs (`strategy="UNICODE"`):** Substitutes ASCII characters with Cyrillic / fullwidth homoglyphs (e.g. `\uFF33\u0415\uFF2C\u0421\uFF34` for `SELECT`) normalized by backend databases and runtimes while bypassing standard WAF regex filters.
+   * **JSON Unicode Escapes (`strategy="JSON_ESCAPE"`):** Converts quote characters, operators, and SQL keywords into 6-character `\u00XX` hex escape literals within JSON bodies.
+   * **Chunked Transfer Encoding (`strategy="CHUNKED"`):** Automatically fragments payloads into valid HTTP Chunked streams (`3\r\nSEL\r\n3\r\nECT\r\n0\r\n\r\n`) terminating in `0\r\n\r\n` to bypass buffering and inspection limits on reverse proxies.
+
+2. **Autonomous Hidden Header Canary Sprayer (`spray_oast_canaries(spray_headers=True)`):**
+   * Automatically sweeps high-impact routing and reverse-proxy headers without manual intervention:
+     ```text
+     X-Forwarded-For, X-Real-IP, Referer, X-Wap-Profile, Contact, True-Client-IP, X-Originating-IP, X-Forwarded-Host
+     ```
+   * Generates isolated unique canary tokens for HTTP, DNS, and Log4j vectors, correlating inbound callbacks to deterministically confirm Blind SSRF, Blind RCE, and internal proxy poisoning.
+
+3. **Multi-Hop Cloud Metadata Pivot & AWS IMDSv2 Token Chaining:**
+   * Bridges initial SSRF footholds directly into cloud infrastructure compromise by automating the two-stage AWS IMDSv2 session token exchange:
+     * **Stage 1 (Token Negotiation):** `PUT http://169.254.169.254/latest/api/token` with header `X-aws-ec2-metadata-token-ttl-seconds: 21600`.
+     * **Stage 2 (Authenticated Credential Harvest):** `GET http://169.254.169.254/latest/meta-data/iam/security-credentials/` with header `X-aws-ec2-metadata-token: <TOKEN>`.
+   * Automatically generates standalone Python PoC scripts with graceful fallbacks to IMDSv1, GCP Compute Engine metadata (`Metadata-Flavor: Google`), and Azure IMDS (`Metadata: true`).
+
+---
+
+### 20. Unified Zero-Human-Interaction Engine & 100% Attack Surface Coverage Matrix
+* **Modules:** [`backend/autonomous_engine.py`](file:///d:/0x3.%20Projects/proxsynth/backend/autonomous_engine.py), [`backend/coverage_matrix.py`](file:///d:/0x3.%20Projects/proxsynth/backend/coverage_matrix.py)
+* **MCP Super-Tools:** `proxsynth_autonomous_audit`, `get_attack_surface_coverage_matrix`
+
+Enables AI operators to execute a complete, enterprise-grade penetration test from start to finish via **a single initial prompt** ("One-Shot / Zero Human Interaction"), receiving the clean final deliverables bundle directly without getting stuck in polling loops or agent amnesia:
+
+1. **Exhaustive Attack Surface Coverage Matrix (100% Assurance):**
+   * Eliminates the traditional blind spots caused by arbitrary endpoint sampling (`[:3]` or `[:15]`).
+   * Systematically audits every discovered route across 7 core vulnerability categories:
+     ```text
+     BOLA/IDOR | BFLA Access | Injection Fuzzing | OAST Canary (SSRF/RCE) | Mass Assignment | Business Logic | JWT/Auth
+     ```
+   * Continuously tracks cell status (`PASSED_CLEAN`, `VULNERABLE`, `TESTING`, `NOT_APPLICABLE`) and exports a verifiable GitHub-Flavored Markdown coverage ledger table.
+
+2. **Deterministic Ground-Truth Oracle Verification:**
+   * Automatically validates every candidate finding via Playwright DOM screenshot evidence, 3-point boolean diffing, and soft-error divergence before inclusion in final reports.
+
+3. **Single-Shot Clean Deliverables Bundle ("Terima Bersih"):**
+   * Upon completion, `proxsynth_autonomous_audit` returns all final artifacts directly in one structured response:
+     * **Executive HackerOne Bug Bounty Markdown Report** (reproducible steps, impact, CVSS v4.0).
+     * **OASIS SARIF v2.1.0 JSON** (ready for instant GitHub Code Scanning ingestion).
+     * **Reproducible Nuclei v2/v3 YAML PoC templates**.
+     * **100% Attack Surface Coverage Matrix Table**.
+
+---
+
+### 21. Deep Tech-Stack Fingerprinter, GitHub Curated Payload Vault & Context-Aware Fuzzer
+* **Modules:** [`backend/tech_fingerprinter.py`](file:///d:/0x3.%20Projects/proxsynth/backend/tech_fingerprinter.py), [`backend/payload_database.py`](file:///d:/0x3.%20Projects/proxsynth/backend/payload_database.py), [`backend/context_fuzzer.py`](file:///d:/0x3.%20Projects/proxsynth/backend/context_fuzzer.py)
+* **MCP Tools:** `proxsynth_fingerprint_techstack`, `proxsynth_get_context_payloads`, `proxsynth_context_fuzz`
+
+Supercharges parameter fuzzing and red-team operations by eliminating blind vector spraying and grounding automated testing in the target's actual backend architecture:
+
+1. **Multi-Tier Deep Tech-Stack Fingerprinter (`fingerprint_tech_stack`):**
+   * Recognizes target frameworks, application servers, CMSs, and databases across 5 distinct heuristic tiers:
+     * **Server & Protocol Headers:** Nginx, Apache, Kestrel (ASP.NET Core), Microsoft IIS, Gunicorn, Uvicorn, Werkzeug, Tomcat, Jetty.
+     * **Cookie & Session Formats:** `PHPSESSID`, `JSESSIONID`, `connect.sid`, `laravel_session`, `csrftoken`, `ASP.NET_SessionId`, `.AspNetCore.`, `wordpress_logged_in_`.
+     * **DOM Meta & Asset Markers:** `<meta name="generator" content="WordPress...">`, `__NEXT_DATA__`, `_next/static/`, `__NUXT__`, `data-reactroot`, `/wp-content/`, Swagger UI, OpenAPI json, GraphQL introspection.
+     * **Framework Error Traceback Signatures:** Spring Boot Whitelabel (`Whitelabel Error Page`), Django Debug (`Traceback... Django Version:`), Werkzeug Console, Express/Node stack traces, Rails ActionController, ASP.NET Yellow Screen of Death.
+     * **Database Syntax Exception Signatures:** MySQL, PostgreSQL (`PG::SyntaxError`), SQLite (`sqlite3.OperationalError`), Oracle (`ORA-00933`), Microsoft SQL Server.
+   * Automatically annotates the Target Knowledge Graph (`TargetAsset.tags` and `TargetAsset.os_info`) with stack markers (`stack:JAVA`, `stack:NODE`, `stack:PHP`, `stack:PYTHON`, `stack:ASPNET`, `stack:WORDPRESS`).
+
+2. **Persistent Curated GitHub Payload Vault in SQLite (`fuzzer_payload_vault`):**
+   * Stores high-yield, production-verified security audit vectors curated from leading GitHub repositories:
+     * **PayloadsAllTheThings (Swisskyrepo):** Server-Side Template Injections (Jinja2, Twig, SpEL, FreeMarker, Pug, EJS, ERB), PHP stream wrappers (`php://filter`), SSRF cloud metadata bypasses (AWS 169.254.169.254, GCP, Azure, decimal IP `http://2130706433/`, IPv6 `[::]`).
+     * **SecLists (Daniel Miessler):** Path traversal bypasses (`..%252f`, `..\..\windows\win.ini`), XSS polyglots, boolean tautology authentication bypasses.
+     * **FuzzDB:** OS command injection separators (`| id`, `; id`, `$(id)`, `` `id` ``), Windows command chaining (`& whoami`).
+     * **PortSwigger Academy:** Object prototype pollution gadgets (`{"__proto__":{"isAdmin":true}}`, `{"constructor":{"prototype":{"role":"admin"}}}`).
+   * Sub-millisecond indexed queries via composite indexes: `(vuln_category, tech_stack)` and `(param_context, vuln_category)`.
+
+3. **Context-Aware Semantic Parameter Fuzzer Engine (`fuzz_endpoint_contextual`):**
+   * Parses parameter semantics from parameter names and sample values:
+     * `id`, `user_id`, `order_id` $\rightarrow$ `NUMERIC` $\rightarrow$ Priorities: `SQLI`, `BOLA_IDOR`.
+     * `file`, `path`, `doc`, `view` $\rightarrow$ `PATH_FILE` $\rightarrow$ Priorities: `LFI`, `SSRF`.
+     * `redirect_to`, `url`, `dest`, `next` $\rightarrow$ `URL_REDIRECT` $\rightarrow$ Priorities: `SSRF`, `OPEN_REDIRECT`.
+     * `template`, `expr`, `formula` $\rightarrow$ `CODE_TEMPLATE` $\rightarrow$ Priorities: `SSTI`, `RCE`.
+     * `config`, `data`, JSON body keys $\rightarrow$ `JSON_OBJECT` $\rightarrow$ Priorities: `PROTOTYPE_POLLUTION`, `SQLI`.
+   * Queries targeted payloads from the SQLite vault matching the parameter context and fingerprinted tech stack, injects position markers `§...§`, and executes differential baseline fuzzing with automated anomaly detection.
 
 ---
 
@@ -721,6 +866,7 @@ The Proxsynth Gateway exposes an enterprise FastAPI REST and WebSocket engine:
 | `/api/oracle/verify-dom` | `POST` | Oracle | Sandboxed Playwright DOM execution verification with screenshot capture. |
 | `/api/telemetry/cli-event` | `POST` | Telemetry | Real-time CLI log ingestion from `proxsynth-exec` execution wrappers. |
 | `/api/findings/{id}/report` | `GET` | Triage | Generates complete HackerOne / Bug Bounty Markdown vulnerability report. |
+| `/api/findings/export/sarif` | `GET` | Export | Generates OASIS SARIF v2.1.0 report for GitHub Code Scanning / GitLab CI ingestion. |
 | `/api/campaign/run` | `POST` | Campaign | Launches autonomous pentest campaign (Classic Pipeline or Cognitive Hexagon). |
 | `/api/fuzzer/abort` | `POST` | Fuzzer | Signals and aborts running parameter fuzzing attacks in real time. |
 | `/api/scope/test` | `POST` | Guardrails | Interactive scope sandbox evaluating URL boundaries and dangerous route patterns. |
@@ -733,7 +879,7 @@ The Proxsynth Gateway exposes an enterprise FastAPI REST and WebSocket engine:
 
 ## 🔒 Target Safety & Destructive Tool Annotations
 
-All 97 tools adhere to the official **Model Context Protocol (FastMCP 2.0+) ToolAnnotations Specification**:
+All 113 tools adhere to the official **Model Context Protocol (FastMCP 2.0+) ToolAnnotations Specification**:
 * `readOnlyHint`: Indicates tools that only query or observe target state without performing mutations or injections.
 * `destructiveHint`: Flags tools that perform active exploitation, rate-limit testing, parameter fuzzing, or entity deletions. Agent harnesses can automatically prompt for human confirmation or enforce sandboxed guardrails before invoking destructive tools.
 

@@ -625,6 +625,44 @@ class CampaignRecord(Base):
         return rep
 
 
+class FuzzerPayloadEntry(Base):
+    __tablename__ = "fuzzer_payload_vault"
+    __table_args__ = (
+        Index("ix_payload_category_stack", "vuln_category", "tech_stack"),
+        Index("ix_payload_context_category", "param_context", "vuln_category"),
+        Index("ix_payload_source", "source"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True, index=True)
+    source = Column(String(64), default="PayloadsAllTheThings", index=True)  # PayloadsAllTheThings, SecLists, FuzzDB, PortSwigger, Custom
+    vuln_category = Column(String(64), nullable=False, index=True)  # SQLI, XSS, SSTI, LFI, RCE, SSRF, PROTOTYPE_POLLUTION, OPEN_REDIRECT, XXE, CORS, GRAPHQL
+    tech_stack = Column(String(64), default="ALL", index=True)  # ALL, PHP, NODE, PYTHON, JAVA, RUBY, ASPNET, GO, WORDPRESS, DJANGO, FLASK, SPRING, EXPRESS, LARAVEL
+    param_context = Column(String(64), default="ALL", index=True)  # ALL, NUMERIC, STRING, PATH_FILE, URL_REDIRECT, CODE_TEMPLATE, JSON_OBJECT, AUTH_HEADER
+    payload = Column(Text, nullable=False)
+    description = Column(Text, default="")
+    risk_level = Column(String(32), default="HIGH")  # LOW, MEDIUM, HIGH, CRITICAL
+    tags = Column(String(255), default="")  # comma-separated: time-based, error-based, waf-bypass, oob, etc.
+    is_active = Column(Boolean, default=True)
+    success_count = Column(Integer, default=0)
+    created_at = Column(DateTime, default=datetime.now)
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "source": self.source,
+            "vuln_category": self.vuln_category,
+            "tech_stack": self.tech_stack,
+            "param_context": self.param_context,
+            "payload": self.payload,
+            "description": self.description or "",
+            "risk_level": self.risk_level or "HIGH",
+            "tags": [t.strip() for t in (self.tags or "").split(",") if t.strip()],
+            "is_active": bool(self.is_active),
+            "success_count": self.success_count or 0,
+            "created_at": self.created_at.isoformat() if self.created_at else ""
+        }
+
+
 def _run_migrations():
     """Safely adds newly introduced columns and high-performance indexes to existing SQLite tables."""
     import sqlite3
@@ -689,6 +727,9 @@ def _run_migrations():
         cur.execute("CREATE INDEX IF NOT EXISTS ix_rules_proj_enabled ON interception_rules(project, enabled)")
         cur.execute("CREATE INDEX IF NOT EXISTS ix_campaign_proj_id ON campaign_records(project, id DESC)")
         cur.execute("CREATE INDEX IF NOT EXISTS ix_campaign_cid ON campaign_records(campaign_id)")
+        cur.execute("CREATE INDEX IF NOT EXISTS ix_payload_category_stack ON fuzzer_payload_vault(vuln_category, tech_stack)")
+        cur.execute("CREATE INDEX IF NOT EXISTS ix_payload_context_category ON fuzzer_payload_vault(param_context, vuln_category)")
+        cur.execute("CREATE INDEX IF NOT EXISTS ix_payload_source ON fuzzer_payload_vault(source)")
         con.commit()
         con.close()
     except Exception as ex:
@@ -701,6 +742,13 @@ def init_db():
     
     # Run column migrations for SQLite
     _run_migrations()
+
+    # Auto-seed curated payload vault if empty
+    try:
+        from backend.payload_database import seed_github_payload_vault
+        seed_github_payload_vault()
+    except Exception:
+        pass
 
     db = SessionLocal()
     try:

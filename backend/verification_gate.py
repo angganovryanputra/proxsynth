@@ -193,11 +193,27 @@ async def verify_vulnerability_candidate(
                         url=target_url,
                         headers=headers
                     )
-                    # If unauthenticated request succeeds with HTTP 200 and matches original length
+                    # If unauthenticated request succeeds with HTTP 200
                     if unauth_res.status_code == 200:
-                        verdict = "VERIFIED_EXPLOITABLE"
-                        confidence = 0.95
-                        verification_evidence = f"Broken Access Control confirmed: Unauthenticated probe returned HTTP 200 ({len(unauth_res.text)} bytes)"
+                        from backend.diff_engine import detect_soft_errors
+                        unauth_body = unauth_res.text or ""
+                        soft_err = detect_soft_errors(200, unauth_body)
+                        is_empty_json = unauth_body.strip() in ("{}", "[]", "null", "")
+
+                        if soft_err or is_empty_json or "login" in unauth_body.lower()[:300]:
+                            verdict = "PROTECTED_CONFIRMED"
+                            confidence = 0.15
+                            verification_evidence = "Endpoint returned HTTP 200 but content is a login redirect, soft error, or empty payload (No data leak)."
+                        elif log and log.response_body and unauth_body.strip() == log.response_body.strip():
+                            # The unauthenticated response is 100% identical to the authenticated response
+                            # This means the endpoint is a public resource, not an authenticated BOLA vulnerability!
+                            verdict = "PUBLIC_RESOURCE"
+                            confidence = 0.2
+                            verification_evidence = "Endpoint content is identical with or without authentication; this is a public unauthenticated resource, not a private data leak."
+                        else:
+                            verdict = "VERIFIED_EXPLOITABLE"
+                            confidence = 0.95
+                            verification_evidence = f"Broken Access Control confirmed: Unauthenticated probe exposed private resource ({len(unauth_body)} bytes)."
                     elif unauth_res.status_code in (401, 403):
                         verdict = "PROTECTED_CONFIRMED"
                         confidence = 0.1

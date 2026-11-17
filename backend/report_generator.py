@@ -303,3 +303,122 @@ All testing traffic, terminal commands, attack surface mapping, and out-of-band 
 """
 
     return md
+
+
+def generate_sarif_export(project_name: str, db: Session) -> Dict[str, Any]:
+    """
+    Exports vulnerability findings to OASIS SARIF v2.1.0 JSON format.
+    Industry-standard compliance format for GitHub Advanced Security, GitLab Security Dashboard,
+    DefectDojo, SonarQube, and enterprise DevSecOps pipelines.
+    """
+    clean_project = (project_name or "default").strip().lower()
+    query = db.query(Finding).join(HttpLog)
+    if clean_project != "all":
+        query = query.filter(HttpLog.project == clean_project)
+
+    findings = query.order_by(Finding.id.asc()).all()
+
+    cwe_map = {
+        "sql injection": ("CWE-89", "Improper Neutralization of Special Elements used in an SQL Command ('SQL Injection')"),
+        "xss": ("CWE-79", "Improper Neutralization of Input During Web Page Generation ('Cross-site Scripting')"),
+        "cross-site scripting": ("CWE-79", "Improper Neutralization of Input During Web Page Generation ('Cross-site Scripting')"),
+        "bola": ("CWE-639", "Authorization Bypass Through User-Controlled Key"),
+        "idor": ("CWE-639", "Authorization Bypass Through User-Controlled Key"),
+        "bfla": ("CWE-285", "Improper Authorization"),
+        "ssrf": ("CWE-918", "Server-Side Request Forgery (SSRF)"),
+        "csrf": ("CWE-352", "Cross-Site Request Forgery (CSRF)"),
+        "rce": ("CWE-94", "Improper Control of Generation of Code ('Code Injection')"),
+        "cache": ("CWE-444", "Inconsistent Interpretation of HTTP Requests ('HTTP Request/Response Smuggling / Cache Poisoning')"),
+        "upload": ("CWE-434", "Unrestricted Upload of File with Dangerous Type"),
+        "jwt": ("CWE-287", "Improper Authentication")
+    }
+
+    def _resolve_cwe(cat: str, title: str):
+        combined = f"{cat} {title}".lower()
+        for k, v in cwe_map.items():
+            if k in combined:
+                return v
+        return ("CWE-200", "Exposure of Sensitive Information to an Unauthorized Actor")
+
+    def _sarif_level(severity: str) -> str:
+        s = (severity or "").upper()
+        if s in ("CRITICAL", "HIGH"):
+            return "error"
+        if s == "MEDIUM":
+            return "warning"
+        return "note"
+
+    rules_dict: Dict[str, Dict[str, Any]] = {}
+    results_list: List[Dict[str, Any]] = []
+
+    for f in findings:
+        cat_key = (f.category or "Security Finding").strip()
+        rule_id = f"PROX-{cat_key.replace(' ', '-').upper()[:24]}"
+        cwe_id, cwe_name = _resolve_cwe(f.category or "", f.title or "")
+
+        if rule_id not in rules_dict:
+            rules_dict[rule_id] = {
+                "id": rule_id,
+                "name": cat_key.replace(" ", ""),
+                "shortDescription": {"text": f.title or cat_key},
+                "fullDescription": {"text": f.description or cat_key},
+                "defaultConfiguration": {"level": _sarif_level(f.severity)},
+                "help": {
+                    "text": f"Remediation: {f.remediation or 'Apply secure coding guardrails and access controls.'}",
+                    "markdown": f"### Remediation Guidance\n\n{f.remediation or 'Apply secure coding guardrails and access controls.'}\n\n**Reference:** [{cwe_id}: {cwe_name}](https://cwe.mitre.org/data/definitions/{cwe_id.replace('CWE-', '')}.html)"
+                },
+                "properties": {
+                    "tags": ["security", "proxsynth", cwe_id.lower()],
+                    "problem.severity": "error" if f.severity in ("CRITICAL", "HIGH") else "warning"
+                }
+            }
+
+        url = f.log.url if (f.log and f.log.url) else "https://target.local/"
+        method = f.log.method if (f.log and f.log.method) else "GET"
+
+        results_list.append({
+            "ruleId": rule_id,
+            "level": _sarif_level(f.severity),
+            "message": {
+                "text": f"[{f.severity}] {f.title}: Found at {method} {url}. Evidence: {f.evidence or 'Verified finding'}"
+            },
+            "locations": [
+                {
+                    "physicalLocation": {
+                        "artifactLocation": {
+                            "uri": url
+                        },
+                        "region": {
+                            "startLine": 1,
+                            "startColumn": 1
+                        }
+                    }
+                }
+            ],
+            "properties": {
+                "finding_id": f.id,
+                "severity": f.severity,
+                "category": f.category,
+                "cwe": cwe_id,
+                "project": clean_project
+            }
+        })
+
+    return {
+        "$schema": "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/master/Schemata/sarif-schema-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [
+            {
+                "tool": {
+                    "driver": {
+                        "name": "Proxsynth Autonomous Pentest Gateway",
+                        "version": "0.3.0",
+                        "informationUri": "https://github.com/proxsynth/proxsynth",
+                        "rules": list(rules_dict.values())
+                    }
+                },
+                "results": results_list
+            }
+        ]
+    }
+

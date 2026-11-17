@@ -7,7 +7,7 @@ Saves 85-97% context tokens for LLM agents during autonomous pentests.
 
 import json
 from typing import Optional, Dict, Any
-from mcp_core.envelope import proxsynth_tool
+from mcp_core.server import proxsynth_tool
 from backend.body_distiller import compress_for_agent, distill_response_body
 
 

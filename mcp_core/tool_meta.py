@@ -43,11 +43,14 @@ HEXAGON_MODE_TOOLS: Set[str] = {
     "proxsynth_verify_and_export",
     "proxsynth_autonomous_step",
     "proxsynth_execute",
+    "proxsynth_autonomous_audit",
+    "get_attack_surface_coverage_matrix",
     # Essential Project Workspace Context & Security Harness Manifest
     "set_active_project",
     "get_active_project",
     "get_tool_harness_manifest",
     "proxsynth_compress_context",
+    "proxsynth_harness_state",
 }
 
 
@@ -80,10 +83,13 @@ TOOL_PERMS: Dict[str, Dict[str, Any]] = {
     "analyze_waf_response": {"read_only": False, "destructive": False, "category": "waf"},
     "export_nuclei_template": {"read_only": True, "destructive": False, "category": "export"},
 
-    # 5. Injection & Concurrency (3 tools)
+    # 5. Injection & Concurrency (6 tools)
     "fuzz_endpoint": {"read_only": False, "destructive": True, "category": "fuzzing"},
     "test_race_condition": {"read_only": False, "destructive": True, "category": "concurrency"},
     "audit_differential_injection": {"read_only": False, "destructive": False, "category": "audit"},
+    "proxsynth_fingerprint_techstack": {"read_only": True, "destructive": False, "category": "recon"},
+    "proxsynth_get_context_payloads": {"read_only": True, "destructive": False, "category": "vault"},
+    "proxsynth_context_fuzz": {"read_only": False, "destructive": True, "category": "fuzzing"},
 
     # 6. Authorization & Logic (7 tools)
     "audit_jwt_security": {"read_only": False, "destructive": False, "category": "audit"},
@@ -137,6 +143,8 @@ TOOL_PERMS: Dict[str, Dict[str, Any]] = {
     "list_campaigns": {"read_only": True, "destructive": False, "category": "orchestration"},
     "get_autonomous_attack_guidance": {"read_only": True, "destructive": False, "category": "advisor"},
     "get_tool_harness_manifest": {"read_only": True, "destructive": False, "category": "meta"},
+    "proxsynth_autonomous_audit": {"read_only": False, "destructive": True, "category": "orchestration"},
+    "get_attack_surface_coverage_matrix": {"read_only": True, "destructive": False, "category": "recon"},
 
     # 13. Session, Auth & CSRF Management (6 tools)
     "set_identity_session": {"read_only": False, "destructive": False, "category": "auth"},
@@ -245,6 +253,9 @@ STRUCTURED_READ_ONLY_TOOLS = {
     "get_tool_harness_manifest",
     "get_attack_paths",
     "mine_cli_output",
+    "get_attack_surface_coverage_matrix",
+    "proxsynth_fingerprint_techstack",
+    "proxsynth_get_context_payloads",
 }
 
 STRUCTURED_OUTPUT_SCHEMAS: Dict[str, Dict[str, Any]] = {

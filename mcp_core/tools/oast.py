@@ -153,12 +153,13 @@ async def spray_oast_canaries(
     target_params: Optional[List[str]] = None,
     vuln_types: Optional[List[str]] = None,
     project: Optional[str] = None,
-    agent_id: str = "primary_agent"
+    agent_id: str = "primary_agent",
+    spray_headers: bool = True
 ) -> str:
     """
     Autonomously sprays multi-protocol OAST canary tokens (HTTP, DNS, LDAP/JNDI, XXE) across
-    all discovered query, body, and header parameters. Correlates incoming out-of-band callbacks
-    to deterministically detect Blind SSRF, Blind RCE, XXE, and Log4j with zero manual effort.
+    all discovered query, body, and hidden headers (X-Forwarded-For, X-Real-IP, X-Wap-Profile, Contact, etc.).
+    Correlates incoming out-of-band callbacks to deterministically detect Blind SSRF, Blind RCE, XXE, and Log4j.
 
     Parameters:
       - target_url: Full URL of the target endpoint.
@@ -169,6 +170,7 @@ async def spray_oast_canaries(
       - vuln_types: List of vulnerability vectors ('ssrf', 'dns', 'log4j', 'xxe', 'all'). Defaults to ['ssrf', 'dns', 'log4j'].
       - project: Project workspace name. Defaults to active project or 'default'.
       - agent_id: Identifier of the testing agent. Defaults to 'primary_agent'.
+      - spray_headers: Whether to autonomously spray canary tokens across hidden HTTP headers. Defaults to True.
     """
     from backend.oast_sprayer import spray_oast_canaries as run_spray
 
@@ -194,9 +196,10 @@ async def spray_oast_canaries(
         vuln_types=vuln_types,
         project=target_project,
         agent_id=agent_id,
-        upstream_proxy=upstream_proxy
+        upstream_proxy=upstream_proxy,
+        spray_headers=spray_headers
     )
-    return json.dumps(res, indent=2)
+    return json.dumps(res, separators=(',', ':'))
 
 
 # ==============================================================================

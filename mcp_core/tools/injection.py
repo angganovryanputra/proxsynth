@@ -235,3 +235,101 @@ async def audit_differential_injection(
         base_headers=headers, base_body=body, project=proj, log_id=log_id
     )
     return json.dumps(res, indent=2)
+
+
+# ==============================================================================
+# MCP Tools: Tech-Stack Fingerprinter, Database Vault & Context Fuzzer
+# ==============================================================================
+
+@proxsynth_tool(name="proxsynth_fingerprint_techstack")
+async def proxsynth_fingerprint_techstack(
+    target_url: str,
+    headers: Optional[Dict[str, str]] = None,
+    body: Optional[str] = None,
+    response_headers: Optional[Dict[str, str]] = None,
+    response_body: Optional[str] = None,
+    project: Optional[str] = None
+) -> str:
+    """
+    Executes deep, multi-tier tech stack fingerprinting across HTTP headers, cookies,
+    DOM meta tags, script assets, and error tracebacks. Identifies application framework,
+    web server, database, and synthesizes tailored attack surface cues.
+    """
+    from backend.tech_fingerprinter import fingerprint_tech_stack, enrich_target_asset_with_fingerprint
+    proj = _resolve_project(project, allow_all=False)
+    res = fingerprint_tech_stack(
+        url=target_url,
+        headers=headers,
+        body=body,
+        response_headers=response_headers,
+        response_body=response_body
+    )
+    try:
+        domain = urllib.parse.urlparse(target_url).hostname or target_url
+        enrich_target_asset_with_fingerprint(host=domain, project=proj, fingerprint=res)
+    except Exception:
+        pass
+    return json.dumps(res, separators=(",", ":"))
+
+
+@proxsynth_tool(name="proxsynth_get_context_payloads")
+async def proxsynth_get_context_payloads(
+    tech_stack: Optional[str] = None,
+    vuln_category: Optional[str] = None,
+    param_context: Optional[str] = None,
+    limit: int = 50
+) -> str:
+    """
+    Retrieves curated, production-tested security audit vectors from the persistent SQLite
+    database vault (sourced from PayloadsAllTheThings, SecLists, FuzzDB, PortSwigger)
+    filtered by target tech stack, vulnerability category, and parameter context.
+    """
+    from backend.payload_database import query_context_payloads, get_payload_vault_stats
+    payloads = query_context_payloads(
+        tech_stack=tech_stack,
+        vuln_category=vuln_category,
+        param_context=param_context,
+        limit=limit
+    )
+    stats = get_payload_vault_stats()
+    return json.dumps({
+        "status": "success",
+        "tech_stack": tech_stack or "ALL",
+        "vuln_category": vuln_category or "ALL",
+        "param_context": param_context or "ALL",
+        "total_matched": len(payloads),
+        "payloads": payloads,
+        "vault_stats": stats
+    }, separators=(",", ":"))
+
+
+@proxsynth_tool(name="proxsynth_context_fuzz")
+async def proxsynth_context_fuzz(
+    url: str,
+    method: str = "GET",
+    headers: Optional[Dict[str, str]] = None,
+    body: Optional[str] = "",
+    parameters: Optional[Dict[str, Any]] = None,
+    tech_stack: Optional[str] = None,
+    project: Optional[str] = None,
+    concurrency: int = 4
+) -> str:
+    """
+    Executes intelligent context-aware parameter fuzzing:
+    Analyzes parameter semantics (NUMERIC, PATH_FILE, URL_REDIRECT, CODE_TEMPLATE, JSON_OBJECT, STRING),
+    selects matching payloads from SQLite database vault for the target's fingerprinted stack,
+    and runs differential baseline fuzzing with automated anomaly detection.
+    """
+    from backend.context_fuzzer import fuzz_endpoint_contextual
+    proj = _resolve_project(project, allow_all=False)
+    res = await fuzz_endpoint_contextual(
+        url=url,
+        method=method,
+        headers=headers,
+        body=body,
+        parameters=parameters,
+        tech_stack=tech_stack,
+        project=proj,
+        concurrency=concurrency
+    )
+    return json.dumps(res, separators=(",", ":"))

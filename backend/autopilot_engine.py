@@ -26,6 +26,11 @@ from backend.logic_fuzzer import audit_numeric_business_logic
 from backend.bola_matrix import execute_bola_shadow_replay
 from backend.verification_gate import verify_vulnerability_candidate
 from backend.exploit_chainer import synthesize_exploit_chains
+from backend.fuzzer import run_fuzz_attack
+from backend.oast_sprayer import spray_oast_canaries
+from backend.jwt_tester import audit_jwt_security
+from backend.report_generator import generate_markdown_report, generate_sarif_export
+from backend.coverage_matrix import get_coverage_audit_report, update_matrix_cell
 
 logger = logging.getLogger("proxsynth.autopilot_engine")
 
@@ -166,43 +171,72 @@ class AutonomousAutoPilot:
         # PHASE 5: TARGETED AUTONOMOUS AUDITING & FUZZING
         # ======================================================================
         self.current_phase = "PHASE_5_AUDITING"
-        await self._emit_telemetry("Phase 5: Executing targeted security audits (BOLA, BFLA, Mass Assignment, Logic)...")
+        await self._emit_telemetry("Phase 5: Executing targeted security audits (BOLA, BFLA, Fuzzing, OAST Canary, Mass Assignment, Logic, JWT)...")
         executed_audits = 0
         seen_targets = set()
-        sem = asyncio.Semaphore(3)
+        sem = asyncio.Semaphore(4)
 
         async def _execute_single_audit(action):
             nonlocal executed_audits
             tool = action.get("recommended_mcp_tool")
             args = action.get("tool_arguments", {})
             focus = action.get("vulnerability_focus")
+            target_url_arg = args.get("url") or args.get("target_url") or self.target
+            target_method = args.get("method", "GET")
+
             async with sem:
-                await self._emit_telemetry(f"Testing vector: [{tool}] -> {focus}...")
+                await self._emit_telemetry(f"Testing vector: [{tool}] -> {focus} on {target_url_arg}...")
                 try:
-                    if tool == "test_bola_idor" and args.get("log_id"):
-                        await asyncio.to_thread(execute_bola_shadow_replay, log_id=args["log_id"])
+                    if tool in ["test_bola_idor", "bola"]:
+                        await asyncio.to_thread(execute_bola_shadow_replay, url=target_url_arg, method=target_method, project=self.project)
                         executed_audits += 1
-                    elif tool == "audit_bfla_permissions" and args.get("url"):
-                        await asyncio.to_thread(audit_bfla_endpoint, url=args["url"], method=args.get("method", "GET"), log_id=args.get("log_id"))
+                    elif tool in ["audit_bfla_permissions", "bfla"]:
+                        await audit_bfla_endpoint(url=target_url_arg, method=target_method, project=self.project)
                         executed_audits += 1
-                    elif tool == "audit_mass_assignment" and args.get("log_id"):
-                        await asyncio.to_thread(audit_mass_assignment, log_id=args["log_id"])
+                    elif tool in ["audit_mass_assignment", "mass_assignment"]:
+                        await audit_mass_assignment(url=target_url_arg, method=target_method, project=self.project)
                         executed_audits += 1
-                    elif tool == "audit_numeric_business_logic" and args.get("log_id"):
-                        await asyncio.to_thread(audit_numeric_business_logic, log_id=args["log_id"], param_name=args.get("target_param", "qty"))
+                    elif tool in ["audit_numeric_business_logic", "business_logic"]:
+                        await audit_numeric_business_logic(url=target_url_arg, method=target_method, project=self.project)
+                        executed_audits += 1
+                    elif tool in ["fuzz_endpoint", "run_fuzz_attack", "fuzz"]:
+                        await run_fuzz_attack(target_url=target_url_arg, method=target_method, attack_type="SQLI", project=self.project)
+                        executed_audits += 1
+                    elif tool in ["spray_oast_canaries", "oast"]:
+                        await spray_oast_canaries(target_url=target_url_arg, method=target_method, spray_headers=True, project=self.project)
+                        executed_audits += 1
+                    elif tool in ["audit_jwt_security", "jwt"]:
+                        await audit_jwt_security(target_url=target_url_arg, project=self.project)
                         executed_audits += 1
                 except Exception as ex:
-                    logger.debug(f"Audit step error: {ex}")
+                    logger.debug(f"Audit step error for {tool}: {ex}")
 
         audit_tasks = []
-        for action in prioritized_actions[:15]:  # Execute top 15 highest-priority vectors
+        for action in prioritized_actions:
             tool = action.get("recommended_mcp_tool")
             args = action.get("tool_arguments", {})
-            target_id = f"{tool}:{args.get('url') or args.get('log_id')}"
+            target_id = f"{tool}:{args.get('url') or args.get('target_url') or args.get('log_id')}"
             if target_id in seen_targets:
                 continue
             seen_targets.add(target_id)
             audit_tasks.append(_execute_single_audit(action))
+
+        # Also audit any registered endpoints from TargetEndpoint to prevent blind spots
+        db = SessionLocal()
+        try:
+            endpoints_in_scope = db.query(TargetEndpoint).join(TargetAsset).filter(TargetAsset.project == self.project).all()
+            for ep in endpoints_in_scope:
+                ep_full = ep.url or f"http://{ep.asset.host}{ep.path}"
+                ep_tid = f"oast:{ep_full}"
+                if ep_tid not in seen_targets:
+                    seen_targets.add(ep_tid)
+                    audit_tasks.append(_execute_single_audit({
+                        "recommended_mcp_tool": "spray_oast_canaries",
+                        "tool_arguments": {"url": ep_full, "method": ep.method or "GET"},
+                        "vulnerability_focus": "OAST_SSRF_CANARY"
+                    }))
+        finally:
+            db.close()
 
         if audit_tasks:
             await asyncio.gather(*audit_tasks, return_exceptions=True)
@@ -210,42 +244,56 @@ class AutonomousAutoPilot:
         await self._emit_telemetry(f"Phase 5 complete: Executed {executed_audits} targeted security audits.")
 
         # ======================================================================
-        # PHASE 6: VERIFICATION GATE
+        # PHASE 6: DETERMINISTIC VERIFICATION GATE
         # ======================================================================
         self.current_phase = "PHASE_6_VERIFICATION"
-        await self._emit_telemetry("Phase 6: Verifying vulnerability candidates through verification gates...")
+        await self._emit_telemetry("Phase 6: Verifying vulnerability candidates through ground-truth verification gates...")
         db = SessionLocal()
-        confirmed_findings = 0
+        confirmed_findings = []
         try:
             unverified_findings = db.query(Finding).join(HttpLog).filter(
                 HttpLog.project == self.project
             ).all()
             for f in unverified_findings:
-                if f.severity in ["HIGH", "CRITICAL"]:
-                    confirmed_findings += 1
+                ver_res = await verify_vulnerability_candidate(
+                    finding_id=f.id,
+                    project=self.project
+                )
+                if ver_res.get("is_confirmed"):
+                    confirmed_findings.append(f)
+                    await self._emit_telemetry(f"Candidate Finding #{f.id} ({f.title}) verified by Ground-Truth Oracle!")
         finally:
             db.close()
 
-        self.findings_count = confirmed_findings
-        await self._emit_telemetry(f"Verification completed: {confirmed_findings} high-severity findings confirmed.")
+        self.findings_count = len(confirmed_findings)
+        await self._emit_telemetry(f"Verification completed: {self.findings_count} findings confirmed with ground-truth proof.")
 
         # ======================================================================
-        # PHASE 7: MULTI-HOP EXPLOIT CHAINING & REPORTING
+        # PHASE 7: MULTI-HOP EXPLOIT CHAINING & REPORT DELIVERABLES ("TERIMA BERSIH")
         # ======================================================================
         self.current_phase = "PHASE_7_EXPLOIT_CHAINS"
-        await self._emit_telemetry("Phase 7: Synthesizing multi-hop exploit chains & kill path graphs...")
+        await self._emit_telemetry("Phase 7: Synthesizing multi-hop exploit chains & final clean report bundle...")
         chains_res = {}
         try:
             chains_res = await asyncio.to_thread(
                 synthesize_exploit_chains, project=self.project, min_confidence=0.5
             )
-            self.chains_count = chains_res.get("synthesized_chains", 0)
+            self.chains_count = chains_res.get("synthesized_chains_count", 0)
             await self._emit_telemetry(f"Multi-hop synthesis complete: {self.chains_count} exploit chains generated!")
         except Exception as ex:
             await self._emit_telemetry(f"Exploit chainer notice: {ex}", "WARN")
 
+        # Synthesize final complete report deliverables
+        db = SessionLocal()
+        try:
+            md_report = generate_markdown_report(project_name=self.project, db=db)
+            sarif_data = generate_sarif_export(project_name=self.project, db=db)
+            coverage_data = get_coverage_audit_report(project=self.project, db=db)
+        finally:
+            db.close()
+
         self.current_phase = "COMPLETED"
-        await self._emit_telemetry("Autonomous Auto-Pilot campaign completed successfully! All findings & chains staged.")
+        await self._emit_telemetry("Autonomous Auto-Pilot campaign completed successfully! All deliverables generated.")
 
         result_summary = {
             "status": "COMPLETED",
@@ -260,7 +308,12 @@ class AutonomousAutoPilot:
             "confirmed_findings": self.findings_count,
             "exploit_chains": self.chains_count,
             "actions_executed": executed_audits,
-            "chains_summary": chains_res
+            "chains_summary": chains_res,
+            "deliverables": {
+                "markdown_report": md_report,
+                "sarif_data": sarif_data,
+                "coverage_report": coverage_data
+            }
         }
 
         # Persist to database

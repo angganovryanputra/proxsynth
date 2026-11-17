@@ -1234,6 +1234,90 @@ async def abort_fuzzer_endpoint(project: str = Query("default")):
     return {"status": "aborted", "project": project, "success": success}
 
 
+@app.get("/api/fuzzer/vault")
+def get_fuzzer_vault_endpoint(
+    tech_stack: Optional[str] = Query(None),
+    vuln_category: Optional[str] = Query(None),
+    param_context: Optional[str] = Query(None),
+    limit: int = Query(50, ge=1, le=200)
+):
+    """Retrieves curated payloads from SQLite database vault tailored to tech stack and parameter context."""
+    from backend.payload_database import query_context_payloads, get_payload_vault_stats
+    payloads = query_context_payloads(
+        tech_stack=tech_stack,
+        vuln_category=vuln_category,
+        param_context=param_context,
+        limit=limit
+    )
+    stats = get_payload_vault_stats()
+    return {
+        "status": "success",
+        "filter": {
+            "tech_stack": tech_stack or "ALL",
+            "vuln_category": vuln_category or "ALL",
+            "param_context": param_context or "ALL"
+        },
+        "count": len(payloads),
+        "payloads": payloads,
+        "vault_stats": stats
+    }
+
+
+@app.post("/api/fuzzer/vault/seed")
+def seed_fuzzer_vault_endpoint(force: bool = Query(False)):
+    """Triggers seeding of curated GitHub security audit payloads (SecLists, PayloadsAllTheThings, FuzzDB)."""
+    from backend.payload_database import seed_github_payload_vault
+    res = seed_github_payload_vault(force=force)
+    return res
+
+
+@app.post("/api/fuzzer/vault/import")
+def import_fuzzer_vault_endpoint(req: Dict[str, Any]):
+    """Imports a custom verified security test vector into the persistent SQLite database vault."""
+    from backend.payload_database import import_custom_payload
+    res = import_custom_payload(
+        payload=req.get("payload", ""),
+        vuln_category=req.get("vuln_category", "CUSTOM"),
+        tech_stack=req.get("tech_stack", "ALL"),
+        param_context=req.get("param_context", "ALL"),
+        description=req.get("description", ""),
+        risk_level=req.get("risk_level", "HIGH"),
+        source=req.get("source", "Custom")
+    )
+    return res
+
+
+@app.post("/api/tech-stack/fingerprint")
+def fingerprint_tech_stack_endpoint(req: Dict[str, Any]):
+    """Executes multi-tier tech stack fingerprinting on target URL and HTTP signals."""
+    from backend.tech_fingerprinter import fingerprint_tech_stack
+    return fingerprint_tech_stack(
+        url=req.get("url", ""),
+        headers=req.get("headers"),
+        body=req.get("body"),
+        response_headers=req.get("response_headers"),
+        response_body=req.get("response_body"),
+        status_code=req.get("status_code")
+    )
+
+
+@app.post("/api/fuzzer/run-contextual")
+async def run_contextual_fuzz_endpoint(req: Dict[str, Any]):
+    """Runs context-aware semantic fuzzing tailored to parameter semantics and target tech stack."""
+    from backend.context_fuzzer import fuzz_endpoint_contextual
+    return await fuzz_endpoint_contextual(
+        url=req.get("url", ""),
+        method=req.get("method", "GET"),
+        headers=req.get("headers"),
+        body=req.get("body"),
+        parameters=req.get("parameters"),
+        tech_stack=req.get("tech_stack"),
+        project=req.get("project", "default"),
+        max_payloads_per_param=req.get("max_payloads_per_param", 5),
+        concurrency=min(req.get("concurrency", 4), 10)
+    )
+
+
 # ==============================================================================
 # Session Keep-Alive / Heartbeat Endpoints
 # ==============================================================================
@@ -1382,6 +1466,13 @@ def get_log_detail(log_id: int, db: Session = Depends(get_db)):
     if not log_entry:
         raise HTTPException(status_code=404, detail="Log entry not found")
     return log_entry.to_dict(include_body=True)
+
+
+@app.get("/api/findings/export/sarif")
+def export_findings_sarif_endpoint(project: str = "default", db: Session = Depends(get_db)):
+    """Exports vulnerability findings to OASIS SARIF v2.1.0 compliance format."""
+    from backend.report_generator import generate_sarif_export
+    return generate_sarif_export(project_name=project, db=db)
 
 
 @app.get("/api/findings")

@@ -270,3 +270,50 @@ async def run_autopilot_swarm_tool(
         max_depth=max_depth
     )
     return json.dumps(result, indent=2)
+
+
+@proxsynth_tool(name="proxsynth_autonomous_audit")
+async def proxsynth_autonomous_audit(
+    target_url: str,
+    project: Optional[str] = None,
+    goal: str = "full_coverage",
+    max_pages: int = 25,
+    concurrency: int = 4,
+    deep_verify: bool = True
+) -> str:
+    """
+    [ZERO HUMAN INTERACTION: MASTER AUDIT SUPER-TOOL]
+    Executes a complete, end-to-end autonomous penetration testing campaign against a target.
+    Guarantees 100% attack surface coverage across every discovered route, proves findings
+    via Ground-Truth Oracles (Playwright DOM screenshot proof, 3-point diff), and synthesizes
+    complete clean deliverables (HackerOne Markdown, OASIS SARIF v2.1.0, Nuclei YAML PoCs, Coverage Matrix)
+    in a single call.
+    """
+    from backend.autonomous_engine import AutonomousPentestEngine
+    proj = _resolve_project(project, allow_all=False)
+    engine = AutonomousPentestEngine(
+        target=target_url,
+        project=proj,
+        goal=goal,
+        max_pages=max_pages,
+        concurrency=concurrency,
+        deep_verify=deep_verify
+    )
+    result = await engine.run()
+    return json.dumps(result, separators=(',', ':'))
+
+
+@proxsynth_tool(name="get_attack_surface_coverage_matrix")
+async def get_attack_surface_coverage_matrix(
+    project: Optional[str] = None
+) -> str:
+    """
+    [HARNESS: READ_ONLY]
+    Retrieves the exhaustive 100% Attack Surface Coverage Matrix for the project.
+    Shows audit status (PASSED_CLEAN, VULNERABLE, UNTESTED) across all OWASP Top 10 API/Web
+    vulnerability categories for each registered endpoint, with a formatted Markdown table.
+    """
+    from backend.coverage_matrix import get_coverage_audit_report
+    proj = _resolve_project(project, allow_all=False)
+    res = get_coverage_audit_report(project=proj)
+    return json.dumps(res, separators=(',', ':'))

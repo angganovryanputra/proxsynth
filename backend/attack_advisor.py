@@ -529,47 +529,40 @@ def suggest_attack_actions(
             "tool_arguments": {"log_id": log_id}
         })
 
-    # 13. Target Context-Aware Memory: Tech-Stack RAG & Golden Payload Matching
-    resp_hdrs_lower = {str(k).lower(): str(v) for k, v in resp_hdrs.items()}
-    server_hdr = resp_hdrs_lower.get("server", "").lower()
-    powered_by = resp_hdrs_lower.get("x-powered-by", "").lower()
-    cookie_hdr = resp_hdrs_lower.get("set-cookie", "").lower()
+    # 13. Target Context-Aware Memory: Deep Tech-Stack Fingerprinting & Database Vault Matching
+    try:
+        from backend.tech_fingerprinter import fingerprint_tech_stack
+        from backend.payload_database import query_context_payloads
 
-    detected_stack = None
-    if "php" in powered_by or "phpsessid" in cookie_hdr or path.endswith(".php"):
-        detected_stack = "PHP"
-    elif "express" in powered_by or "node" in powered_by or "connect.sid" in cookie_hdr:
-        detected_stack = "NODE"
-    elif "django" in powered_by or "csrftoken" in cookie_hdr or "werkzeug" in server_hdr:
-        detected_stack = "PYTHON"
-    elif "spring" in powered_by or "jsessionid" in cookie_hdr or "tomcat" in server_hdr or path.endswith(".do") or path.endswith(".action"):
-        detected_stack = "JAVA"
-    elif "graphql" in path or is_graphql_path:
-        detected_stack = "GRAPHQL"
-    elif "rails" in powered_by or "rack" in powered_by:
-        detected_stack = "RUBY"
-
-    if detected_stack:
-        try:
-            from backend.payload_vault import get_golden_payloads_for_stack
-            golden_vectors = get_golden_payloads_for_stack(detected_stack)
-            if golden_vectors:
-                top_vector = golden_vectors[0]
+        fp_res = fingerprint_tech_stack(
+            url=url,
+            headers=headers,
+            body=body,
+            response_headers=response_headers,
+            response_body=response_body,
+            status_code=response_status
+        )
+        detected_stack = fp_res.get("primary_stack")
+        if detected_stack and detected_stack != "GENERIC":
+            vault_vectors = query_context_payloads(tech_stack=detected_stack, limit=5)
+            if vault_vectors:
+                top_vector = vault_vectors[0]
                 suggestions.append({
-                    "vulnerability_focus": f"Target Tech Stack Exploit: {detected_stack} ({top_vector['vuln_type']})",
-                    "severity_potential": "HIGH",
-                    "confidence": "HIGH",
-                    "trigger_reason": f"Target environment fingerprinted as '{detected_stack}'. Injecting curated golden attack vector: {top_vector['description']}",
+                    "vulnerability_focus": f"Target Tech Stack Exploit: {detected_stack} ({top_vector['vuln_category']})",
+                    "severity_potential": top_vector.get("risk_level", "HIGH"),
+                    "confidence": fp_res.get("confidence", "HIGH"),
+                    "trigger_reason": f"Target environment fingerprinted as '{detected_stack}' ({fp_res.get('framework_details')}). Recommended attack surface vector: {top_vector['description']}",
                     "recommended_mcp_tool": "fuzz_endpoint",
                     "tool_arguments": {
                         "url": url,
                         "method": clean_method,
-                        "payload_list": [v["payload"] for v in golden_vectors[:4]]
+                        "payload_list": [v["payload"] for v in vault_vectors[:4]]
                     },
-                    "golden_payloads": golden_vectors
+                    "attack_surface_cues": fp_res.get("attack_surface_cues", []),
+                    "golden_payloads": vault_vectors
                 })
-        except Exception:
-            pass
+    except Exception:
+        pass
 
     # Attach multi-step attack chain DAG and map to Power Tools mode if active
     is_power = power_mode if power_mode is not None else (os.getenv("PROXSYNTH_TOOL_MODE", "").lower() == "power")

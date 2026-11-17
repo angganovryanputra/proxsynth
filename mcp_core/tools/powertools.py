@@ -805,9 +805,9 @@ async def manage_oast_and_tunnels(
 
     elif act == "spray_canaries":
         if not target_url:
-            return json.dumps({"status": "FAILED", "error": "target_url required for spray_canaries."})
+            return json.dumps({"status": "FAILED", "error": "target_url required for spray_canaries."}, separators=(',', ':'))
         res = await spray_oast_canaries(target_url=target_url, vuln_type=vuln_type, project=target_project)
-        return json.dumps(res, indent=2)
+        return json.dumps(res, separators=(',', ':'))
 
     elif act == "poll_callbacks":
         events = await poll_oast_events(token=token or "", project=target_project)

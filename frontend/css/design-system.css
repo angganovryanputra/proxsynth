@@ -393,3 +393,75 @@
     display: none !important;
   }
 }
+
+/* ========================================================================= */
+/* DESIGN ENGINEERING POLISH & PERFORMANCE (make-interfaces-feel-better)    */
+/* ========================================================================= */
+
+/* 1. Global Font Smoothing */
+body, .ds-app {
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* 2. Tabular Numbers (prevents column jitter on live streaming metrics/tables) */
+.tabular-nums,
+.ds-nav__count,
+.ds-pill,
+table td,
+.metric-val,
+.timestamp,
+.status-code,
+.size-badge,
+[data-tnum] {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+}
+
+/* 3. Text Wrapping Polish */
+.text-balance,
+h1, h2, h3,
+.ds-view-title,
+.modal-title {
+  text-wrap: balance;
+}
+
+.text-pretty,
+.ds-state__hint,
+p {
+  text-wrap: pretty;
+}
+
+/* 4. Snappy Micro-Interactions & Tactile Button Feedback */
+button:not(:disabled),
+.ds-btn,
+.ds-nav,
+[role="button"] {
+  transition: transform 0.12s cubic-bezier(0.16, 1, 0.3, 1),
+              background-color 0.15s ease,
+              border-color 0.15s ease,
+              box-shadow 0.15s ease;
+}
+
+button:not(:disabled):active,
+.ds-btn:active,
+[role="button"]:active {
+  transform: scale(0.98);
+}
+
+/* 5. Concentric Radius & Card Surfaces */
+.ds-card-nested {
+  border-radius: calc(var(--ds-r-lg) - 4px);
+}
+
+.ds-card-nested-sm {
+  border-radius: calc(var(--ds-r-md) - 3px);
+}
+
+/* 6. Hardware Acceleration on Scroll Wells */
+#logsTableContainer,
+.smooth-scroll {
+  will-change: scroll-position;
+  contain: content;
+}
+

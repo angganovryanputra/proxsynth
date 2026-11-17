@@ -22,15 +22,36 @@
          -o frontend/css/tailwind.build.css --minify -->
   <link rel="stylesheet" href="/static/css/tailwind.build.css?v=0.3.0">
 
-  <!-- Lucide Icons -->
+  <!-- Lucide Icons & Performance Optimizer -->
   <script src="https://unpkg.com/lucide@latest"></script>
+  <script>
+    (function() {
+      // Debounce lucide.createIcons across the DOM to eliminate layout thrashing & stutter
+      var _origCreate = window.lucide && window.lucide.createIcons;
+      var _rafId = null;
+      if (_origCreate) {
+        window.lucide.createIcons = function(options) {
+          if (_rafId) cancelAnimationFrame(_rafId);
+          _rafId = requestAnimationFrame(function() {
+            try {
+              _origCreate(options);
+            } catch (e) {
+              console.warn('[Lucide] Debounced render:', e);
+            }
+          });
+        };
+      }
+    })();
+  </script>
 
   <!-- Modular Scripts & Styles -->
   <link rel="stylesheet" href="/static/css/style.css?v=2.0.1">
   <link rel="stylesheet" href="/static/css/design-system.css?v=0.3.0">
+  <link rel="stylesheet" href="/static/css/harness-components.css?v=1.0.0">
   <script src="/static/js/attack_surface.js?v=2.0.1"></script>
   <script src="/static/js/oast.js?v=2.0.1"></script>
   <script src="/static/js/hypotheses.js?v=2.0.1"></script>
+  <script src="/static/js/components/harness-token-monitor.js?v=1.0.0"></script>
 
   <!-- Alpine.js -->
   <script defer src="https://unpkg.com/alpinejs@3.13.5/dist/cdn.min.js"></script>
@@ -589,6 +610,9 @@
       <!-- TABLE PANE (full width — the inspector now opens as a modal on row click) -->
       <section
         class="relative flex-1 w-full flex flex-col bg-[#0B0F17] overflow-hidden min-h-0">
+
+        <!-- AI Pentesting Harness Token Economy Monitor -->
+        <div id="harness-token-monitor-mount" class="px-2.5 pt-2"></div>
 
         <!-- Filter Bar & Table Controls -->
         <div
