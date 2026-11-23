@@ -577,6 +577,33 @@
             :class="wsConnected ? 'text-emerald-400 font-semibold' : 'text-rose-400'"></span>
         </div>
 
+        <!-- PERSISTENT SYSTEM VERSION & AUTO-UPDATE TRIGGER (make-interfaces-feel-better) -->
+        <button @click="checkForUpdates(true); showUpdateModal = true"
+          :class="(updateInfo && updateInfo.update_available) ? 'bg-gradient-to-r from-cyan-950/90 via-indigo-950/80 to-purple-950/90 border-cyan-400/80 text-cyan-200 shadow-[0_0_12px_rgba(6,182,212,0.35)]' : 'bg-[#0B0F17] hover:bg-[#1E293B] border-[#1E293B] hover:border-slate-700 text-slate-400 hover:text-slate-200'"
+          class="flex items-center px-2.5 py-1.5 rounded-md border text-xs font-mono transition-all duration-200 ease-out active:scale-[0.96] group shrink-0"
+          :title="(updateInfo && updateInfo.update_available) ? ('Update Ready: v' + (updateInfo.remote_version || 'new') + ' (' + (updateInfo.behind_by || 1) + ' commits behind). Click to update.') : ('Proxsynth ' + (updateInfo?.current_version ? ('v' + updateInfo.current_version) : 'v0.4.0') + ' (#' + (updateInfo?.current_commit_sha ? updateInfo.current_commit_sha.slice(0,7) : 'head') + ') - Click to check updates')">
+          <template x-if="updateInfo && updateInfo.update_available">
+            <span class="flex items-center space-x-1.5">
+              <span class="relative flex h-2 w-2">
+                <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-cyan-400 opacity-75"></span>
+                <span class="relative inline-flex rounded-full h-2 w-2 bg-cyan-400"></span>
+              </span>
+              <span class="text-[10px] font-bold text-cyan-300 uppercase tracking-wider">UPDATE</span>
+              <span class="text-[9px] px-1 py-0.2 rounded bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 font-mono tabular-nums font-bold"
+                x-text="'v' + (updateInfo.remote_version || 'NEW')"></span>
+            </span>
+          </template>
+          <template x-if="!updateInfo || !updateInfo.update_available">
+            <span class="flex items-center space-x-1.5 text-slate-400 group-hover:text-slate-200">
+              <i data-lucide="git-branch" class="w-3.5 h-3.5 text-slate-500 group-hover:text-cyan-400 transition-colors"></i>
+              <span class="text-slate-300 font-semibold tabular-nums"
+                x-text="'v' + (updateInfo?.current_version || '0.4.0')"></span>
+              <span class="text-[9px] text-slate-500 font-mono hidden xl:inline"
+                x-text="updateInfo?.current_commit_sha ? ('#' + updateInfo.current_commit_sha.slice(0,7)) : ''"></span>
+            </span>
+          </template>
+        </button>
+
         <!-- EXPORT DROPDOWN BUTTONS -->
         <div class="flex items-center bg-[#0B0F17] border border-[#1E293B] rounded-md font-mono text-xs">
           <button @click="exportHar()"
@@ -6427,13 +6454,13 @@
               class="p-3 bg-gradient-to-br from-cyan-950/40 to-indigo-950/40 border border-cyan-500/30 rounded-xl flex items-center justify-between">
               <div>
                 <div class="text-[10px] text-cyan-400 uppercase font-semibold">Latest Available</div>
-                <div class="text-sm font-bold text-cyan-300 mt-0.5"
-                  x-text="'v' + (updateInfo?.remote_version || updateInfo?.current_version || '0.1.0-beta')"></div>
-                <div class="text-[10px] text-cyan-400/80 font-mono mt-0.5"
+                <div class="text-sm font-bold text-cyan-300 mt-0.5 tabular-nums"
+                  x-text="'v' + (updateInfo?.remote_version || updateInfo?.current_version || '0.4.0')"></div>
+                <div class="text-[10px] text-cyan-400/80 font-mono mt-0.5 tabular-nums"
                   x-text="updateInfo?.latest_remote_sha ? ('#' + updateInfo.latest_remote_sha.slice(0,7)) : 'upstream'">
                 </div>
               </div>
-              <i data-lucide="arrow-up-circle" class="w-5 h-5 text-cyan-400 animate-bounce"></i>
+              <i data-lucide="arrow-up-circle" class="w-5 h-5 text-cyan-400 drop-shadow-[0_0_8px_rgba(6,182,212,0.8)]"></i>
             </div>
           </div>
 
@@ -6446,7 +6473,7 @@
             <ul class="list-disc list-inside space-y-0.5 text-slate-400 pl-1 text-[10px]">
               <li>Web Gateway UI and static assets (<code class="text-cyan-300">frontend/</code>)</li>
               <li>FastAPI backend, Proxy engine, and DB schema (<code class="text-cyan-300">backend/</code>)</li>
-              <li>All 40 FastMCP tools &amp; autonomous agent schemas (<code class="text-cyan-300">mcp_server.py</code>)
+              <li>All 18 FastMCP Hexagon tools &amp; 114 core tools (<code class="text-cyan-300">mcp_server.py</code>)
               </li>
               <li>Python dependencies &amp; client libraries (<code class="text-cyan-300">requirements.txt</code>, <code
                   class="text-cyan-300">proxsynth_client.py</code>)</li>
@@ -6457,7 +6484,7 @@
           <div x-show="updateInfo?.changelog && updateInfo.changelog.length > 0" class="space-y-1.5">
             <div class="text-[11px] font-bold text-slate-300 flex items-center justify-between">
               <span>Commit Summary</span>
-              <span class="text-[10px] text-slate-500"
+              <span class="text-[10px] text-slate-500 tabular-nums"
                 x-text="updateInfo?.behind_by ? (updateInfo.behind_by + ' commits behind') : ''"></span>
             </div>
             <div class="bg-[#0B0F17] border border-[#1E293B] rounded-xl p-2.5 max-h-36 overflow-y-auto space-y-1.5">
@@ -6466,10 +6493,23 @@
                   class="flex items-start justify-between text-[10px] border-b border-[#1E293B]/40 pb-1 last:border-0 last:pb-0">
                   <span class="text-slate-200 truncate pr-2"
                     x-text="typeof item === 'object' ? item.summary : item"></span>
-                  <span class="text-cyan-400 font-mono text-[9px] shrink-0"
+                  <span class="text-cyan-400 font-mono text-[9px] shrink-0 tabular-nums"
                     x-text="typeof item === 'object' ? (item.sha ? item.sha.slice(0,7) : '') : ''"></span>
                 </div>
               </template>
+            </div>
+          </div>
+
+          <!-- Dynamic Live Progress Bar (Shown when updating or completed) -->
+          <div x-show="isUpdating || updateCompleted" class="space-y-1.5 transition-all duration-200">
+            <div class="flex items-center justify-between text-[10px] text-slate-400 font-mono">
+              <span x-text="updateStep ? ('Phase: ' + updateStep) : 'Synchronizing...'"></span>
+              <span class="text-cyan-300 font-bold tabular-nums"
+                x-text="updateCompleted ? '100%' : (updatePercentage ? (updatePercentage + '%') : (updateStep === 'DEPENDENCIES' ? '65%' : (updateStep === 'GIT_PULL' ? '35%' : '15%')))"></span>
+            </div>
+            <div class="w-full bg-[#080B11] border border-[#1E293B] h-2 rounded-full overflow-hidden p-0.5">
+              <div class="h-full rounded-full bg-gradient-to-r from-cyan-500 via-indigo-500 to-emerald-400 transition-all duration-300 ease-out"
+                :style="'width: ' + (updateCompleted ? 100 : (updatePercentage || (updateStep === 'DEPENDENCIES' ? 65 : (updateStep === 'GIT_PULL' ? 35 : 15)))) + '%'"></div>
             </div>
           </div>
 
@@ -6514,7 +6554,7 @@
               <span>Proxsynth and MCP Server have been updated! Reload to complete activation.</span>
             </div>
             <button @click="window.location.reload()"
-              class="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded font-bold text-[11px] transition">
+              class="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded font-bold text-[11px] transition active:scale-[0.96]">
               Reload Now
             </button>
           </div>
@@ -6523,7 +6563,7 @@
         <!-- Modal Footer -->
         <div class="p-4 bg-[#0B0F17] border-t border-[#1E293B] flex items-center justify-between">
           <button x-show="!isUpdating" @click="checkForUpdates(true)"
-            class="px-3 py-1.5 bg-[#111827] hover:bg-[#1E293B] border border-[#1E293B] text-slate-400 hover:text-slate-200 rounded-lg text-xs font-semibold transition flex items-center space-x-1.5">
+            class="px-3 py-1.5 bg-[#111827] hover:bg-[#1E293B] border border-[#1E293B] text-slate-400 hover:text-slate-200 rounded-lg text-xs font-semibold transition flex items-center space-x-1.5 active:scale-[0.96]">
             <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
             <span>Check Again</span>
           </button>
@@ -6531,12 +6571,12 @@
 
           <div class="flex items-center space-x-2">
             <button x-show="!isUpdating && !updateCompleted" @click="showUpdateModal = false"
-              class="px-3 py-1.5 text-xs text-slate-400 hover:text-slate-200 transition">
+              class="px-3 py-1.5 text-xs text-slate-400 hover:text-slate-200 transition active:scale-[0.96]">
               Dismiss
             </button>
 
             <button x-show="!isUpdating && !updateCompleted" @click="applySystemUpdate()"
-              class="px-4 py-1.5 bg-gradient-to-r from-cyan-600 to-indigo-600 hover:from-cyan-500 hover:to-indigo-500 text-white rounded-lg text-xs font-bold shadow-lg shadow-cyan-600/20 transition flex items-center space-x-1.5 active:scale-95">
+              class="px-4 py-1.5 bg-gradient-to-r from-cyan-600 to-indigo-600 hover:from-cyan-500 hover:to-indigo-500 text-white rounded-lg text-xs font-bold shadow-lg shadow-cyan-600/20 transition flex items-center space-x-1.5 active:scale-[0.96]">
               <i data-lucide="sparkles" class="w-3.5 h-3.5"></i>
               <span>Update Now</span>
             </button>
@@ -6548,7 +6588,7 @@
             </button>
 
             <button x-show="updateCompleted" @click="window.location.reload()"
-              class="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-bold transition flex items-center space-x-1.5">
+              class="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-bold transition flex items-center space-x-1.5 active:scale-[0.96]">
               <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
               <span>Reload Page</span>
             </button>
@@ -7466,6 +7506,52 @@
     </div>
 
     <!-- ========================================================================= -->
+    <!-- DEDICATED AMBIENT CYBERPUNK UPDATE ALERT (make-interfaces-feel-better)     -->
+    <!-- ========================================================================= -->
+    <div x-show="updateInfo && updateInfo.update_available && !updateBannerDismissed"
+      x-transition:enter="transition ease-out duration-200"
+      x-transition:enter-start="opacity-0 translate-y-3 scale-95"
+      x-transition:enter-end="opacity-100 translate-y-0 scale-100"
+      x-transition:leave="transition ease-in duration-150"
+      x-transition:leave-start="opacity-100 translate-y-0 scale-100"
+      x-transition:leave-end="opacity-0 translate-y-1 scale-95"
+      x-cloak
+      class="fixed bottom-20 right-4 z-50 max-w-sm w-full bg-[#111827]/95 border border-cyan-500/50 rounded-2xl p-4 shadow-[0_0_25px_rgba(6,182,212,0.25)] backdrop-blur-md font-mono text-xs select-text">
+      <div class="flex items-start justify-between">
+        <div class="flex items-center space-x-2.5">
+          <div class="p-2 bg-gradient-to-br from-cyan-900 to-indigo-900 border border-cyan-500/40 rounded-xl text-cyan-300 shadow">
+            <i data-lucide="sparkles" class="w-4 h-4"></i>
+          </div>
+          <div>
+            <div class="font-bold text-slate-100 flex items-center space-x-1.5 text-xs">
+              <span>Proxsynth Update Ready</span>
+              <span class="px-1.5 py-0.2 rounded bg-cyan-950 text-cyan-300 border border-cyan-600 text-[10px] tabular-nums font-bold"
+                x-text="'v' + (updateInfo.remote_version || 'NEW')"></span>
+            </div>
+            <p class="text-[11px] text-slate-400 mt-0.5"
+              x-text="(updateInfo.behind_by || 1) + ' commit(s) ready on origin/' + (updateInfo.branch || 'main')"></p>
+          </div>
+        </div>
+        <button @click="updateBannerDismissed = true"
+          class="text-slate-400 hover:text-slate-200 p-1 rounded-lg hover:bg-[#1E293B] transition active:scale-[0.96]"
+          title="Dismiss update notice for this session">
+          <i data-lucide="x" class="w-4 h-4"></i>
+        </button>
+      </div>
+      <div class="flex items-center space-x-2 mt-3 pt-2.5 border-t border-[#1E293B]">
+        <button @click="showUpdateModal = true; applySystemUpdate()"
+          class="flex-1 py-1.5 bg-gradient-to-r from-cyan-600 to-indigo-600 hover:from-cyan-500 hover:to-indigo-500 text-white rounded-lg font-bold text-xs shadow-md shadow-cyan-600/20 transition-all duration-200 ease-out active:scale-[0.96] flex items-center justify-center space-x-1.5">
+          <i data-lucide="arrow-up-circle" class="w-3.5 h-3.5"></i>
+          <span>Update Now</span>
+        </button>
+        <button @click="showUpdateModal = true"
+          class="px-3 py-1.5 bg-[#0B0F17] hover:bg-[#1E293B] border border-[#1E293B] hover:border-slate-700 text-slate-300 rounded-lg text-xs font-semibold transition active:scale-[0.96]">
+          Review
+        </button>
+      </div>
+    </div>
+
+    <!-- ========================================================================= -->
     <!-- TOAST NOTIFICATIONS (ENHANCED GLASSMORPHIC STACK)                         -->
     <!-- ========================================================================= -->
     <div class="fixed bottom-10 right-4 z-50 space-y-2 max-w-sm pointer-events-none">
@@ -7800,187 +7886,9 @@
           updateLogs: [],
           updateStep: '',
           updatePercentage: 0,
+          updateBannerDismissed: false,
+          updateNotified: false,
 
-          // Filter & Metrics
-          searchQuery: '',
-          selectedMethod: 'ALL',
-          selectedFlag: 'ALL',
-          selectedAgent: 'ALL',
-          agentsList: ['primary_agent'],
-          stats: { total_requests: 0, confirmed_findings: 0, potential_findings: 0, active_sessions: 0 },
-
-          // AI Activity State (Command Audit & Payload Vault with Smart Pagination)
-          commands: [],
-          filteredCommandsList: [],
-          commandPage: 1,
-          commandPageSize: 25,
-          payloads: [],
-          filteredPayloadsList: [],
-          payloadPage: 1,
-          payloadPageSize: 25,
-          aiSubTab: 'commands', // 'commands' | 'payloads'
-          selectedCommandId: null,
-          selectedCommand: null,
-          commandSearch: '',
-          commandStatusFilter: 'ALL',
-          selectedPayloadId: null,
-          selectedPayload: null,
-          payloadSearch: '',
-          payloadTypeFilter: 'ALL',
-          payloadOutcomeFilter: 'ALL',
-          aiBatchTimer: null,
-          _lucideTimer: null,
-
-          // Interception Rules State
-          interceptionRules: [],
-          rulesCurrentPage: 1,
-          rulesPageSize: 25,
-          showNewRuleModal: false,
-          newRuleForm: {
-            name: '',
-            rule_type: 'REQUEST',
-            match_url: '*',
-            match_method: '*',
-            match_header: '',
-            match_body: '',
-            action_type: 'REPLACE_HEADER',
-            action_target: '',
-            action_value: '',
-            priority: 10,
-            project: 'default'
-          },
-
-          // CI Security Audit State
-          ciAuditData: null,
-          isRunningCiAudit: false,
-
-          // Public Ingress Tunnel State
-          tunnelStatus: { active: false, public_url: null, provider: null },
-          isTogglingTunnel: false,
-
-          // Session & Cookie Config
-          openLoginModal: false,
-          activeSessions: [],
-          workflowState: { entities: {}, hosts: [] },
-          proxyPort: 8088,
-          proxyRunning: false,
-          importCookieForm: { domain: '', rawInput: '', project: '' },
-          expandedSessionId: null,
-          copiedCurl: false,
-          toasts: [],
-          renderTimer: null,
-
-          // Layout & Table Adjustments
-          tableSplitPct: 55,
-          layoutOrientation: 'horizontal', // 'horizontal' | 'vertical'
-          maximizedPanel: 'none', // 'none' | 'table' | 'inspector'
-          inspectorModalOpen: false, // deep inspector shows as a modal on row click
-          inspectorLoading: false, // true while a request's detail is being fetched
-          showColFilters: true,
-          sortCol: 'id',
-          sortDir: 'desc',
-
-          // Dual-Pane Inspector Layout & Controls
-          inspectorViewMode: 'split', // 'split' | 'request' | 'response' | 'triage'
-          inspectorSplitPct: 50,
-          inspectorSplitOrientation: 'horizontal', // 'horizontal' (side-by-side) | 'vertical' (stacked)
-          isDraggingInspectorSplit: false,
-          reqSubTab: 'headers', // 'headers' | 'body' | 'params' | 'jwt' | 'ai'
-          resSubTab: 'headers', // 'headers' | 'body' | 'preview' | 'jwt' | 'distill'
-          reqHeaderFilter: 'all', // 'all' | 'security'
-          reqHeaderSearch: '',
-          resHeaderFilter: 'all', // 'all' | 'security'
-          resHeaderSearch: '',
-          copiedRawHttp: false,
-          copiedRawResponse: false,
-          colWidths: {
-            id: 60,
-            flag: 105,
-            project: 105,
-            agent: 95,
-            method: 75,
-            status: 70,
-            host: 160,
-            path: 240,
-            duration: 75,
-            time: 75
-          },
-          colFilters: {
-            id: '',
-            flag: 'ALL',
-            project: '',
-            agent: 'ALL',
-            method: 'ALL',
-            status: 'ALL',
-            host: '',
-            path: '',
-            duration: ''
-          },
-
-          totalPages() {
-            if (this.pageSize >= 999999) return 1;
-            const pages = Math.ceil((this.filteredLogs || []).length / this.pageSize);
-            return Math.max(1, pages);
-          },
-
-          paginatedLogs() {
-            if (!this.filteredLogs || this.filteredLogs.length === 0) return [];
-            if (this.pageSize >= 999999) return this.filteredLogs;
-            const start = (this.currentPage - 1) * this.pageSize;
-            return this.filteredLogs.slice(start, start + this.pageSize);
-          },
-
-          setPage(page) {
-            const total = this.totalPages();
-            const target = Math.max(1, Math.min(total, page));
-            this.currentPage = target;
-            if (this.currentPage === 1) {
-              this.newLogsBufferCount = 0;
-            }
-            const el = document.getElementById('logsTableContainer');
-            if (el) el.scrollTop = 0;
-            this.$nextTick(() => lucide.createIcons());
-          },
-
-          setPageSize(size) {
-            this.pageSize = size === 'ALL' ? 999999 : parseInt(size);
-            this.currentPage = 1;
-            this.newLogsBufferCount = 0;
-            try {
-              localStorage.setItem('proxsynth_page_size', String(size));
-            } catch (e) { }
-            const el = document.getElementById('logsTableContainer');
-            if (el) el.scrollTop = 0;
-            this.$nextTick(() => lucide.createIcons());
-          },
-
-          jumpToLatestLogs() {
-            this.currentPage = 1;
-            this.newLogsBufferCount = 0;
-            this.autoScroll = true;
-            const el = document.getElementById('logsTableContainer');
-            if (el) el.scrollTop = 0;
-            this.$nextTick(() => lucide.createIcons());
-          },
-
-          pageStartItem() {
-            if (!this.filteredLogs || this.filteredLogs.length === 0) return 0;
-            return (this.currentPage - 1) * (this.pageSize >= 999999 ? this.filteredLogs.length : this.pageSize) + 1;
-          },
-
-          pageEndItem() {
-            if (!this.filteredLogs || this.filteredLogs.length === 0) return 0;
-            if (this.pageSize >= 999999) return this.filteredLogs.length;
-            return Math.min(this.currentPage * this.pageSize, this.filteredLogs.length);
-          },
-
-          initApp() {
-            try {
-              const savedWidths = localStorage.getItem('proxsynth_col_widths') || localStorage.getItem('proxynth_col_widths');
-              if (savedWidths) this.colWidths = Object.assign(this.colWidths, JSON.parse(savedWidths));
-              const savedPct = localStorage.getItem('proxsynth_split_pct') || localStorage.getItem('proxynth_split_pct');
-              if (savedPct) this.tableSplitPct = parseFloat(savedPct);
-            if (this.currentAppTab === 'scope') return 'Workspace Out-of-Bounds & Network Access Rules';
             if (this.currentAppTab === 'ai_activity') return `${(this.stats.total_commands || 0)} Terminal Commands · ${(this.stats.total_payloads || 0)} Payloads`;
             if (this.currentAppTab === 'attack_surface') return `${(this.attackSurfaceData && this.attackSurfaceData.summary ? this.attackSurfaceData.summary.total_endpoints : 0)} Discovered Target Endpoints`;
             if (this.currentAppTab === 'oast') return `${(this.oastEvents ? this.oastEvents.length : 0)} Out-of-Band Callbacks Logged`;
@@ -8211,6 +8119,8 @@
           updateLogs: [],
           updateStep: '',
           updatePercentage: 0,
+          updateBannerDismissed: false,
+          updateNotified: false,
 
           // Filter & Metrics
           searchQuery: '',
@@ -8859,6 +8769,22 @@
               if (res.ok) {
                 const data = await res.json();
                 this.updateInfo = data;
+                if (data.update_available && !this.updateNotified) {
+                  this.updateNotified = true;
+                  this.showToast({
+                    title: `⚡ Update Ready: v${data.remote_version || 'new'}`,
+                    message: `${data.behind_by || 1} new commit(s) ready on origin/${data.branch || 'main'}. Click Header or Sidebar to update.`,
+                    type: 'info',
+                    duration: 7000
+                  });
+                } else if (force && !data.update_available) {
+                  this.showToast({
+                    title: 'System Up-to-Date',
+                    message: `Proxsynth is currently at latest commit #${data.current_commit_sha ? data.current_commit_sha.slice(0,7) : 'head'}.`,
+                    type: 'success',
+                    duration: 3500
+                  });
+                }
                 this.$nextTick(() => {
                   if (window.lucide) lucide.createIcons();
                 });
@@ -10883,7 +10809,8 @@
               { id: 'act_intercept', title: 'Toggle Intercept Mode ON / OFF (Ctrl+I)', category: 'Actions', icon: 'power', action: () => { this.toggleIntercept(); } },
               { id: 'act_tunnel', title: 'Start Public Cloudflare Tunnel', category: 'Actions', icon: 'globe', action: () => { this.startPublicTunnel(); } },
               { id: 'act_session', title: 'Configure & Inject Session Cookies', category: 'Actions', icon: 'cookie', action: () => { this.openSessionModal(); } },
-              { id: 'act_update', title: 'Check for Proxsynth & MCP Updates', category: 'Actions', icon: 'sparkles', action: () => { this.showUpdateModal = true; } },
+              { id: 'act_update', title: 'Check for Proxsynth & MCP Updates', category: 'Actions', icon: 'sparkles', action: () => { this.checkForUpdates(true); this.showUpdateModal = true; } },
+              { id: 'act_update_now', title: 'Apply Proxsynth & MCP Server Update Now', category: 'Actions', icon: 'arrow-up-circle', action: () => { this.showUpdateModal = true; this.applySystemUpdate(); } },
               { id: 'act_export_har', title: 'Export Current Traffic as HAR Archive', category: 'Actions', icon: 'download', action: () => { this.exportHar(); } },
               { id: 'act_export_md', title: 'Export Current Traffic as Markdown Report', category: 'Actions', icon: 'file-text', action: () => { this.exportMarkdown(); } },
               { id: 'act_clear_logs', title: 'Clear Proxy Traffic History', category: 'Actions', icon: 'trash-2', action: () => { this.clearLogs(); } },

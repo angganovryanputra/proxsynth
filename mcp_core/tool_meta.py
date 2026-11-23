@@ -22,6 +22,7 @@ POWER_MODE_TOOLS: Set[str] = {
     "proxsynth_batch_audit",
     # 7 Cognitive Pentest Hexagon Super-Tools
     "proxsynth_init_target",
+    "proxsynth_system_update",
     "proxsynth_recon",
     "proxsynth_traffic",
     "proxsynth_audit",
@@ -40,6 +41,7 @@ POWER_MODE_TOOLS: Set[str] = {
 HEXAGON_MODE_TOOLS: Set[str] = {
     # 7 Cognitive Pentest Hexagon Super-Tools
     "proxsynth_init_target",
+    "proxsynth_system_update",
     "proxsynth_recon",
     "proxsynth_traffic",
     "proxsynth_audit",
@@ -66,6 +68,7 @@ TOOL_PERMS: Dict[str, Dict[str, Any]] = {
     "get_active_project": {"read_only": True, "destructive": False, "category": "context"},
     "proxsynth_get_proxy_env": {"read_only": True, "destructive": False, "category": "context"},
     "proxsynth_init_target": {"read_only": False, "destructive": False, "category": "orchestration"},
+    "proxsynth_system_update": {"read_only": False, "destructive": False, "category": "maintenance"},
 
     # 2. HTTP Traffic & Inspection (8 tools)
     "send_http_request": {"read_only": False, "destructive": False, "category": "traffic"},

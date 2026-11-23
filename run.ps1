@@ -4,8 +4,9 @@
 
 [CmdletBinding()]
 param(
-    [ValidateSet("dashboard", "mcp", "all", "config", "test", "install")]
-    [string]$Mode = "dashboard"
+    [ValidateSet("dashboard", "mcp", "all", "config", "test", "install", "update")]
+    [string]$Mode = "dashboard",
+    [switch]$Update
 )
 
 $VenvPython = Join-Path $PSScriptRoot "venv\Scripts\python.exe"
@@ -17,6 +18,45 @@ if (-not (Test-Path $VenvPython)) {
     if ($LASTEXITCODE -ne 0) {
         Write-Host "[!] Installation failed. Aborting." -ForegroundColor Red
         exit 1
+    }
+}
+
+function Invoke-ProxsynthUpdate {
+    Write-Host "========================================================================" -ForegroundColor Cyan
+    Write-Host "  PROXSYNTH - In-Place Auto-Update Routine (Zero Re-Clone)" -ForegroundColor Cyan
+    Write-Host "========================================================================" -ForegroundColor Cyan
+
+    # 1. Pull Git repository
+    if (Get-Command git -ErrorAction SilentlyContinue) {
+        $CurrentBranch = & git branch --show-current 2>$null
+        if (-not $CurrentBranch) { $CurrentBranch = "main" }
+        Write-Host "[*] Pulling latest commits from origin/$CurrentBranch..." -ForegroundColor Cyan
+        & git pull --ff-only origin $CurrentBranch
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "[!] Fast-forward pull failed. Attempting standard git pull..." -ForegroundColor Yellow
+            & git pull origin $CurrentBranch
+        }
+    } else {
+        Write-Host "[!] Git command not found in PATH. Skipping git pull." -ForegroundColor Yellow
+    }
+
+    # 2. Sync python dependencies
+    Write-Host "[*] Synchronizing Python dependencies..." -ForegroundColor Cyan
+    & $VenvPython -m pip install -r (Join-Path $PSScriptRoot "requirements.txt") --quiet
+
+    # 3. Code integrity compilation gate
+    Write-Host "[*] Validating code integrity..." -ForegroundColor Cyan
+    & $VenvPython -m py_compile (Join-Path $PSScriptRoot "backend\app.py") (Join-Path $PSScriptRoot "mcp_server.py")
+
+    $Commit = & git rev-parse --short HEAD 2>$null
+    Write-Host "[+] Proxsynth successfully updated to commit #$Commit" -ForegroundColor Green
+    Write-Host "========================================================================" -ForegroundColor Cyan
+}
+
+if ($Update -or ($Mode.ToLower() -eq "update")) {
+    Invoke-ProxsynthUpdate
+    if ($Mode.ToLower() -eq "update") {
+        exit 0
     }
 }
 

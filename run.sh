@@ -16,6 +16,40 @@ fi
 
 source venv/bin/activate
 
+perform_update() {
+    echo "========================================================================"
+    echo "  PROXSYNTH - In-Place Auto-Update Routine (Zero Re-Clone)"
+    echo "========================================================================"
+    if command -v git >/dev/null 2>&1; then
+        BRANCH="$(git branch --show-current 2>/dev/null || echo "main")"
+        [ -z "$BRANCH" ] && BRANCH="main"
+        echo "[*] Pulling latest commits from origin/$BRANCH..."
+        git pull --ff-only origin "$BRANCH" || git pull origin "$BRANCH"
+    else
+        echo "[!] Git command not found in PATH. Skipping git pull."
+    fi
+    echo "[*] Synchronizing Python dependencies..."
+    pip install -r requirements.txt --quiet
+    echo "[*] Validating code integrity..."
+    python3 -m py_compile backend/app.py mcp_server.py
+    COMMIT="$(git rev-parse --short HEAD 2>/dev/null || echo "local")"
+    echo "[+] Proxsynth successfully updated to commit #$COMMIT"
+    echo "========================================================================"
+}
+
+DO_UPDATE=false
+if [ "$1" = "--update" ] || [ "$1" = "-u" ] || [ "$1" = "update" ]; then
+    DO_UPDATE=true
+    shift || true
+fi
+
+if [ "$DO_UPDATE" = true ]; then
+    perform_update
+    if [ -z "$1" ]; then
+        exit 0
+    fi
+fi
+
 MODE="${1:-dashboard}"
 
 case "$MODE" in

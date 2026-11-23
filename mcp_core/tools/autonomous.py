@@ -589,3 +589,33 @@ async def proxsynth_init_target(
     finally:
         db.close()
 
+
+@proxsynth_tool(name="proxsynth_system_update")
+async def proxsynth_system_update(
+    check_only: bool = False,
+    force: bool = False
+) -> str:
+    """
+    Autonomous in-place system updater for Proxsynth and FastMCP Server.
+    Eliminates repetitive git cloning by pulling updates directly from origin/main,
+    synchronizing pip requirements, and preserving local database and certificates.
+    
+    Args:
+        check_only: If True, only checks if new commits exist upstream without pulling.
+        force: If True, bypasses the 5-minute cache when checking for updates.
+    """
+    from backend.update_manager import async_check_for_updates, async_perform_system_update
+    try:
+        if check_only:
+            res = await async_check_for_updates(force=force)
+        else:
+            res = await async_perform_system_update()
+        return json.dumps(res, indent=2)
+    except Exception as ex:
+        return json.dumps({
+            "success": False,
+            "error": str(ex),
+            "message": f"System update routine encountered an error: {str(ex)}"
+        }, indent=2)
+
+

@@ -1,0 +1,81 @@
+name: ProxSynth Release Pipeline
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "Release Tag (e.g. v0.4.0)"
+        required: true
+        default: "v0.4.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Package and Publish GitHub Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install Build Tooling
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run Test Verification Gate
+        run: |
+          python -m unittest discover -s tests
+          python scripts/self_test.py
+          python test_cognitive_hexagon.py
+
+      - name: Create Release Distribution Archives
+        shell: bash
+        run: |
+          TAG="${{ github.ref_name }}"
+          [ -z "$TAG" ] && TAG="${{ github.event.inputs.tag_name }}"
+          [ -z "$TAG" ] && TAG="v0.4.0"
+
+          ARCHIVE_NAME="proxsynth-${TAG}"
+          echo "Packaging ${ARCHIVE_NAME}..."
+
+          # Create distribution zip excluding venv, git, local databases, and temporary files
+          zip -r "${ARCHIVE_NAME}.zip" . \
+            -x "*.git*" \
+            -x "*venv*" \
+            -x "*__pycache__*" \
+            -x "*.pytest_cache*" \
+            -x "*proxsynth.db*" \
+            -x "*.proxsynth_ca*" \
+            -x "*.har" \
+            -x "*.sarif" \
+            -x "*test-results*"
+
+          tar --exclude='.git' --exclude='venv' --exclude='__pycache__' \
+              --exclude='proxsynth.db' --exclude='.proxsynth_ca' \
+              -czvf "${ARCHIVE_NAME}.tar.gz" .
+
+          ls -lh "${ARCHIVE_NAME}.zip" "${ARCHIVE_NAME}.tar.gz"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            proxsynth-*.zip
+            proxsynth-*.tar.gz
+          generate_release_notes: true
+          draft: false
+          prerelease: false

@@ -16,6 +16,19 @@ if not exist "venv\Scripts\python.exe" (
 set "MODE=%~1"
 if "%MODE%"=="" set "MODE=dashboard"
 
+if /i "%MODE%"=="update" (
+    echo ========================================================================
+    echo   PROXSYNTH - In-Place Auto-Update Routine ^(Zero Re-Clone^)
+    echo ========================================================================
+    git pull --ff-only origin main || git pull origin main
+    venv\Scripts\python.exe -m pip install -r requirements.txt --quiet
+    venv\Scripts\python.exe -m py_compile backend\app.py mcp_server.py
+    for /f "tokens=*" %%c in ('git rev-parse --short HEAD 2^>nul') do set "COMMIT=%%c"
+    echo [+] Proxsynth successfully updated to commit #!COMMIT!
+    echo ========================================================================
+    exit /b 0
+)
+
 if /i "%MODE%"=="dashboard" (
     echo ========================================================================
     echo   Starting Proxsynth Web Dashboard
