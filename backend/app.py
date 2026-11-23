@@ -2520,6 +2520,35 @@ def clear_target_graph_endpoint(project: str = "default", db: Session = Depends(
     return {"status": "cleared", "deleted_assets": count}
 
 
+@app.post("/api/targets/quick-init")
+async def target_quick_init_endpoint(req: Dict[str, Any]):
+    """1-Click Target Onboarding: Sets scope, seeds project, clears previous logs, fingerprints stack."""
+    from mcp_core.tools.autonomous import proxsynth_init_target
+    target_url = req.get("target_url", "")
+    project = req.get("project", "default")
+    clear_previous = req.get("clear_previous", True)
+    res_str = await proxsynth_init_target(target_url=target_url, project=project, clear_previous=clear_previous)
+    try:
+        return json.loads(res_str)
+    except Exception:
+        return {"status": "success", "result": res_str}
+
+
+@app.get("/api/workflow/state")
+def get_workflow_state_endpoint(project: str = Query("default"), host: Optional[str] = Query(None)):
+    """Retrieves passively captured workflow entities and active authentication tokens."""
+    from backend.workflow_tracker import get_workflow_state, get_sniffed_token_for_host
+    st = get_workflow_state(project=project, host=host)
+    sniffed_token = None
+    if host:
+        sniffed_token = get_sniffed_token_for_host(host, project=project)
+    return {
+        "status": "success",
+        "state": st,
+        "active_bearer_token": sniffed_token
+    }
+
+
 # ==============================================================================
 # OAST (Out-of-Band Application Security Testing) Endpoints
 # ==============================================================================

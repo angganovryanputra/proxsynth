@@ -491,6 +491,27 @@ async def _dispatch_log(log_payload: Dict[str, Any]):
         except Exception:
             pass
 
+        try:
+            from backend.workflow_tracker import passive_sniff_auth_tokens, track_response_entities
+            passive_sniff_auth_tokens(
+                host=entry.host,
+                project=proj,
+                status_code=entry.status_code,
+                res_headers=log_payload.get("response_headers", {}),
+                res_body=entry.response_body,
+                req_url=entry.url
+            )
+            track_response_entities(
+                host=entry.host,
+                project=proj,
+                endpoint=entry.path,
+                method=entry.method,
+                status_code=entry.status_code,
+                res_body=entry.response_body
+            )
+        except Exception:
+            pass
+
         return {"id": entry.id, "flag_status": flag, "findings": findings}
     except Exception:
         db.rollback()

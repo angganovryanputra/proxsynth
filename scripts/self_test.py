@@ -18,6 +18,9 @@ PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
+# Force full tool catalog mode for self-test acceptance gate
+os.environ["PROXSYNTH_TOOL_MODE"] = "all"
+
 
 def test_imports():
     print("[1/5] Testing side-effect free imports of backend.app & mcp_core.server...")

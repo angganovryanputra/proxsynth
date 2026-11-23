@@ -217,6 +217,7 @@ class ActiveSession(Base):
     project = Column(String(100), default="default", index=True)
     domain = Column(String(255), index=True, nullable=False)
     identity_role = Column(String(64), default="primary", index=True)  # primary, victim, attacker, admin, guest
+    is_active = Column(Boolean, default=True, index=True)
     storage_state = Column(Text, nullable=False, default="{}")  # Encrypted Cookies, LocalStorage, SessionStorage
     updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
 
@@ -246,6 +247,10 @@ class ActiveSession(Base):
                     c_copy["value"] = (val[:4] + "..." + val[-3:]) if len(val) > 10 else "***"
                 display_cookies.append(c_copy)
 
+        bearer = state.get("bearer_token") or state.get("auth_headers", {}).get("Authorization", "")
+        if bearer and not include_secrets:
+            bearer = (bearer[:10] + "..." + bearer[-6:]) if len(bearer) > 16 else "***"
+
         return {
             "id": self.id,
             "project": self.project or "default",
@@ -254,6 +259,9 @@ class ActiveSession(Base):
             "cookie_count": len(cookies),
             "cookie_names": cookie_names,
             "cookies": display_cookies,
+            "bearer_token": bearer,
+            "has_bearer_token": bool(state.get("bearer_token")),
+            "source": state.get("source", "MANUAL"),
             "is_encrypted": bool(self.storage_state and self.storage_state.startswith("ENC:")),
             "updated_at": self.updated_at.isoformat() if self.updated_at else ""
         }

@@ -19,7 +19,9 @@ POWER_MODE_TOOLS: Set[str] = {
     "manage_testing_agenda",
     "run_autonomous_autopilot",
     "run_autopilot_swarm",
+    "proxsynth_batch_audit",
     # 7 Cognitive Pentest Hexagon Super-Tools
+    "proxsynth_init_target",
     "proxsynth_recon",
     "proxsynth_traffic",
     "proxsynth_audit",
@@ -37,6 +39,7 @@ POWER_MODE_TOOLS: Set[str] = {
 # Hexagon-Mode Registry: FastMCP Cognitive Pentest Hexagon active tool set (~91% prompt token reduction, measured ~2.6k vs ~30k)
 HEXAGON_MODE_TOOLS: Set[str] = {
     # 7 Cognitive Pentest Hexagon Super-Tools
+    "proxsynth_init_target",
     "proxsynth_recon",
     "proxsynth_traffic",
     "proxsynth_audit",
@@ -45,6 +48,7 @@ HEXAGON_MODE_TOOLS: Set[str] = {
     "proxsynth_autonomous_step",
     "proxsynth_execute",
     "proxsynth_autonomous_audit",
+    "proxsynth_batch_audit",
     "get_attack_surface_coverage_matrix",
     # Essential Project Workspace Context & Security Harness Manifest
     "set_active_project",
@@ -61,6 +65,7 @@ TOOL_PERMS: Dict[str, Dict[str, Any]] = {
     "set_active_project": {"read_only": False, "destructive": False, "category": "context"},
     "get_active_project": {"read_only": True, "destructive": False, "category": "context"},
     "proxsynth_get_proxy_env": {"read_only": True, "destructive": False, "category": "context"},
+    "proxsynth_init_target": {"read_only": False, "destructive": False, "category": "orchestration"},
 
     # 2. HTTP Traffic & Inspection (8 tools)
     "send_http_request": {"read_only": False, "destructive": False, "category": "traffic"},
@@ -147,6 +152,7 @@ TOOL_PERMS: Dict[str, Dict[str, Any]] = {
     "get_autonomous_attack_guidance": {"read_only": True, "destructive": False, "category": "advisor"},
     "get_tool_harness_manifest": {"read_only": True, "destructive": False, "category": "meta"},
     "proxsynth_autonomous_audit": {"read_only": False, "destructive": True, "category": "orchestration"},
+    "proxsynth_batch_audit": {"read_only": False, "destructive": False, "category": "fuzzing"},
     "get_attack_surface_coverage_matrix": {"read_only": True, "destructive": False, "category": "recon"},
 
     # 13. Session, Auth & CSRF Management (6 tools)

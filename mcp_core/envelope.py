@@ -65,9 +65,10 @@ def register_tool(server, name: Optional[str] = None, description: Optional[str]
         tool_name = name or fn.__name__
 
         # Dual-Mode Registry Check:
-        # When PROXSYNTH_TOOL_MODE="power", FastMCP only registers the 18 consolidated power & context tools,
-        # cutting prompt token consumption by ~80% (measured) while direct Python callers retain full access to all 104 tools.
-        tool_mode = os.getenv("PROXSYNTH_TOOL_MODE", "full").strip().lower()
+        # Default mode is "hexagon": FastMCP registers only the streamlined Cognitive Pentest Hexagon super-tools,
+        # cutting prompt token consumption by ~91% (measured ~2.6k vs ~30k) while direct Python callers retain full access to all 113 tools.
+        # Set PROXSYNTH_TOOL_MODE="full" or PROXSYNTH_TOOL_MODE="power" to alter registry visibility.
+        tool_mode = os.getenv("PROXSYNTH_TOOL_MODE", "hexagon").strip().lower()
         if tool_mode == "power" and tool_name not in POWER_MODE_TOOLS:
             return fn
         if tool_mode == "hexagon" and tool_name not in HEXAGON_MODE_TOOLS:
@@ -127,12 +128,25 @@ def register_tool(server, name: Optional[str] = None, description: Optional[str]
             # Return original fn for python direct callers
             return fn
         else:
-            # Standard tool registration with annotations
+            # Standard tool registration with annotations and adaptive context budgeting
+            @functools.wraps(fn)
+            async def clamped_tool_wrapper(*args, **kwargs):
+                if inspect.iscoroutinefunction(fn):
+                    raw_res = await fn(*args, **kwargs)
+                else:
+                    raw_res = fn(*args, **kwargs)
+
+                full_output = kwargs.get("full_output", False)
+                if not full_output and isinstance(raw_res, str) and len(raw_res) > 6000:
+                    truncated = raw_res[:5500] + "\n\n... [Output truncated by ProxSynth Adaptive Context Budgeting (~1,200 tokens). Pass full_output=True to retrieve complete unabridged output.]"
+                    return truncated
+                return raw_res
+
             server.tool(
                 name=tool_name,
                 description=tool_desc,
                 annotations=ann
-            )(fn)
+            )(clamped_tool_wrapper)
             return fn
 
     return decorator

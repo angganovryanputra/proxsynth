@@ -46,6 +46,19 @@ def proxsynth_tool(name=None, description=None):
 # Import all tool modules so decorators execute and register on mcp
 import mcp_core.tools
 
+# Register native FastMCP Resources & Prompts
+try:
+    from mcp_core.resources import register_resources
+    register_resources(mcp)
+except Exception:
+    pass
+
+try:
+    from mcp_core.prompts import register_prompts
+    register_prompts(mcp)
+except Exception:
+    pass
+
 
 def build_mcp():
     """Returns the fully initialized and registered FastMCP instance."""

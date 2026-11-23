@@ -20,6 +20,8 @@ import mcp_core.tools.report
 import mcp_core.tools.audit_new
 import mcp_core.tools.powertools
 import mcp_core.tools.hexagon
+import mcp_core.tools.harness_compression
+import mcp_core.tools.harness_state
 
 __all__ = [
     "context",
@@ -38,5 +40,7 @@ __all__ = [
     "report",
     "audit_new",
     "powertools",
-    "hexagon"
+    "hexagon",
+    "harness_compression",
+    "harness_state"
 ]

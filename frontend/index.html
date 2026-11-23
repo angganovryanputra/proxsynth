@@ -6177,6 +6177,16 @@
                 </div>
               </div>
 
+              <!-- Bearer Token Badge if sniffed -->
+              <template x-if="s.bearer_token">
+                <div class="flex items-center space-x-2 p-2 bg-amber-950/40 border border-amber-800/50 rounded-lg text-amber-300">
+                  <i data-lucide="key" class="w-3.5 h-3.5 text-amber-400 shrink-0"></i>
+                  <span class="font-bold text-[10px]">Bearer Token:</span>
+                  <span class="font-mono text-[9px] text-amber-200 truncate flex-1" x-text="s.bearer_token"></span>
+                  <span class="text-[9px] bg-amber-900/80 px-1 py-0.2 rounded font-bold uppercase text-amber-200" x-text="s.source || 'SNIFFED'"></span>
+                </div>
+              </template>
+
               <!-- Cookie Name Badges with Individual Revoke (✕) -->
               <div class="flex items-center flex-wrap gap-1.5 pt-0.5">
                 <span class="text-[10px] text-slate-500 font-semibold mr-0.5">Keys:</span>
@@ -6240,6 +6250,39 @@
               </div>
             </div>
           </template>
+
+          <!-- Workflow & Captured Entity Variables Card -->
+          <div class="mt-4 p-3.5 bg-[#0B0F17]/90 border border-indigo-900/40 rounded-xl space-y-2.5">
+            <div class="flex items-center justify-between">
+              <div class="flex items-center space-x-2">
+                <i data-lucide="workflow" class="w-4 h-4 text-indigo-400"></i>
+                <span class="font-bold text-slate-200 text-xs">Captured Workflow Entities &amp; Variables</span>
+                <span class="px-1.5 py-0.2 rounded text-[9px] bg-indigo-950 text-indigo-300 border border-indigo-800 font-mono"
+                  x-text="Object.keys(workflowState?.entities || {}).length + ' entities'"></span>
+              </div>
+              <button @click="fetchWorkflowState()" class="text-slate-400 hover:text-indigo-300 transition" title="Refresh workflow entities">
+                <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
+              </button>
+            </div>
+            <p class="text-[10px] text-slate-400 leading-relaxed">
+              Dynamically captured from target responses (e.g. <code class="text-indigo-300 font-mono">basket_id</code>, <code class="text-indigo-300 font-mono">user_id</code>). Automatically available as <code class="text-amber-300 font-mono">{{entity_name}}</code> placeholder substitutions for fuzzer and BOLA replay.
+            </p>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+              <template x-for="(vals, ent) in (workflowState?.entities || {})" :key="ent">
+                <div class="p-2 bg-slate-900/80 border border-slate-800 rounded-lg flex items-start justify-between">
+                  <div class="truncate">
+                    <span class="font-mono font-bold text-indigo-300 text-[11px]" x-text="'{{' + ent + '}}'"></span>
+                    <div class="text-[9px] text-slate-400 font-mono truncate mt-0.5" x-text="'Values: ' + vals.slice(-3).join(', ')"></div>
+                  </div>
+                  <span class="text-[9px] font-mono text-emerald-400 bg-emerald-950/80 px-1 py-0.2 rounded border border-emerald-800/40 shrink-0" x-text="vals.length + ' val'"></span>
+                </div>
+              </template>
+              <div x-show="!workflowState?.entities || Object.keys(workflowState?.entities || {}).length === 0"
+                class="col-span-full text-center py-2 text-[10px] text-slate-500 italic">
+                No dynamic entities captured yet. Browse or fuzz endpoints to auto-harvest state.
+              </div>
+            </div>
+          </div>
         </div>
       </div>
     </div>
@@ -7818,6 +7861,418 @@
           // Session & Cookie Config
           openLoginModal: false,
           activeSessions: [],
+          workflowState: { entities: {}, hosts: [] },
+          proxyPort: 8088,
+          proxyRunning: false,
+          importCookieForm: { domain: '', rawInput: '', project: '' },
+          expandedSessionId: null,
+          copiedCurl: false,
+          toasts: [],
+          renderTimer: null,
+
+          // Layout & Table Adjustments
+          tableSplitPct: 55,
+          layoutOrientation: 'horizontal', // 'horizontal' | 'vertical'
+          maximizedPanel: 'none', // 'none' | 'table' | 'inspector'
+          inspectorModalOpen: false, // deep inspector shows as a modal on row click
+          inspectorLoading: false, // true while a request's detail is being fetched
+          showColFilters: true,
+          sortCol: 'id',
+          sortDir: 'desc',
+
+          // Dual-Pane Inspector Layout & Controls
+          inspectorViewMode: 'split', // 'split' | 'request' | 'response' | 'triage'
+          inspectorSplitPct: 50,
+          inspectorSplitOrientation: 'horizontal', // 'horizontal' (side-by-side) | 'vertical' (stacked)
+          isDraggingInspectorSplit: false,
+          reqSubTab: 'headers', // 'headers' | 'body' | 'params' | 'jwt' | 'ai'
+          resSubTab: 'headers', // 'headers' | 'body' | 'preview' | 'jwt' | 'distill'
+          reqHeaderFilter: 'all', // 'all' | 'security'
+          reqHeaderSearch: '',
+          resHeaderFilter: 'all', // 'all' | 'security'
+          resHeaderSearch: '',
+          copiedRawHttp: false,
+          copiedRawResponse: false,
+          colWidths: {
+            id: 60,
+            flag: 105,
+            project: 105,
+            agent: 95,
+            method: 75,
+            status: 70,
+            host: 160,
+            path: 240,
+            duration: 75,
+            time: 75
+          },
+          colFilters: {
+            id: '',
+            flag: 'ALL',
+            project: '',
+            agent: 'ALL',
+            method: 'ALL',
+            status: 'ALL',
+            host: '',
+            path: '',
+            duration: ''
+          },
+
+          totalPages() {
+            if (this.pageSize >= 999999) return 1;
+            const pages = Math.ceil((this.filteredLogs || []).length / this.pageSize);
+            return Math.max(1, pages);
+          },
+
+          paginatedLogs() {
+            if (!this.filteredLogs || this.filteredLogs.length === 0) return [];
+            if (this.pageSize >= 999999) return this.filteredLogs;
+            const start = (this.currentPage - 1) * this.pageSize;
+            return this.filteredLogs.slice(start, start + this.pageSize);
+          },
+
+          setPage(page) {
+            const total = this.totalPages();
+            const target = Math.max(1, Math.min(total, page));
+            this.currentPage = target;
+            if (this.currentPage === 1) {
+              this.newLogsBufferCount = 0;
+            }
+            const el = document.getElementById('logsTableContainer');
+            if (el) el.scrollTop = 0;
+            this.$nextTick(() => lucide.createIcons());
+          },
+
+          setPageSize(size) {
+            this.pageSize = size === 'ALL' ? 999999 : parseInt(size);
+            this.currentPage = 1;
+            this.newLogsBufferCount = 0;
+            try {
+              localStorage.setItem('proxsynth_page_size', String(size));
+            } catch (e) { }
+            const el = document.getElementById('logsTableContainer');
+            if (el) el.scrollTop = 0;
+            this.$nextTick(() => lucide.createIcons());
+          },
+
+          jumpToLatestLogs() {
+            this.currentPage = 1;
+            this.newLogsBufferCount = 0;
+            this.autoScroll = true;
+            const el = document.getElementById('logsTableContainer');
+            if (el) el.scrollTop = 0;
+            this.$nextTick(() => lucide.createIcons());
+          },
+
+          pageStartItem() {
+            if (!this.filteredLogs || this.filteredLogs.length === 0) return 0;
+            return (this.currentPage - 1) * (this.pageSize >= 999999 ? this.filteredLogs.length : this.pageSize) + 1;
+          },
+
+          pageEndItem() {
+            if (!this.filteredLogs || this.filteredLogs.length === 0) return 0;
+            if (this.pageSize >= 999999) return this.filteredLogs.length;
+            return Math.min(this.currentPage * this.pageSize, this.filteredLogs.length);
+          },
+
+          initApp() {
+            try {
+              const savedWidths = localStorage.getItem('proxsynth_col_widths') || localStorage.getItem('proxynth_col_widths');
+              if (savedWidths) this.colWidths = Object.assign(this.colWidths, JSON.parse(savedWidths));
+              const savedPct = localStorage.getItem('proxsynth_split_pct') || localStorage.getItem('proxynth_split_pct');
+              if (savedPct) this.tableSplitPct = parseFloat(savedPct);
+            if (this.currentAppTab === 'scope') return 'Workspace Out-of-Bounds & Network Access Rules';
+            if (this.currentAppTab === 'ai_activity') return `${(this.stats.total_commands || 0)} Terminal Commands · ${(this.stats.total_payloads || 0)} Payloads`;
+            if (this.currentAppTab === 'attack_surface') return `${(this.attackSurfaceData && this.attackSurfaceData.summary ? this.attackSurfaceData.summary.total_endpoints : 0)} Discovered Target Endpoints`;
+            if (this.currentAppTab === 'oast') return `${(this.oastEvents ? this.oastEvents.length : 0)} Out-of-Band Callbacks Logged`;
+            if (this.currentAppTab === 'hypotheses') return `${(this.hypothesesList ? this.hypothesesList.length : 0)} Tracked Attack Hypotheses & Agenda`;
+            if (this.currentAppTab === 'ci_audit') return `Automated Security Baseline & Compliance Evaluation`;
+            if (this.currentAppTab === 'bola_matrix') return `${(this.bolaMatrixData && this.bolaMatrixData.candidates ? this.bolaMatrixData.candidates.length : 0)} Candidate Endpoints Cross-Tabulated`;
+            if (this.currentAppTab === 'openapi_explorer') return `${(this.openApiEndpointsCount || 0)} Reverse-Engineered Endpoints Available for Testing`;
+            return '';
+          },
+          logs: [],
+          filteredLogs: [],
+          selectedLogId: null,
+          selectedLogDetail: null,
+          inspectorTab: 'request',
+          autoScroll: true,
+          activeDomain: '',
+
+          // ==========================================
+          // UI/UX & KEYBOARD SHORTCUTS SUITE (P1 - P6)
+          // ==========================================
+          showCommandPalette: false,
+          commandPaletteQuery: '',
+          showHotkeysModal: false,
+          contextMenuVisible: false,
+          contextMenuX: 0,
+          contextMenuY: 0,
+          contextMenuLog: null,
+          tableDensity: 'compact', // 'compact' | 'comfort'
+          jwtDecodedExpanded: false,
+          queryParamsExpanded: false,
+          toasts: [],
+
+          // ==========================================
+          // AI ACTIVITY CLI REPEATER & SANDBOX STATE
+          // ==========================================
+          cliRepeaterCommand: 'curl -s -i "http://127.0.0.1:8000/api/system/version"',
+          cliRepeaterScript: '',
+          cliRepeaterProject: 'default',
+          cliRepeaterCwd: '',
+          cliRepeaterTimeout: 60,
+          cliRepeaterRunning: false,
+          cliRepeaterResult: null,
+          cliRepeaterOutputTab: 'stdout',
+          cliRepeaterOriginalOutput: '',
+
+          // Payload Sandbox Testing State
+          payloadTestModal: false,
+          payloadTesting: false,
+          payloadTestData: {
+            raw_payload: '',
+            target_url: '',
+            target_param: '',
+            http_method: 'GET',
+            vuln_type: 'CUSTOM',
+            project: 'default'
+          },
+          payloadTestResult: null,
+
+          // Smart Pagination State
+          currentPage: 1,
+          pageSize: 50,
+          newLogsBufferCount: 0,
+
+          // Traffic Inspector Full View & Beautify flags
+          reqHeadersView: 'table', // 'table' | 'raw'
+          resHeadersView: 'table', // 'table' | 'raw'
+          reqBodyBeautified: true,
+          resBodyBeautified: true,
+          reqBodyExpanded: false,
+          resBodyExpanded: false,
+
+          // Intercept State
+          interceptEnabled: false,
+          interceptPending: [],
+          activeInterceptItem: null,
+          interceptActiveSubTab: 'split', // 'split' | 'headers' | 'body'
+          interceptRawHeaders: '',
+
+          // Repeater Resizable Splitter & Follow Redirects
+          repeaterSplitRatio: 50,
+          isDraggingRepeaterSplitter: false,
+
+          // Real-Time Scope Evaluator
+          scopeTestUrl: '',
+          scopeTestResult: null,
+          scopeTesting: false,
+
+          // OpenAPI Explorer Workflows & Importer
+          showOpenApiImportModal: false,
+          openApiImportSource: '',
+          openApiImportBaseUrl: '',
+          openApiImporting: false,
+
+          // Auto Campaign Engine Selector
+          campaignEngine: 'classic', // 'classic' | 'hexagon'
+
+          // Proxy Traffic Quick Presets & Search
+          proxyFilterPreset: 'all',
+          responseSearchQuery: '',
+
+          // Repeater Multi-Tab State (Burp Suite Style)
+          repeaterTabs: [
+            {
+              id: 'tab_1',
+              name: '1',
+              method: 'GET',
+              url: '',
+              headersRaw: '{\n  "User-Agent": "ProxsynthRepeater/1.3"\n}',
+              body: '',
+              response: null,
+              baselineResponse: null,
+              subTab: 'body',
+              resHeadersView: 'table',
+              resBeautified: true,
+              deltaValue: 0,
+              loading: false,
+              followRedirects: true
+            }
+          ],
+          activeRepeaterTabId: 'tab_1',
+          tabCounter: 1,
+          editingTabId: null,
+          editingTabName: '',
+
+          get activeRepeaterTab() {
+            const tab = this.repeaterTabs.find(t => t.id === this.activeRepeaterTabId);
+            return tab || this.repeaterTabs[0];
+          },
+          get repeaterForm() {
+            const t = this.activeRepeaterTab;
+            return t ? {
+              get method() { return t.method; },
+              set method(v) { t.method = v; },
+              get url() { return t.url; },
+              set url(v) { t.url = v; },
+              get headersRaw() { return t.headersRaw; },
+              set headersRaw(v) { t.headersRaw = v; },
+              get body() { return t.body; },
+              set body(v) { t.body = v; },
+              get followRedirects() { return t.followRedirects !== false; },
+              set followRedirects(v) { t.followRedirects = v; }
+            } : { method: 'GET', url: '', headersRaw: '', body: '', followRedirects: true };
+          },
+          get repeaterResponse() {
+            return this.activeRepeaterTab ? this.activeRepeaterTab.response : null;
+          },
+          set repeaterResponse(val) {
+            if (this.activeRepeaterTab) this.activeRepeaterTab.response = val;
+          },
+          get repeaterBaselineResponse() {
+            return this.activeRepeaterTab ? this.activeRepeaterTab.baselineResponse : null;
+          },
+          set repeaterBaselineResponse(val) {
+            if (this.activeRepeaterTab) this.activeRepeaterTab.baselineResponse = val;
+          },
+          get repeaterSubTab() {
+            return this.activeRepeaterTab ? this.activeRepeaterTab.subTab : 'body';
+          },
+          set repeaterSubTab(val) {
+            if (this.activeRepeaterTab) this.activeRepeaterTab.subTab = val;
+          },
+          get repeaterResHeadersView() {
+            return this.activeRepeaterTab ? this.activeRepeaterTab.resHeadersView : 'table';
+          },
+          set repeaterResHeadersView(val) {
+            if (this.activeRepeaterTab) this.activeRepeaterTab.resHeadersView = val;
+          },
+          get repeaterResBeautified() {
+            return this.activeRepeaterTab ? this.activeRepeaterTab.resBeautified : true;
+          },
+          set repeaterResBeautified(val) {
+            if (this.activeRepeaterTab) this.activeRepeaterTab.resBeautified = val;
+          },
+          get repeaterDeltaValue() {
+            return this.activeRepeaterTab ? this.activeRepeaterTab.deltaValue : 0;
+          },
+          set repeaterDeltaValue(val) {
+            if (this.activeRepeaterTab) this.activeRepeaterTab.deltaValue = val;
+          },
+          get repeaterLoading() {
+            return this.activeRepeaterTab ? this.activeRepeaterTab.loading : false;
+          },
+          set repeaterLoading(val) {
+            if (this.activeRepeaterTab) this.activeRepeaterTab.loading = val;
+          },
+
+          // Fuzzer / Mini-Intruder State
+          fuzzerRunning: false,
+          fuzzerForm: {
+            method: 'GET',
+            url: '',
+            headersRaw: '{\n  "User-Agent": "ProxsynthFuzzer/1.0"\n}',
+            body: '',
+            category: 'sqli',
+            payloadsRaw: '',
+            concurrency: 5
+          },
+          fuzzerAttackResults: null,
+          selectedFuzzPreview: null,
+          fuzzerPayloadsMap: {},
+          fuzzerCurrentPage: 1,
+          fuzzerPageSize: 50,
+
+          // Scope & Guardrails Form
+          scopeForm: {
+            scope_enabled: false,
+            allowedRaw: '*\n127.0.0.1',
+            blockedRaw: 'logout\ndelete.*user\npayment\ncheckout',
+            allow_internal_networks: false,
+            verify_ssl: false,
+            delay_ms: 0,
+            upstream_proxy: ''
+          },
+          keepaliveRunning: true,
+
+          // Project State
+          projects: [],
+          selectedProject: 'ALL',
+          openNewProjectModal: false,
+          newProjectForm: { name: '', description: '' },
+
+          // Auto-Update State (Website & FastMCP Server)
+          updateInfo: null,
+          showUpdateModal: false,
+          isUpdating: false,
+          updateCompleted: false,
+          updateError: '',
+          updateLogs: [],
+          updateStep: '',
+          updatePercentage: 0,
+
+          // Filter & Metrics
+          searchQuery: '',
+          selectedMethod: 'ALL',
+          selectedFlag: 'ALL',
+          selectedAgent: 'ALL',
+          agentsList: ['primary_agent'],
+          stats: { total_requests: 0, confirmed_findings: 0, potential_findings: 0, active_sessions: 0 },
+
+          // AI Activity State (Command Audit & Payload Vault with Smart Pagination)
+          commands: [],
+          filteredCommandsList: [],
+          commandPage: 1,
+          commandPageSize: 25,
+          payloads: [],
+          filteredPayloadsList: [],
+          payloadPage: 1,
+          payloadPageSize: 25,
+          aiSubTab: 'commands', // 'commands' | 'payloads'
+          selectedCommandId: null,
+          selectedCommand: null,
+          commandSearch: '',
+          commandStatusFilter: 'ALL',
+          selectedPayloadId: null,
+          selectedPayload: null,
+          payloadSearch: '',
+          payloadTypeFilter: 'ALL',
+          payloadOutcomeFilter: 'ALL',
+          aiBatchTimer: null,
+          _lucideTimer: null,
+
+          // Interception Rules State
+          interceptionRules: [],
+          rulesCurrentPage: 1,
+          rulesPageSize: 25,
+          showNewRuleModal: false,
+          newRuleForm: {
+            name: '',
+            rule_type: 'REQUEST',
+            match_url: '*',
+            match_method: '*',
+            match_header: '',
+            match_body: '',
+            action_type: 'REPLACE_HEADER',
+            action_target: '',
+            action_value: '',
+            priority: 10,
+            project: 'default'
+          },
+
+          // CI Security Audit State
+          ciAuditData: null,
+          isRunningCiAudit: false,
+
+          // Public Ingress Tunnel State
+          tunnelStatus: { active: false, public_url: null, provider: null },
+          isTogglingTunnel: false,
+
+          // Session & Cookie Config
+          openLoginModal: false,
+          activeSessions: [],
+          workflowState: { entities: {}, hosts: [] },
           proxyPort: 8088,
           proxyRunning: false,
           importCookieForm: { domain: '', rawInput: '', project: '' },
@@ -9852,7 +10307,50 @@
           openSessionModal() {
             this.openLoginModal = true;
             this.fetchSessions();
+            this.fetchWorkflowState();
             this.$nextTick(() => lucide.createIcons());
+          },
+
+          async fetchWorkflowState() {
+            const p = this.selectedProject === 'ALL' ? 'default' : this.selectedProject;
+            try {
+              const res = await fetch(`/api/workflow/state?project=${encodeURIComponent(p)}`);
+              if (res.ok) {
+                const data = await res.json();
+                this.workflowState = data.state || { entities: {}, hosts: [] };
+                this.$nextTick(() => lucide.createIcons());
+              }
+            } catch (e) { }
+          },
+
+          async promptTargetQuickInit() {
+            const url = prompt("Enter Target URL to Onboard (e.g. http://localhost:3000):", "http://localhost:3000");
+            if (!url || !url.trim()) return;
+            const proj = this.selectedProject === 'ALL' ? 'default' : this.selectedProject;
+            try {
+              this.showToast({ title: 'Target Onboarding', message: `Initializing scope and fingerprinting ${url}...` });
+              const res = await fetch('/api/targets/quick-init', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ target_url: url.trim(), project: proj, clear_previous: false })
+              });
+              if (res.ok) {
+                const data = await res.json();
+                this.showToast({
+                  title: 'Target Initialized!',
+                  message: `Scope opened for [${(data.scope?.allowed_hosts || []).join(', ')}]. Stack: ${data.tech_stack?.primary_stack || 'GENERIC'}`
+                });
+                await this.fetchStats();
+                await this.fetchLogs();
+                await this.fetchAttackSurface();
+                await this.fetchSessions();
+                await this.fetchWorkflowState();
+              } else {
+                this.showToast({ title: 'Init Failed', message: 'Could not initialize target.' });
+              }
+            } catch (err) {
+              this.showToast({ title: 'Init Error', message: String(err) });
+            }
           },
 
           async fetchSessions() {
@@ -10381,6 +10879,7 @@
               { id: 'tab_hypotheses', title: 'Hypothesis Ledger & Exploit Graphs', category: 'AI & Tools', icon: 'brain-circuit', action: () => { this.currentAppTab = 'hypotheses'; this.fetchHypotheses(); } },
               { id: 'tab_scope', title: 'Scope Guardrails Configuration', category: 'Governance', icon: 'shield-check', action: () => { this.currentAppTab = 'scope'; } },
               { id: 'tab_ci', title: 'CI/CD Pipeline Security Gate Audit', category: 'Governance', icon: 'shield-alert', action: () => { this.currentAppTab = 'ci_audit'; this.runCiAudit(); } },
+              { id: 'act_init_target', title: '1-Click Target Quick-Init (Scope & Stack)', category: 'Actions', icon: 'zap', action: () => { this.promptTargetQuickInit(); } },
               { id: 'act_intercept', title: 'Toggle Intercept Mode ON / OFF (Ctrl+I)', category: 'Actions', icon: 'power', action: () => { this.toggleIntercept(); } },
               { id: 'act_tunnel', title: 'Start Public Cloudflare Tunnel', category: 'Actions', icon: 'globe', action: () => { this.startPublicTunnel(); } },
               { id: 'act_session', title: 'Configure & Inject Session Cookies', category: 'Actions', icon: 'cookie', action: () => { this.openSessionModal(); } },

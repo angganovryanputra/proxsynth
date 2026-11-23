@@ -317,3 +317,275 @@ async def get_attack_surface_coverage_matrix(
     proj = _resolve_project(project, allow_all=False)
     res = get_coverage_audit_report(project=proj)
     return json.dumps(res, separators=(',', ':'))
+
+
+@proxsynth_tool(name="proxsynth_batch_audit")
+async def proxsynth_batch_audit(
+    endpoint_ids: Optional[List[int]] = None,
+    target_urls: Optional[List[str]] = None,
+    vuln_types: Optional[List[str]] = None,
+    project: Optional[str] = None,
+    concurrency: int = 4,
+    max_payloads_per_param: int = 5
+) -> str:
+    """
+    [HARNESS: MUTATING]
+    Autonomous Super-Tool: Parallel Multi-Endpoint Security Auditor.
+    Audits multiple endpoints concurrently using context-aware Swissky payloads and feedback mutators.
+    Resolves targets from database endpoint IDs, explicit target URLs, or all mapped endpoints for the project.
+    Runs contextual parameter fuzzing with automatic SQL dialect auto-pivot and WAF evasion.
+    """
+    proj = _resolve_project(project, allow_all=False)
+    db = SessionLocal()
+    target_list: List[Dict[str, Any]] = []
+    try:
+        if endpoint_ids:
+            eps = db.query(TargetEndpoint).filter(TargetEndpoint.id.in_(endpoint_ids)).all()
+            for ep in eps:
+                target_list.append({
+                    "id": ep.id,
+                    "url": ep.url or f"http://{ep.service.asset.target if ep.service and ep.service.asset else 'localhost'}{ep.path}",
+                    "method": ep.method or "GET"
+                })
+        elif target_urls:
+            for idx, u in enumerate(target_urls):
+                target_list.append({
+                    "id": idx + 1,
+                    "url": u,
+                    "method": "GET"
+                })
+        else:
+            eps = db.query(TargetEndpoint).join(TargetService).join(TargetAsset).filter(TargetAsset.project == proj).limit(25).all()
+            for ep in eps:
+                target_list.append({
+                    "id": ep.id,
+                    "url": ep.url or f"http://{ep.service.asset.target if ep.service and ep.service.asset else 'localhost'}{ep.path}",
+                    "method": ep.method or "GET"
+                })
+    finally:
+        db.close()
+
+    if not target_list:
+        return json.dumps({
+            "status": "warning",
+            "message": "No target endpoints found for batch audit. Provide explicit target_urls or endpoint_ids.",
+            "total_endpoints": 0,
+            "results": []
+        })
+
+    from backend.context_fuzzer import fuzz_endpoint_contextual
+
+    sem = asyncio.Semaphore(max(1, min(concurrency, 8)))
+    results: List[Dict[str, Any]] = []
+
+    async def _audit_single_target(tgt: Dict[str, Any]):
+        async with sem:
+            try:
+                audit_res = await fuzz_endpoint_contextual(
+                    url=tgt["url"],
+                    method=tgt.get("method", "GET"),
+                    project=proj,
+                    max_payloads_per_param=max_payloads_per_param,
+                    concurrency=2
+                )
+                results.append({
+                    "endpoint_id": tgt["id"],
+                    "url": tgt["url"],
+                    "method": tgt.get("method", "GET"),
+                    "status": audit_res.get("status", "completed"),
+                    "parameters_audited": audit_res.get("total_parameters_audited", 0),
+                    "anomalies_confirmed": audit_res.get("total_anomalies_confirmed", 0),
+                    "summary": audit_res.get("summary", "")
+                })
+            except Exception as e:
+                results.append({
+                    "endpoint_id": tgt["id"],
+                    "url": tgt["url"],
+                    "method": tgt.get("method", "GET"),
+                    "status": "error",
+                    "error": str(e)
+                })
+
+    tasks = [_audit_single_target(t) for t in target_list]
+    await asyncio.gather(*tasks)
+
+    total_anomalies = sum(r.get("anomalies_confirmed", 0) for r in results)
+    total_params = sum(r.get("parameters_audited", 0) for r in results)
+
+    return json.dumps({
+        "status": "success",
+        "project": proj,
+        "total_endpoints_audited": len(results),
+        "total_parameters_tested": total_params,
+        "total_anomalies_confirmed": total_anomalies,
+        "results": results,
+        "next_action": "For any confirmed anomalies, trigger deterministic verification oracles (OAST, BOLA matrix, or SQLi extractor) or export executive reports via proxsynth_export_sarif."
+    }, indent=2)
+
+
+@proxsynth_tool(name="proxsynth_init_target")
+async def proxsynth_init_target(
+    target_url: str,
+    project: str = "default",
+    clear_previous: bool = True
+) -> str:
+    """
+    [HEXAGON SUPER-TOOL: 1-CLICK TARGET ONBOARDING]
+    Instantly provisions an end-to-end security testing engagement on a new target:
+    1. Sets active MCP project context for isolated logging and execution.
+    2. Opens and locks target project scope (allowed_hosts).
+    3. Cleans previous test traffic and workflow variables if requested.
+    4. Probes root endpoint to fingerprint technology stack (Node.js, Express, Angular, Spring, etc.).
+    5. Returns active proxy environment variables (HTTP_PROXY=http://127.0.0.1:8088), scope details, and recommended next steps.
+    """
+    proj = (project or "default").strip().lower()
+    gateway._active_project = proj
+    gateway._active_write_project = proj
+
+    raw_url = target_url.strip()
+    if not (raw_url.startswith("http://") or raw_url.startswith("https://")):
+        raw_url = "http://" + raw_url
+
+    parsed = urllib.parse.urlparse(raw_url)
+    scheme = parsed.scheme or "http"
+    netloc = parsed.netloc
+    hostname = parsed.hostname or "localhost"
+    port = parsed.port
+
+    allowed_hosts = [netloc, hostname]
+    if port:
+        allowed_hosts.append(f"{hostname}:{port}")
+    if hostname in ("localhost", "127.0.0.1"):
+        allowed_hosts.extend(["localhost", "127.0.0.1"])
+        if port:
+            allowed_hosts.extend([f"localhost:{port}", f"127.0.0.1:{port}"])
+    allowed_hosts = list(dict.fromkeys(allowed_hosts))
+
+    db = SessionLocal()
+    try:
+        p_obj = db.query(Project).filter(Project.name == proj).first()
+        if not p_obj:
+            p_obj = Project(
+                name=proj,
+                description=f"Auto-provisioned target project for {netloc}",
+                scope_enabled=True,
+                allowed_hosts=json.dumps(allowed_hosts)
+            )
+            db.add(p_obj)
+        else:
+            p_obj.scope_enabled = True
+            p_obj.allowed_hosts = json.dumps(allowed_hosts)
+
+        if clear_previous:
+            log_ids = [r[0] for r in db.query(HttpLog.id).filter(HttpLog.project == proj).all()]
+            if log_ids:
+                db.query(Finding).filter(Finding.log_id.in_(log_ids)).delete(synchronize_session=False)
+            db.query(HttpLog).filter(HttpLog.project == proj).delete(synchronize_session=False)
+            try:
+                from backend.workflow_tracker import clear_workflow_state
+                clear_workflow_state(proj)
+            except Exception:
+                pass
+
+        db.commit()
+
+        # Probe root endpoint
+        from backend.tech_fingerprinter import fingerprint_tech_stack, enrich_target_asset_with_fingerprint
+        probe_url = urllib.parse.urlunparse((scheme, netloc, parsed.path or "/", "", "", ""))
+        probe_status = None
+        probe_headers: Dict[str, str] = {}
+        probe_body = ""
+        probe_error = None
+
+        try:
+            async with httpx.AsyncClient(verify=False, timeout=4.0, follow_redirects=True) as client:
+                resp = await client.get(probe_url)
+                probe_status = resp.status_code
+                probe_headers = dict(resp.headers)
+                probe_body = resp.text[:50000]
+        except Exception as e:
+            probe_error = str(e)
+
+        fp_res = fingerprint_tech_stack(
+            url=probe_url,
+            response_headers=probe_headers,
+            response_body=probe_body,
+            status_code=probe_status
+        )
+
+        if probe_status:
+            try:
+                from backend.workflow_tracker import passive_sniff_auth_tokens, track_response_entities
+                passive_sniff_auth_tokens(
+                    host=netloc,
+                    project=proj,
+                    status_code=probe_status,
+                    res_headers=probe_headers,
+                    res_body=probe_body,
+                    req_url=probe_url
+                )
+                track_response_entities(
+                    host=netloc,
+                    project=proj,
+                    endpoint=parsed.path or "/",
+                    method="GET",
+                    status_code=probe_status,
+                    res_body=probe_body
+                )
+            except Exception:
+                pass
+
+        # Upsert target asset
+        try:
+            asset = upsert_target_asset(
+                db=db,
+                host=netloc,
+                project=proj,
+                asset_type="WEB_APPLICATION"
+            )
+            if asset:
+                enrich_target_asset_with_fingerprint(asset, fp_res)
+                db.commit()
+        except Exception:
+            pass
+
+        from backend.proxy_tunnel_wrapper import get_agent_proxy_env
+        proxy_env = get_agent_proxy_env(project=proj)
+
+        return json.dumps({
+            "status": "success",
+            "project": proj,
+            "target_url": probe_url,
+            "target_host": netloc,
+            "scope": {
+                "scope_enabled": True,
+                "allowed_hosts": allowed_hosts
+            },
+            "cleared_previous": clear_previous,
+            "tech_stack": {
+                "primary_stack": fp_res.get("primary_stack", "GENERIC"),
+                "confidence": fp_res.get("confidence", "LOW"),
+                "technologies": fp_res.get("technologies", []),
+                "evidence": fp_res.get("evidence", [])[:5]
+            },
+            "probe": {
+                "reachable": probe_status is not None,
+                "status_code": probe_status,
+                "error": probe_error
+            },
+            "proxy_env": proxy_env,
+            "next_actions": [
+                f"1. Set HTTP_PROXY=http://127.0.0.1:8088 in your shell or testing tool.",
+                f"2. Execute surface reconnaissance: proxsynth_recon(target='{probe_url}')",
+                f"3. Or run autonomous end-to-end campaign: proxsynth_autonomous_step(target='{probe_url}', run_to_completion=True)"
+            ]
+        }, indent=2)
+    except Exception as ex:
+        db.rollback()
+        return json.dumps({
+            "status": "error",
+            "message": f"Failed to initialize target: {str(ex)}"
+        }, indent=2)
+    finally:
+        db.close()
+

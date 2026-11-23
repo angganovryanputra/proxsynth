@@ -1,32 +1,76 @@
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[cod]
+*$py.class
 *.class
 *.log
+*.log.*
+
+# Process, Daemon, & Socket files
+*.pid
+*.sock
+*.seed
 
 # Database files & SQLite WAL
 *.db
 *.db-shm
 *.db-wal
+*.sqlite3
 proxynth.db*
 proxsynth.db*
 
-# Test scripts & Development Scratch (Local Only - Not Pushed to Public Repo)
+# Generated Security Reports & Traffic Dumps (Runtime Exports)
+*.har
+*.sarif
+report_*.md
+*.nuclei.yaml
+exports/
+captures/
+dossiers/
+evidence/
+scratch/
+
+# Test scripts, Coverage & Browser Automation (Local Only)
 test_*.py
 !test_cognitive_hexagon.py
 tests/
-scratch/
-evidence/
 .pytest_cache/
 test_output/
+test-results/
+playwright-report/
+blob-report/
+screenshots/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+.nox/
+
+# Agent, Codegraph & Superpowers Caches
 .codegraph/
 .superpowers/
+.antigravity/
 
 # Virtual Environments
 venv/
 .venv/
 .venv*/
 env/
+ENV/
+
+# Python Packaging & Distribution
+build/
+dist/
+*.egg-info/
+*.egg
+
+# Frontend / Node / NPM artifacts
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.npm/
+.eslintcache
 
 # IDE / Editor files
 .vscode/
@@ -34,15 +78,25 @@ env/
 .cursor/
 .claude/
 .omc/
+.fleet/
 opencode.json
 *.swp
 *.swo
+*~
 
-# Temporary & OS files
+# Temporary, Backup & OS files
 .DS_Store
+.DS_Store?
+._*
 Thumbs.db
+ehthumbs.db
+ehthumbs_vista.db
+Desktop.ini
+*.tmp
+*.bak
+*.orig
 
-# Certificates & Local Secrets
+# Certificates, Keys & Local Secrets
 .proxsynth_ca/
 .proxynth_ca/
 .proxsynth_key*
@@ -50,4 +104,10 @@ Thumbs.db
 *.key
 *.crt
 *.pem
+*.pfx
+*.p12
+*.cer
+*.der
 .env
+.env.local
+.env.*.local
