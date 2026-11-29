@@ -8,13 +8,25 @@ set -eo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
+# Resolve virtual environment directory (avoid colliding with Windows venv/ on shared /mnt/d/ workspaces)
+if [ -f "venv/Scripts/python.exe" ] || [ -d "venv/Scripts" ] || { [ -d "venv" ] && [ ! -f "venv/bin/activate" ]; }; then
+    VENV_DIR=".venv-wsl"
+else
+    VENV_DIR="venv"
+fi
+
 # Check if virtual environment exists; if not, trigger automated installer
-if [ ! -f "venv/bin/activate" ]; then
-    echo "[*] Proxsynth virtual environment not detected. Running automated installer..."
+if [ ! -f "$VENV_DIR/bin/activate" ]; then
+    echo "[*] Proxsynth virtual environment not detected in ./$VENV_DIR. Running automated installer..."
     bash install.sh
 fi
 
-source venv/bin/activate
+source "$VENV_DIR/bin/activate"
+
+RELOAD_FLAG=""
+if [ "${PROXSYNTH_RELOAD:-0}" = "1" ]; then
+    RELOAD_FLAG="--reload"
+fi
 
 perform_update() {
     echo "========================================================================"
@@ -58,7 +70,7 @@ case "$MODE" in
         echo "  Starting Proxsynth Web Dashboard"
         echo "  URL: http://127.0.0.1:8000 (Localhost / WSL2)"
         echo "========================================================================"
-        exec uvicorn backend.app:app --host 0.0.0.0 --port 8000 --reload
+        exec uvicorn backend.app:app --host 0.0.0.0 --port 8000 $RELOAD_FLAG
         ;;
     mcp)
         # In MCP mode, DO NOT print anything to stdout to preserve JSON-RPC protocol
@@ -74,7 +86,7 @@ case "$MODE" in
         ;;
     all)
         echo "[*] Starting Proxsynth Dashboard in background..." >&2
-        uvicorn backend.app:app --host 0.0.0.0 --port 8000 --reload &
+        uvicorn backend.app:app --host 0.0.0.0 --port 8000 $RELOAD_FLAG &
         FASTAPI_PID=$!
         
         # Cleanly kill background uvicorn and all child workers on script exit / interrupt

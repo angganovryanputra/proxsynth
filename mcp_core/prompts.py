@@ -16,7 +16,7 @@ def register_prompts(mcp):
 Follow the prescriptive 4-phase ProxSynth protocol:
 1. RECONNAISSANCE & MAPPING:
    - Call `proxsynth_recon(target="{target_url}")` to fingerprint the technology stack, discover sub-routes, and map the attack surface.
-   - Inspect API endpoints using `proxsynth_openapi_explorer()` or passive crawler results.
+   - Inspect API endpoints using `proxsynth_recon(target="{target_url}", mode="openapi")` or passive crawler results.
 
 2. TARGETED VULNERABILITY AUDITING:
    - For all identified endpoints, run `proxsynth_batch_audit(target_urls=["{target_url}"], vuln_types=["SQLI", "BOLA", "SSTI", "SSRF", "AUTH_BYPASS"])`.
@@ -29,7 +29,7 @@ Follow the prescriptive 4-phase ProxSynth protocol:
      * SQLi Extraction Oracle for confirmed database banner/version leakage.
 
 4. DELIVERABLES & REPORTING:
-   - Call `proxsynth_export_sarif()` and `proxsynth_get_audit_report()` to generate compliant executive deliverables.
+   - Call `export_findings_sarif()` (or `proxsynth_verify_and_export(format="sarif")`) and `generate_audit_ci_report()` to generate compliant executive deliverables.
 """
 
     @mcp.prompt("triage_finding", description="Step-by-step triage and verification guide for a confirmed vulnerability finding")
@@ -37,8 +37,8 @@ Follow the prescriptive 4-phase ProxSynth protocol:
         return f"""You are triaging Finding #{finding_id} in ProxSynth.
 
 Protocol:
-1. Retrieve finding dossier: Call `proxsynth_get_finding_dossier(finding_id={finding_id})` to inspect the exact HTTP evidence, payload, status code, and oracle verification status.
-2. Replay & Validate: Use `proxsynth_repeater` to reproduce the exact HTTP request through the forward proxy.
+1. Retrieve finding dossier: Call `proxsynth_verify_and_export(finding_id={finding_id}, format="report_markdown")` to inspect the exact HTTP evidence, payload, status code, and oracle verification status.
+2. Replay & Validate: Use `proxsynth_traffic` to reproduce the exact HTTP request through the forward proxy.
 3. Assess Business Impact: Determine data exposure risk, authorization bypass level, and CVSS score.
 4. Remediation Guidance: Generate tailored, tech-stack-specific remediation code patches for developers.
 """

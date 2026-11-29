@@ -58,7 +58,10 @@ def _build_dns_response(query_data: bytes, qname: str, qtype: int, resolve_ip: s
     flags = b"\x81\x80"
     # QDCOUNT=1, ANCOUNT=1, NSCOUNT=0, ARCOUNT=0
     counts = struct.pack(">HHHH", 1, 1, 0, 0)
-    question_section = query_data[12:]
+    # Parse only the single question section (QNAME + QTYPE + QCLASS), stripping any EDNS0 OPT/additional records
+    _, q_end = _parse_dns_name(query_data, 12)
+    question_end = min(q_end + 4, len(query_data))
+    question_section = query_data[12:question_end]
 
     # Build Answer Section (Pointer to question name at offset 12, Type A, Class IN, TTL 60, Length 4, IP bytes)
     name_pointer = b"\xc0\x0c"  # Offset 12

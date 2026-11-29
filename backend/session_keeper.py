@@ -19,44 +19,107 @@ _last_run_timestamp: Optional[str] = None
 _last_summary: Dict[str, Any] = {"pings_sent": 0, "success_count": 0, "fail_count": 0}
 
 
+def _is_response_alive(resp: httpx.Response) -> bool:
+    """Returns True only when the heartbeat response indicates an active, non-expired session."""
+    if resp.status_code in (401, 403) or resp.status_code >= 500:
+        return False
+    if "/login" in str(resp.url).lower():
+        return False
+    for hist_resp in getattr(resp, "history", []) or []:
+        loc = hist_resp.headers.get("location", "")
+        if "/login" in loc.lower():
+            return False
+    return True
+
+
+def _persist_refreshed_cookies(
+    session_record: ActiveSession,
+    state_data: Dict[str, Any],
+    resp: httpx.Response,
+    client: httpx.AsyncClient,
+) -> None:
+    """Persists any refreshed Set-Cookie values back into ActiveSession encrypted state."""
+    responses = list(getattr(resp, "history", []) or []) + [resp]
+    has_set_cookie = any(r.headers.get_list("set-cookie") for r in responses)
+    if not has_set_cookie or not client.cookies:
+        return
+
+    cookie_map: Dict[str, Dict[str, Any]] = {}
+    for c in state_data.get("cookies", []) or []:
+        if isinstance(c, dict) and c.get("name"):
+            cookie_map[c["name"]] = dict(c)
+
+    for cookie in client.cookies.jar:
+        cookie_map[cookie.name] = {
+            "name": cookie.name,
+            "value": cookie.value,
+            "domain": cookie.domain or session_record.domain,
+            "path": cookie.path or "/",
+        }
+
+    updated_state = dict(state_data)
+    updated_state["cookies"] = list(cookie_map.values())
+    updated_state["updated_at"] = datetime.now().isoformat()
+    session_record.set_encrypted_state(updated_state)
+
+
+async def _send_heartbeat(
+    session_record: ActiveSession,
+    state_data: Dict[str, Any],
+    url: str,
+    headers: Dict[str, str],
+) -> bool:
+    async with httpx.AsyncClient(verify=False, follow_redirects=True, timeout=4.0, proxy=None, trust_env=False) as client:
+        resp = await client.head(url, headers=headers)
+        if resp.status_code == 405:
+            resp = await client.get(url, headers=headers)
+        if not _is_response_alive(resp):
+            return False
+        _persist_refreshed_cookies(session_record, state_data, resp, client)
+        return True
+
+
 async def _ping_session(session_record: ActiveSession) -> bool:
-    """Sends a lightweight HEAD probe using active cookies to keep the session alive."""
+    """Sends a lightweight HEAD probe using active cookies/tokens to keep the session alive."""
     domain = session_record.domain
     if not domain:
         return False
 
     url = f"https://{domain}/" if not domain.startswith("http") else domain
-    cookies = {}
+    data: Dict[str, Any] = {}
+    cookies: Dict[str, str] = {}
+    auth_headers: Dict[str, str] = {}
+    bearer_token = ""
     try:
-        data = session_record.get_decrypted_state()
+        data = session_record.get_decrypted_state() or {}
         for c in data.get("cookies", []):
             name = c.get("name")
             val = c.get("value")
             if name and val:
                 cookies[name] = val
+        if isinstance(data.get("auth_headers"), dict):
+            auth_headers = dict(data["auth_headers"])
+        bearer_token = (data.get("bearer_token") or "").strip()
     except Exception:
         pass
 
     from backend.user_agents import get_random_user_agent
 
+    headers: Dict[str, str] = {"User-Agent": get_random_user_agent()}
+    if cookies:
+        headers["Cookie"] = "; ".join([f"{k}={v}" for k, v in cookies.items()])
+    for k, v in auth_headers.items():
+        headers[k] = v
+    if bearer_token:
+        headers["Authorization"] = f"Bearer {bearer_token}"
+
     try:
-        async with httpx.AsyncClient(verify=False, follow_redirects=True, timeout=4.0, proxy=None, trust_env=False) as client:
-            cookie_hdr = "; ".join([f"{k}={v}" for k, v in cookies.items()])
-            headers = {"User-Agent": get_random_user_agent(), "Cookie": cookie_hdr}
-            resp = await client.head(url, headers=headers)
-            # If HEAD is 405 Method Not Allowed, fallback to light GET
-            if resp.status_code == 405:
-                resp = await client.get(url, headers=headers)
-            return resp.status_code < 500
+        return await _send_heartbeat(session_record, data, url, headers)
     except Exception:
         # Fallback to http:// if https failed
         try:
             url_http = f"http://{domain}/"
-            async with httpx.AsyncClient(verify=False, follow_redirects=True, timeout=4.0, proxy=None, trust_env=False) as client:
-                cookie_hdr = "; ".join([f"{k}={v}" for k, v in cookies.items()])
-                headers = {"User-Agent": get_random_user_agent(), "Cookie": cookie_hdr}
-                resp = await client.head(url_http, headers=headers)
-                return resp.status_code < 500
+            return await _send_heartbeat(session_record, data, url_http, headers)
         except Exception:
             return False
 

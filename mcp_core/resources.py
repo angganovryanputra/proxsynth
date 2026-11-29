@@ -8,6 +8,7 @@ from typing import Optional, Dict, Any, List
 from backend.database import SessionLocal, HttpLog, Finding, desc
 from backend.target_manager import get_attack_surface_graph
 from backend.payload_database import get_payload_vault_stats
+from mcp_core.gateway import _resolve_project
 
 
 def register_resources(mcp):
@@ -38,7 +39,13 @@ def register_resources(mcp):
     def get_confirmed_findings_resource() -> str:
         db = SessionLocal()
         try:
-            findings = db.query(Finding).order_by(desc(Finding.id)).all()
+            findings = (
+                db.query(Finding)
+                .filter(Finding.verification_status.in_(["VERIFIED_BY_ORACLE", "CONFIRMED"]))
+                .order_by(desc(Finding.id))
+                .limit(100)
+                .all()
+            )
             items = []
             for f in findings:
                 items.append({
@@ -57,7 +64,8 @@ def register_resources(mcp):
 
     @mcp.resource("resource://attack_surface/graph", description="Attack surface mapping graph with hosts, services, and endpoints")
     def get_attack_surface_graph_resource() -> str:
-        graph = get_attack_surface_graph(project=None)
+        proj = _resolve_project(None, allow_all=True) or "all"
+        graph = get_attack_surface_graph(project=proj)
         return json.dumps(graph, indent=2)
 
     @mcp.resource("resource://payloads/vault", description="Curated security payload vault statistics and categories (Swissky 266+ vectors)")

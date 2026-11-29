@@ -174,6 +174,7 @@ TOOL_PERMS: Dict[str, Dict[str, Any]] = {
     "generate_nuclei_template": {"read_only": True, "destructive": False, "category": "exploit"},
     "verify_vulnerability_candidate": {"read_only": False, "destructive": False, "category": "verification"},
     "generate_audit_ci_report": {"read_only": True, "destructive": False, "category": "report"},
+    "export_findings_sarif": {"read_only": True, "destructive": False, "category": "export"},
     "get_attack_surface": {"read_only": True, "destructive": False, "category": "recon"},
     "record_target_asset": {"read_only": False, "destructive": False, "category": "recon"},
     "record_target_service": {"read_only": False, "destructive": False, "category": "recon"},
@@ -209,6 +210,8 @@ TOOL_PERMS: Dict[str, Dict[str, Any]] = {
     "proxsynth_verify_and_export": {"read_only": False, "destructive": False, "category": "export"},
     "proxsynth_autonomous_step": {"read_only": False, "destructive": False, "category": "autonomous"},
     "proxsynth_execute": {"read_only": False, "destructive": False, "category": "execution"},
+    "proxsynth_compress_context": {"read_only": True, "destructive": False, "category": "context"},
+    "proxsynth_harness_state": {"read_only": True, "destructive": False, "category": "meta"},
 }
 
 # Alias for backward compatibility
@@ -518,6 +521,50 @@ STRUCTURED_OUTPUT_SCHEMAS: Dict[str, Dict[str, Any]] = {
             "focus_distribution": {"type": "object"},
             "recommended_actions": {"type": "array"},
             "summary": {"type": "string"}
+        }
+    },
+    "get_attack_surface_coverage_matrix": {
+        "type": "object",
+        "properties": {
+            "project": {"type": "string"},
+            "total_endpoints": {"type": "integer"},
+            "total_cells": {"type": "integer"},
+            "tested_cells_count": {"type": "integer"},
+            "clean_cells_count": {"type": "integer"},
+            "vulnerable_cells_count": {"type": "integer"},
+            "untested_cells_count": {"type": "integer"},
+            "coverage_percentage": {"type": "number"},
+            "is_fully_covered": {"type": "boolean"},
+            "matrix": {"type": "array"},
+            "markdown_table": {"type": "string"}
+        }
+    },
+    "proxsynth_fingerprint_techstack": {
+        "type": "object",
+        "properties": {
+            "status": {"type": "string"},
+            "target_url": {"type": "string"},
+            "primary_stack": {"type": "string"},
+            "confidence": {"type": ["number", "string"]},
+            "technologies": {"type": "array"},
+            "database": {"type": ["string", "null"]},
+            "framework_details": {"type": ["string", "object", "null"]},
+            "evidence_count": {"type": "integer"},
+            "evidence": {"type": "array"},
+            "attack_surface_cues": {"type": "array"},
+            "recommended_payload_categories": {"type": "array"}
+        }
+    },
+    "proxsynth_get_context_payloads": {
+        "type": "object",
+        "properties": {
+            "status": {"type": "string"},
+            "tech_stack": {"type": "string"},
+            "vuln_category": {"type": "string"},
+            "param_context": {"type": "string"},
+            "total_matched": {"type": "integer"},
+            "payloads": {"type": "array"},
+            "vault_stats": {"type": "object"}
         }
     },
     # These take args / probe live targets; schema kept generic (extra keys allowed).

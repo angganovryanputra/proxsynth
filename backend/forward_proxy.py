@@ -20,7 +20,7 @@ import re
 warnings.filterwarnings("ignore", message=r".*eof_received.*")
 import ipaddress
 from collections import OrderedDict
-from typing import Optional, Dict, Any, Tuple
+from typing import Optional, Dict, Any, Tuple, List
 import httpx
 
 from cryptography import x509
@@ -319,14 +319,19 @@ def get_current_active_context() -> Tuple[str, str]:
     return default_proj, "primary_agent"
 
 
-def _get_active_cookies_for_host(host: str, project: str) -> Dict[str, str]:
-    """Retrieves session cookies registered for the given target host."""
-    cookies = {}
+def _iter_matching_session_states(host: str, project: str) -> List[Dict[str, Any]]:
+    """Retrieves decrypted state dicts for active primary sessions matching the host and project."""
+    states: List[Dict[str, Any]] = []
+    clean_proj = (project or "default").strip().lower()
     try:
         db = SessionLocal()
         try:
-            sessions = db.query(ActiveSession).filter(ActiveSession.is_active == True).all()
-            target_host = host.split(":")[0].lower()
+            sessions = db.query(ActiveSession).filter(
+                ActiveSession.is_active == True,
+                ActiveSession.project == clean_proj,
+                ActiveSession.identity_role == "primary"
+            ).all()
+            target_host = (urllib.parse.urlsplit(f"//{host}").hostname or host.split(":")[0]).lower()
             for s in sessions:
                 stored_dom = (s.domain or "").lower().split(":")[0].strip("/")
                 is_match = (
@@ -337,50 +342,36 @@ def _get_active_cookies_for_host(host: str, project: str) -> Dict[str, str]:
                 )
                 if is_match:
                     try:
-                        state_data = s.get_decrypted_state()
-                        for c in state_data.get("cookies", []):
-                            cn = c.get("name")
-                            cv = c.get("value")
-                            if cn and cv:
-                                cookies[cn] = cv
+                        states.append(s.get_decrypted_state())
                     except Exception:
                         pass
         finally:
             db.close()
     except Exception:
         pass
+    return states
+
+
+def _get_active_cookies_for_host(host: str, project: str) -> Dict[str, str]:
+    """Retrieves session cookies registered for the given target host."""
+    cookies = {}
+    for state_data in _iter_matching_session_states(host, project):
+        for c in state_data.get("cookies", []):
+            cn = c.get("name")
+            cv = c.get("value")
+            if cn and cv:
+                cookies[cn] = cv
     return cookies
 
 
 def _get_active_auth_headers_for_host(host: str, project: str) -> Dict[str, str]:
     """Retrieves session auth headers/bearer token registered for the given target host."""
     headers = {}
-    try:
-        db = SessionLocal()
-        try:
-            sessions = db.query(ActiveSession).filter(ActiveSession.is_active == True).all()
-            target_host = host.split(":")[0].lower()
-            for s in sessions:
-                stored_dom = (s.domain or "").lower().split(":")[0].strip("/")
-                is_match = (
-                    target_host == stored_dom or
-                    target_host.endswith("." + stored_dom) or
-                    stored_dom.endswith("." + target_host) or
-                    (stored_dom in target_host and len(stored_dom) > 3)
-                )
-                if is_match:
-                    try:
-                        state_data = s.get_decrypted_state()
-                        for hk, hv in state_data.get("auth_headers", {}).items():
-                            headers[hk] = hv
-                        if state_data.get("bearer_token"):
-                            headers["Authorization"] = f"Bearer {state_data['bearer_token']}"
-                    except Exception:
-                        pass
-        finally:
-            db.close()
-    except Exception:
-        pass
+    for state_data in _iter_matching_session_states(host, project):
+        for hk, hv in state_data.get("auth_headers", {}).items():
+            headers[hk] = hv
+        if state_data.get("bearer_token"):
+            headers["Authorization"] = f"Bearer {state_data['bearer_token']}"
     return headers
 
 
@@ -581,7 +572,10 @@ async def _read_http_body(reader: asyncio.StreamReader, headers: Dict[str, str],
             pass
         return b"".join(chunks).decode("utf-8", errors="replace")
     elif content_length > 0:
-        body_bytes = await reader.readexactly(content_length)
+        try:
+            body_bytes = await reader.readexactly(content_length)
+        except asyncio.IncompleteReadError as ex:
+            body_bytes = ex.partial
         return body_bytes.decode("utf-8", errors="replace")
     return ""
 
@@ -1106,8 +1100,13 @@ async def _handle_client_connection(reader: asyncio.StreamReader, writer: asynci
         target_path = (parsed.path or "/") + (f"?{parsed.query}" if parsed.query else "")
 
         # Loop guard for plain HTTP (with built-in proxy healthcheck responder)
-        clean_target_host = target_host.split(":")[0].strip().lower()
-        target_p = int(target_host.split(":")[1]) if ":" in target_host else (443 if parsed.scheme == "https" else 80)
+        try:
+            parsed_netloc = urllib.parse.urlsplit(f"//{target_host}")
+            clean_target_host = (parsed_netloc.hostname or target_host).strip().lower()
+            target_p = parsed_netloc.port or (443 if parsed.scheme == "https" else 80)
+        except ValueError:
+            clean_target_host = target_host.strip().lower()
+            target_p = 443 if parsed.scheme == "https" else 80
         if (clean_target_host in ["127.0.0.1", "localhost", _proxy_host.lower()]) and target_p == _proxy_port:
             clean_path = target_path.split("?")[0].rstrip("/")
             if clean_path in ["/health", "/api/health", "/healthz", "/api/healthz"]:
@@ -1315,40 +1314,41 @@ async def _handle_client_connection(reader: asyncio.StreamReader, writer: asynci
                                             res_body_text = f"<Binary response: {len(res_bytes)} bytes>"
                             except Exception:
                                 pass
-                            # Session State Auto-Refresher Layer (Handle 401 or Token Expiry)
-                            try:
-                                from backend.session_refresher import is_session_expired_response, execute_session_refresh
-                                target_domain = urllib.parse.urlparse(full_url).hostname or "target"
-                                if is_session_expired_response(status_code, res_headers, res_body_text, domain=target_domain, project=target_project):
-                                    refresh_res = await execute_session_refresh(domain=target_domain, project=target_project, proxy_kwargs=proxy_kwargs)
-                                    if refresh_res.get("status") == "SUCCESS":
-                                        refreshed_headers = dict(fwd_headers)
-                                        refreshed_headers.update(refresh_res.get("refreshed_auth_headers", {}))
-                                        new_cookies = refresh_res.get("extracted_cookies", {})
-                                        if new_cookies:
-                                            existing_c = refreshed_headers.get("Cookie") or refreshed_headers.get("cookie") or ""
-                                            c_parts = [c.strip() for c in existing_c.split(";") if c.strip()]
-                                            for k_c, v_c in new_cookies.items():
-                                                c_parts.append(f"{k_c}={v_c}")
-                                            refreshed_headers["Cookie"] = "; ".join(c_parts)
-                                        async with httpx.AsyncClient(verify=False, follow_redirects=False, timeout=30.0, **proxy_kwargs) as reauth_client:
-                                            reauth_resp = await reauth_client.request(
-                                                method=sub_method if "sub_method" in locals() else method,
-                                                url=full_url,
-                                                headers=refreshed_headers,
-                                                content=body_text.encode("utf-8") if body_text else None
-                                            )
-                                            if reauth_resp.status_code < 400 or reauth_resp.status_code != status_code:
-                                                status_code = reauth_resp.status_code
-                                                res_headers = dict(reauth_resp.headers)
-                                                res_headers["X-Proxsynth-Session-Refreshed"] = "TRUE"
-                                                res_bytes = reauth_resp.content
-                                                try:
-                                                    res_body_text = reauth_resp.text
-                                                except Exception:
-                                                    res_body_text = f"<Binary response: {len(res_bytes)} bytes>"
-                            except Exception:
-                                pass
+
+                        # Session State Auto-Refresher Layer (Handle 401 or Token Expiry)
+                        try:
+                            from backend.session_refresher import is_session_expired_response, execute_session_refresh
+                            target_domain = urllib.parse.urlparse(full_url).hostname or "target"
+                            if is_session_expired_response(status_code, res_headers, res_body_text, domain=target_domain, project=target_project):
+                                refresh_res = await execute_session_refresh(domain=target_domain, project=target_project, proxy_kwargs=proxy_kwargs)
+                                if refresh_res.get("status") == "SUCCESS":
+                                    refreshed_headers = dict(fwd_headers)
+                                    refreshed_headers.update(refresh_res.get("refreshed_auth_headers", {}))
+                                    new_cookies = refresh_res.get("extracted_cookies", {})
+                                    if new_cookies:
+                                        existing_c = refreshed_headers.get("Cookie") or refreshed_headers.get("cookie") or ""
+                                        c_parts = [c.strip() for c in existing_c.split(";") if c.strip()]
+                                        for k_c, v_c in new_cookies.items():
+                                            c_parts.append(f"{k_c}={v_c}")
+                                        refreshed_headers["Cookie"] = "; ".join(c_parts)
+                                    async with httpx.AsyncClient(verify=False, follow_redirects=False, timeout=30.0, **proxy_kwargs) as reauth_client:
+                                        reauth_resp = await reauth_client.request(
+                                            method=method,
+                                            url=full_url,
+                                            headers=refreshed_headers,
+                                            content=body_text.encode("utf-8") if body_text else None
+                                        )
+                                        if reauth_resp.status_code < 400 or reauth_resp.status_code != status_code:
+                                            status_code = reauth_resp.status_code
+                                            res_headers = dict(reauth_resp.headers)
+                                            res_headers["X-Proxsynth-Session-Refreshed"] = "TRUE"
+                                            res_bytes = reauth_resp.content
+                                            try:
+                                                res_body_text = reauth_resp.text
+                                            except Exception:
+                                                res_body_text = f"<Binary response: {len(res_bytes)} bytes>"
+                        except Exception:
+                            pass
                 except Exception as ex:
                     status_code = 502
                     res_body_text = f"Gateway Connection Error: {str(ex)}"
@@ -1454,8 +1454,7 @@ async def ensure_forward_proxy_running(host: Optional[str] = None, port: Optiona
         await start_forward_proxy(p_host, p_port)
         return True
     except OSError:
-        # Port might have been bound concurrently by another process
-        return True
+        return False
     except Exception:
         return False
 

@@ -30,12 +30,9 @@ from backend.mass_assignment_engine import audit_mass_assignment
 from backend.logic_fuzzer import audit_numeric_business_logic
 from backend.verification_gate import verify_vulnerability_candidate
 from backend.database import SessionLocal, Finding, HttpLog, CampaignRecord
-from backend.protocol_inspector import inspect_graphql_endpoint, audit_websocket_security
-from backend.waf_mutator import analyze_waf_response, generate_evasion_headers
-from backend.adaptive_limiter import handle_rate_limit
+from backend.protocol_inspector import inspect_graphql_endpoint
 from backend.bola_matrix import is_candidate_for_bola, execute_bola_shadow_replay
-from backend.hypothesis_manager import create_hypothesis, sync_finding_to_hypothesis, update_hypothesis
-from backend.target_manager import add_or_update_endpoint, upsert_target_asset
+from backend.hypothesis_manager import create_hypothesis, update_hypothesis
 
 logger = logging.getLogger("proxynth.campaign_orchestrator")
 
@@ -614,7 +611,7 @@ async def _execute_campaign_pipeline(
                     vuln_types=["ssrf", "dns", "log4j"],
                     project=project
                 )
-                report["metrics"]["canaries_sprayed"] = oast_res.get("canaries_sprayed_count", 0)
+                report["metrics"]["canaries_sprayed"] = oast_res.get("total_canaries_sprayed", 0)
                 report["phases_executed"].append("oast_spray")
             except Exception as e:
                 logger.warning(f"OAST spray failed: {e}")
@@ -795,7 +792,7 @@ async def _execute_campaign_pipeline(
             # ==========================================
             # TRACK 12: AUTONOMOUS EXPLOIT CHAINER
             # ==========================================
-            if "exploit_chainer" in selected_modes or True:
+            if "exploit_chainer" in selected_modes:
                 report["current_phase"] = "TRACK_12_EXPLOIT_CHAINER"
                 _persist_campaign_to_db(report)
                 try:

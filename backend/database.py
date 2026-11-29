@@ -320,9 +320,9 @@ class AgentCommandLog(Base):
             "tool_name": self.tool_name or "terminal",
             "reasoning": self.reasoning or "",
             "exit_code": self.exit_code,
-            "stdout": self.stdout or "" if include_output else (self.stdout[:500] if self.stdout else ""),
-            "stderr": self.stderr or "" if include_output else (self.stderr[:500] if self.stderr else ""),
-            "output_truncated": not include_output and bool(self.stdout and len(self.stdout) > 500),
+            "stdout": (self.stdout or "") if include_output else "",
+            "stderr": (self.stderr or "") if include_output else "",
+            "output_truncated": not include_output,
             "duration_ms": self.duration_ms or 0,
             "status": self.status or "SUCCESS",
             "linked_log_id": self.linked_log_id,
@@ -678,6 +678,7 @@ class FuzzerPayloadEntry(Base):
 def _run_migrations():
     """Safely adds newly introduced columns and high-performance indexes to existing SQLite tables."""
     import sqlite3
+    con = None
     try:
         con = sqlite3.connect(DB_PATH)
         cur = con.cursor()
@@ -752,9 +753,14 @@ def _run_migrations():
         cur.execute("CREATE INDEX IF NOT EXISTS ix_findings_verif_status ON findings(verification_status)")
         cur.execute("CREATE INDEX IF NOT EXISTS ix_findings_oracle ON findings(oracle_name)")
         con.commit()
-        con.close()
-    except Exception as ex:
+    except Exception:
         pass
+    finally:
+        if con is not None:
+            try:
+                con.close()
+            except Exception:
+                pass
 
 
 def init_db():
@@ -787,23 +793,6 @@ def init_db():
                 upstream_proxy=""
             ))
             db.commit()
-        else:
-            # Ensure existing default project has guardrails disabled by default
-            updated = False
-            if default_proj.scope_enabled:
-                default_proj.scope_enabled = False
-                updated = True
-            if default_proj.blocked_patterns != "[]":
-                default_proj.blocked_patterns = json.dumps([])
-                updated = True
-            if default_proj.allowed_hosts != '["*"]':
-                default_proj.allowed_hosts = json.dumps(["*"])
-                updated = True
-            if not default_proj.allow_internal_networks:
-                default_proj.allow_internal_networks = True
-                updated = True
-            if updated:
-                db.commit()
     except Exception:
         db.rollback()
     finally:

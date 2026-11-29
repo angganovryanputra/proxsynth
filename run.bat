@@ -20,9 +20,13 @@ if /i "%MODE%"=="update" (
     echo ========================================================================
     echo   PROXSYNTH - In-Place Auto-Update Routine ^(Zero Re-Clone^)
     echo ========================================================================
-    git pull --ff-only origin main || git pull origin main
+    set "BRANCH=main"
+    for /f "tokens=*" %%b in ('git rev-parse --abbrev-ref HEAD 2^>nul') do set "BRANCH=%%b"
+    if "!BRANCH!"=="HEAD" set "BRANCH=main"
+    git pull --ff-only origin !BRANCH! || git pull origin !BRANCH!
     venv\Scripts\python.exe -m pip install -r requirements.txt --quiet
     venv\Scripts\python.exe -m py_compile backend\app.py mcp_server.py
+    for %%f in (mcp_core\*.py mcp_core\tools\*.py) do venv\Scripts\python.exe -m py_compile "%%f"
     for /f "tokens=*" %%c in ('git rev-parse --short HEAD 2^>nul') do set "COMMIT=%%c"
     echo [+] Proxsynth successfully updated to commit #!COMMIT!
     echo ========================================================================

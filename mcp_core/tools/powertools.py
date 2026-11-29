@@ -730,28 +730,37 @@ async def manage_session_vault(
         sess_b = {"token": token_name, "raw_cookie_str": "", "auth_headers": {}}
 
         # Auto-lookup stored multi-persona vault identities from ActiveSession if tokens omitted
+        def _hydrate_session(rec, target_sess):
+            st = rec.get_decrypted_state() or {}
+            if st.get("bearer_token"):
+                target_sess["token"] = st["bearer_token"]
+            raw_cookies = st.get("cookies")
+            if isinstance(raw_cookies, list):
+                target_sess["raw_cookie_str"] = "; ".join(
+                    f"{c.get('name')}={c.get('value')}" for c in raw_cookies if isinstance(c, dict) and c.get("name")
+                )
+            elif isinstance(raw_cookies, str):
+                target_sess["raw_cookie_str"] = raw_cookies
+            hdrs = st.get("auth_headers") or st.get("headers") or {}
+            if isinstance(hdrs, dict):
+                target_sess["auth_headers"] = hdrs
+
         db = SessionLocal()
         try:
             if not token_value and role:
-                rec_a = db.query(ActiveSession).filter(ActiveSession.project == target_project, ActiveSession.role == role).first()
+                rec_a = db.query(ActiveSession).filter(
+                    ActiveSession.project == target_project,
+                    ActiveSession.identity_role == role
+                ).first()
                 if rec_a:
-                    sess_a["token"] = rec_a.session_token
-                    sess_a["raw_cookie_str"] = rec_a.cookies
-                    if rec_a.headers:
-                        try:
-                            sess_a["auth_headers"] = json.loads(rec_a.headers) if isinstance(rec_a.headers, str) else rec_a.headers
-                        except Exception:
-                            pass
+                    _hydrate_session(rec_a, sess_a)
             if not token_name:
-                rec_b = db.query(ActiveSession).filter(ActiveSession.project == target_project, ActiveSession.role.in_(["user_b", "attacker", "admin"])).first()
+                rec_b = db.query(ActiveSession).filter(
+                    ActiveSession.project == target_project,
+                    ActiveSession.identity_role.in_(["user_b", "attacker", "admin"])
+                ).first()
                 if rec_b:
-                    sess_b["token"] = rec_b.session_token
-                    sess_b["raw_cookie_str"] = rec_b.cookies
-                    if rec_b.headers:
-                        try:
-                            sess_b["auth_headers"] = json.loads(rec_b.headers) if isinstance(rec_b.headers, str) else rec_b.headers
-                        except Exception:
-                            pass
+                    _hydrate_session(rec_b, sess_b)
         except Exception:
             pass
         finally:

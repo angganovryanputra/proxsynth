@@ -220,7 +220,9 @@ async def recon_intent_router(
     mode: str = "auto",
     project: Optional[str] = None,
     max_pages: int = 15,
-    concurrency: int = 40
+    concurrency: int = 40,
+    max_depth: int = 2,
+    ports_profile: str = "top_100"
 ) -> Dict[str, Any]:
     """
     Cognitive Recon Facet:
@@ -256,7 +258,7 @@ async def recon_intent_router(
         from backend.network_scanner import scan_target_ports
         res = await scan_target_ports(
             target=ip_target,
-            ports_profile="top_100",
+            ports_profile=ports_profile,
             concurrency=concurrency,
             project=proj,
             audit_misconfigs=True
@@ -306,7 +308,7 @@ async def recon_intent_router(
         from backend.spider_engine import crawl_and_map_target
         res = await crawl_and_map_target(
             root_url=url_target,
-            max_depth=2,
+            max_depth=max_depth,
             max_pages=max_pages,
             project=proj
         )
@@ -362,6 +364,50 @@ async def recon_intent_router(
             )
         }
 
+    elif clean_mode == "js_miner":
+        from backend.js_miner import mine_javascript
+        res = await mine_javascript(
+            content_or_url=clean_target,
+            project=proj,
+            auto_register=True
+        )
+        return {
+            "status": "success",
+            "facet": "recon",
+            "routed_engine": "js_miner",
+            "target": clean_target,
+            "project": proj,
+            "results": res,
+            "next_action": _next_action(
+                "proxsynth_autonomous_step",
+                "JS mining completed; advance the autonomous loop to audit newly discovered endpoints.",
+                confidence=0.75, project=proj
+            )
+        }
+
+    elif clean_mode == "hidden_endpoints":
+        parsed_he = urllib.parse.urlparse(clean_target)
+        host = parsed_he.netloc if parsed_he.netloc else parsed_he.path.split("/")[0]
+        from backend.api_spec_inferrer import infer_endpoints_from_observed
+        res = infer_endpoints_from_observed(
+            host=host,
+            project=proj,
+            auto_register_to_graph=True
+        )
+        return {
+            "status": "success",
+            "facet": "recon",
+            "routed_engine": "hidden_endpoints_inferrer",
+            "target": host,
+            "project": proj,
+            "results": res,
+            "next_action": _next_action(
+                "proxsynth_autonomous_step",
+                "Predicted hidden endpoints registered; let the overseer probe them in priority order.",
+                confidence=0.74, project=proj
+            )
+        }
+
     return {"status": "error", "message": f"Unrecognized recon mode '{clean_mode}'"}
 
 
@@ -379,7 +425,9 @@ async def traffic_intent_router(
     payload: Optional[str] = None,
     query_search: Optional[str] = None,
     project: Optional[str] = None,
-    allow_unobserved: bool = False
+    allow_unobserved: bool = False,
+    token_budget: Optional[int] = None,
+    highlight_reflection: bool = True
 ) -> Dict[str, Any]:
     """
     Cognitive Traffic Facet:
@@ -471,7 +519,12 @@ async def traffic_intent_router(
                     except Exception:
                         pass
 
-            dist = distill_http_response(body=target_body or "", content_type=ct)
+            dist = distill_http_response(
+                body=target_body or "",
+                content_type=ct,
+                max_tokens=token_budget,
+                reflected_query=(body or payload) if highlight_reflection else None
+            )
             return {
                 "status": "success",
                 "facet": "traffic",
@@ -628,9 +681,36 @@ async def traffic_intent_router(
                         status = resp.status_code
                         waf_healed = True
 
+            # Passive auth token sniffing & workflow entity tracking
+            try:
+                from backend.workflow_tracker import passive_sniff_auth_tokens, track_response_entities
+                passive_sniff_auth_tokens(
+                    host=host,
+                    project=proj,
+                    status_code=status,
+                    res_headers=dict(resp.headers),
+                    res_body=resp_body_text,
+                    req_url=url
+                )
+                track_response_entities(
+                    host=host,
+                    project=proj,
+                    endpoint=parsed_url.path or "/",
+                    method=clean_method,
+                    status_code=status,
+                    res_body=resp_body_text
+                )
+            except Exception:
+                pass
+
             # Auto-Distillation & Token Clamping for AI Pentest Harness
             ct = resp.headers.get("content-type", "")
-            dist = distill_http_response(resp_body_text, content_type=ct, max_tokens=500, reflected_query=body)
+            dist = distill_http_response(
+                resp_body_text,
+                content_type=ct,
+                max_tokens=token_budget or 500,
+                reflected_query=body if highlight_reflection else None
+            )
             distilled_summary = dist.get("compact_summary")
             token_stats = dist.get("stats", {})
 
@@ -1043,9 +1123,16 @@ async def audit_intent_router(
 
         elif clean_focus in ("xss", "dom"):
             from backend.browser_oracle import verify_dom_execution
+            xss_param = (
+                next(iter(params.keys()), None)
+                if isinstance(params, dict) and params
+                else (next(iter(query_dict.keys()), None) if query_dict else None)
+            )
+            xss_payload = body or "<script>alert(1)</script>"
             res = await verify_dom_execution(
                 url=target_url,
-                payload="<script>alert(1)</script>"
+                payload=xss_payload,
+                param_name=xss_param
             )
             cvss_info = get_cvss_v4_rating("REFLECTED_XSS")
             return {
@@ -1083,11 +1170,161 @@ async def audit_intent_router(
                 )
             }
 
+        elif clean_focus == "csrf":
+            db.close()
+            from backend.csrf_auditor import audit_csrf_indepth_engine
+            res = await audit_csrf_indepth_engine(
+                url=target_url,
+                method=method.upper(),
+                test_body=body,
+                project=proj
+            )
+            return {
+                "status": "success",
+                "facet": "audit",
+                "vulnerability_focus": "Cross-Site Request Forgery (CSRF)",
+                "routed_engine": "csrf_indepth_auditor",
+                "target_url": target_url,
+                "project": proj,
+                "results": res,
+                "next_action": _next_action(
+                    "proxsynth_autonomous_step",
+                    "CSRF audit complete; continue the autonomous loop.",
+                    confidence=0.7, project=proj
+                )
+            }
+
+        elif clean_focus == "upload":
+            db.close()
+            from backend.upload_auditor import audit_file_upload_engine
+            res = await audit_file_upload_engine(
+                url_or_log_id=str(log_id) if log_id else target_url,
+                project=proj
+            )
+            return {
+                "status": "success",
+                "facet": "audit",
+                "vulnerability_focus": "File Upload Security",
+                "routed_engine": "file_upload_auditor",
+                "target_url": target_url,
+                "project": proj,
+                "results": res,
+                "next_action": _next_action(
+                    "proxsynth_autonomous_step",
+                    "File upload audit complete; continue the autonomous loop.",
+                    confidence=0.7, project=proj
+                )
+            }
+
+        elif clean_focus == "cache":
+            db.close()
+            from backend.cache_auditor import audit_cache_poisoning_engine
+            res = await audit_cache_poisoning_engine(
+                url=target_url,
+                headers=headers,
+                project=proj
+            )
+            return {
+                "status": "success",
+                "facet": "audit",
+                "vulnerability_focus": "Web Cache Poisoning & Deception",
+                "routed_engine": "cache_poisoning_auditor",
+                "target_url": target_url,
+                "project": proj,
+                "results": res,
+                "next_action": _next_action(
+                    "proxsynth_autonomous_step",
+                    "Cache poisoning audit complete; continue the autonomous loop.",
+                    confidence=0.7, project=proj
+                )
+            }
+
+        elif clean_focus == "race":
+            db.close()
+            from backend.race_engine import run_race_attack
+            res = await run_race_attack(
+                url=target_url,
+                method=method.upper(),
+                headers=headers or {},
+                body=body or "",
+                project=proj
+            )
+            return {
+                "status": "success",
+                "facet": "audit",
+                "vulnerability_focus": "Race Condition & Concurrency",
+                "routed_engine": "race_condition_engine",
+                "target_url": target_url,
+                "project": proj,
+                "results": res,
+                "next_action": _next_action(
+                    "proxsynth_autonomous_step",
+                    "Race condition burst complete; continue the autonomous loop.",
+                    confidence=0.7, project=proj
+                )
+            }
+
+        elif clean_focus == "jwt":
+            jwt_token = None
+            if headers:
+                for hk, hv in headers.items():
+                    if hk.lower() == "authorization" and hv:
+                        jwt_token = hv.split(" ", 1)[1].strip() if hv.lower().startswith("bearer ") else hv.strip()
+                        break
+            if not jwt_token and isinstance(params, dict):
+                jwt_token = params.get("token") or params.get("jwt")
+            if not jwt_token and body and body.count(".") == 2:
+                jwt_token = body.strip()
+            if not jwt_token:
+                from backend.workflow_tracker import get_sniffed_token_for_host
+                jwt_token = get_sniffed_token_for_host(host=host, project=proj)
+            if not jwt_token:
+                sess = db.query(ActiveSession).filter(
+                    ActiveSession.project == proj,
+                    ActiveSession.domain.ilike(f"%{host}%")
+                ).first()
+                if sess:
+                    try:
+                        jwt_token = sess.get_decrypted_state().get("bearer_token")
+                    except Exception:
+                        pass
+            db.close()
+            if not jwt_token:
+                return {
+                    "status": "error",
+                    "facet": "audit",
+                    "message": "JWT audit requires a JWT token in Authorization header, body, params, or active session."
+                }
+            from backend.jwt_tester import audit_jwt_security
+            res = await audit_jwt_security(
+                token=jwt_token,
+                test_url=target_url,
+                method=method.upper(),
+                headers=headers,
+                project=proj
+            )
+            return {
+                "status": "success",
+                "facet": "audit",
+                "vulnerability_focus": "JWT Security & Signature Attacks",
+                "routed_engine": "jwt_security_auditor",
+                "target_url": target_url,
+                "project": proj,
+                "results": res,
+                "next_action": _next_action(
+                    "proxsynth_autonomous_step",
+                    "JWT audit complete; continue the autonomous loop.",
+                    confidence=0.72, project=proj
+                )
+            }
+
         else:
             from backend.fuzzer import run_fuzz_attack
             res = await run_fuzz_attack(
                 base_url=target_url,
                 method=method.upper(),
+                headers=headers or {},
+                body=body or "",
                 payloads=["'", "\"", "<script>", "../../../etc/passwd"],
                 project=proj
             )
@@ -1119,7 +1356,11 @@ async def session_intent_router(
     token: Optional[str] = None,
     headers: Optional[Dict[str, str]] = None,
     login_url: Optional[str] = None,
-    project: Optional[str] = None
+    project: Optional[str] = None,
+    cookies: Optional[Dict[str, str]] = None,
+    login_payload: Optional[Dict[str, Any]] = None,
+    login_method: str = "POST",
+    token_json_path: Optional[str] = None
 ) -> Dict[str, Any]:
     """
     Cognitive Session Facet:
@@ -1130,7 +1371,7 @@ async def session_intent_router(
     clean_action = (action or "auto").strip().lower()
 
     if clean_action == "auto":
-        if token or headers:
+        if token or headers or cookies:
             clean_action = "set"
         elif login_url:
             clean_action = "configure_refresher"
@@ -1146,10 +1387,16 @@ async def session_intent_router(
             clean_domain = (domain or "default").strip().lower()
             clean_role = (role or "user").strip().lower()
             from backend.bola_matrix import set_identity_session
+            cookie_list = (
+                [{"name": k, "value": v} for k, v in cookies.items()]
+                if isinstance(cookies, dict) and cookies
+                else None
+            )
             sess_res = set_identity_session(
                 project=proj,
                 domain=clean_domain,
                 identity_role=clean_role,
+                cookies=cookie_list,
                 bearer_token=token,
                 auth_headers=headers
             )
@@ -1227,10 +1474,14 @@ async def session_intent_router(
             if not domain or not login_url:
                 return {"status": "error", "message": "Refresher configuration requires 'domain' and 'login_url'."}
             from backend.session_refresher import configure_session_refresher
+            payload_str = json.dumps(login_payload) if isinstance(login_payload, dict) else login_payload
             cfg = configure_session_refresher(
                 domain=domain,
                 login_url=login_url,
+                login_method=login_method,
                 login_headers=headers,
+                login_payload=payload_str,
+                token_extractor=token_json_path or "access_token",
                 project=proj
             )
             return {
@@ -1290,6 +1541,37 @@ async def verify_export_intent_router(
                 finding = db.query(Finding).filter(Finding.log_id == log_id).first()
 
         if not finding and not log_record:
+            if clean_format in ("report_markdown", "sarif", "ci_report"):
+                if clean_format == "report_markdown":
+                    from backend.report_generator import generate_markdown_report
+                    md_report = generate_markdown_report(project_name=proj, db=db)
+                    return {
+                        "status": "success",
+                        "facet": "verify_and_export",
+                        "format": "markdown",
+                        "project": proj,
+                        "report_markdown": md_report
+                    }
+                elif clean_format == "sarif":
+                    from backend.report_generator import generate_sarif_export
+                    sarif_data = generate_sarif_export(project_name=proj, db=db)
+                    return {
+                        "status": "success",
+                        "facet": "verify_and_export",
+                        "format": "sarif",
+                        "project": proj,
+                        "sarif": sarif_data
+                    }
+                else:
+                    from backend.ci_auditor import generate_audit_ci_report
+                    ci_md = generate_audit_ci_report(project=proj, output_format="markdown")
+                    return {
+                        "status": "success",
+                        "facet": "verify_and_export",
+                        "format": "ci_report",
+                        "project": proj,
+                        "ci_report": ci_md
+                    }
             return {
                 "status": "rejected",
                 "error_code": "ANTI_HALLUCINATION_GATE_REJECTED",
@@ -1365,6 +1647,12 @@ async def verify_export_intent_router(
             return {"status": "success", "format": "nuclei", "nuclei_yaml": nuclei_yaml}
         elif clean_format == "report_markdown":
             return {"status": "success", "format": "markdown", "report_markdown": markdown_dossier}
+        elif clean_format == "sarif":
+            from backend.report_generator import generate_sarif_export
+            return {"status": "success", "format": "sarif", "project": proj, "sarif": generate_sarif_export(project_name=proj, db=db)}
+        elif clean_format == "ci_report":
+            from backend.ci_auditor import generate_audit_ci_report
+            return {"status": "success", "format": "ci_report", "project": proj, "ci_report": generate_audit_ci_report(project=proj, output_format="markdown")}
         elif clean_format == "verify":
             return {"status": "success", "format": "verification", "verification": gate_res}
 

@@ -245,7 +245,7 @@ window.HypothesesModule = {
         case 'CONFIRMED':
           return 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40 ring-1 ring-emerald-500/30';
         case 'TESTING':
-          return 'bg-amber-500/20 text-amber-300 border-amber-500/40 animate-pulse';
+          return 'bg-amber-500/20 text-amber-300 border-amber-500/40 ring-1 ring-amber-500/30';
         case 'DISPROVEN':
           return 'bg-slate-700/60 text-slate-400 border-slate-600/40';
         case 'BLOCKED':

@@ -132,6 +132,51 @@ def get_identities_for_project(project: str = "default", domain: Optional[str] =
         db.close()
 
 
+def _extract_json_body_id(req_body: str) -> str:
+    """Extracts a primary resource identifier from a JSON request body, if present."""
+    if not req_body or not req_body.strip():
+        return ""
+    try:
+        data = json.loads(req_body)
+    except Exception:
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    priority_keys = ("id", "user_id", "account_id", "order_id", "item_id", "object_id", "record_id", "uid", "profile_id")
+    for key in priority_keys:
+        if key in data and not isinstance(data[key], bool) and data[key] is not None:
+            val_str = str(data[key]).strip()
+            if val_str:
+                return val_str
+    for key, val in data.items():
+        if (key.endswith("_id") or key.endswith("Id")) and not isinstance(val, bool) and val is not None:
+            val_str = str(val).strip()
+            if val_str:
+                return val_str
+    return ""
+
+
+def _permute_json_body_id(req_body: str, orig_id: str, new_id: str) -> str:
+    """Replaces the matching resource ID in a JSON request body, preserving int vs str type."""
+    if not req_body or not req_body.strip() or not orig_id:
+        return req_body
+    try:
+        data = json.loads(req_body)
+    except Exception:
+        return req_body
+    if not isinstance(data, dict):
+        return req_body
+    mutated = dict(data)
+    changed = False
+    for key, val in mutated.items():
+        if not isinstance(val, bool) and val is not None and str(val).strip() == orig_id:
+            if key == "id" or key.endswith("_id") or key.endswith("Id") or key == "uid":
+                mutated[key] = int(new_id) if isinstance(val, int) and new_id.isdigit() else new_id
+                changed = True
+                break
+    return json.dumps(mutated) if changed else req_body
+
+
 def _bola_access_verdict(orig_body: str, shadow_body: str, res_id: str, res_status: int) -> Dict[str, Any]:
     """
     Decides whether a shadow-identity 2xx response is a *real* BOLA hit rather than a
@@ -213,6 +258,8 @@ async def execute_bola_shadow_replay(
     if not res_id and parsed.query:
         _rid_q = _RESOURCE_ID_PARAM_REGEX.search(parsed.query)
         res_id = _rid_q.group(2) if _rid_q else ""
+    if not res_id and req_body:
+        res_id = _extract_json_body_id(req_body)
 
     db = SessionLocal()
     try:
@@ -253,6 +300,8 @@ async def execute_bola_shadow_replay(
 
     # Always test Unauthenticated identity
     roles_to_test.append(("unauthenticated", [], {}, ""))
+
+    findings_found: List[Dict[str, Any]] = []
 
     for role_name, cookies, auth_hdrs, bearer_tok in roles_to_test:
         test_headers = dict(req_headers)
@@ -363,7 +412,7 @@ async def execute_bola_shadow_replay(
                                     except Exception:
                                         pass
 
-                                return finding_dict
+                                findings_found.append(finding_dict)
                         finally:
                             db_write.close()
         except Exception:
@@ -385,8 +434,9 @@ async def execute_bola_shadow_replay(
 
         for target_num in neighbor_offsets:
             target_str = str(target_num)
-            # Permute URL: path or query
+            # Permute URL (path or query) or JSON body
             target_url = url
+            target_body = req_body
             if _rid_match and _rid_match.group(2) == res_id:
                 # Replace resource ID in path
                 orig_segment = f"/{_rid_match.group(1)}/{res_id}"
@@ -400,11 +450,13 @@ async def execute_bola_shadow_replay(
                     url,
                     count=1
                 )
+            elif req_body:
+                target_body = _permute_json_body_id(req_body, res_id, target_str)
 
-            if target_url == url:
+            if target_url == url and target_body == req_body:
                 continue
 
-            # Execute authenticated replay with candidate target URL
+            # Execute authenticated replay with candidate target URL/body
             try:
                 auth_test_headers = dict(req_headers)
                 auth_test_headers, _ = apply_rotating_user_agent(auth_test_headers, force_rotate=True)
@@ -414,7 +466,7 @@ async def execute_bola_shadow_replay(
                         method=method,
                         url=target_url,
                         headers=auth_test_headers,
-                        content=req_body if req_body else None
+                        content=target_body if target_body else None
                     )
 
                     res_body = res.text or ""
@@ -426,10 +478,33 @@ async def execute_bola_shadow_replay(
                             continue
                         if any(k in res_body.lower() for k in _ERROR_DENIAL_KEYWORDS):
                             continue
-                        if len(res_body.strip()) < 30:
+                        stripped = res_body.strip()
+                        if len(stripped) < 30:
                             continue
+                        # Reject empty JSON container responses (e.g. {"data": [], "total": 0})
+                        try:
+                            parsed_res = json.loads(stripped)
+                            if isinstance(parsed_res, dict) and not any(
+                                v for k, v in parsed_res.items()
+                                if k.lower() not in ("ok", "success", "status", "total", "count", "page")
+                            ):
+                                continue
+                            if isinstance(parsed_res, list) and len(parsed_res) == 0:
+                                continue
+                        except Exception:
+                            pass
 
+                        na = clean_dynamic_tokens(orig_body[:150000])
+                        nb = clean_dynamic_tokens(res_body[:150000])
+                        similarity = round(difflib.SequenceMatcher(None, na, nb).ratio(), 3) if (na and nb) else 0.0
                         echo = target_str in res_body
+
+                        # Reject responses identical to original (e.g. static/SPA fallback) when target ID isn't echoed
+                        if na == nb and not echo:
+                            continue
+                        # Require either the target ID to be echoed or meaningful structural similarity to orig_body
+                        if not echo and similarity < 0.35:
+                            continue
                         title = f"Confirmed Horizontal BOLA / IDOR via Object ID Offset ({res_id} -> {target_str})"
                         evidence_str = (
                             f"Original Object Request:\n{method} {url} -> HTTP {orig_status}\n\n"
@@ -488,13 +563,13 @@ async def execute_bola_shadow_replay(
                                     except Exception:
                                         pass
 
-                                return finding_dict
+                                findings_found.append(finding_dict)
                         finally:
                             db_write.close()
             except Exception:
                 continue
 
-    return None
+    return findings_found[0] if findings_found else None
 
 
 # ============================================================================
@@ -672,8 +747,14 @@ async def audit_bac_flow(log_id: int, project: str = "default", enumerate_idor: 
                 "reason": f"Original request returned HTTP {orig_status}; a successful (2xx) baseline is needed to compare against.",
                 "recommendation": "Re-capture the flow with a valid privileged/owner session so the baseline is 2xx."}
 
-    rid = _RESOURCE_ID_PATH_REGEX.search(urllib.parse.urlparse(url).path)
+    parsed_audit = urllib.parse.urlparse(url)
+    rid = _RESOURCE_ID_PATH_REGEX.search(parsed_audit.path)
     res_id = rid.group(2) if rid else ""
+    if not res_id and parsed_audit.query:
+        rid_q = _RESOURCE_ID_PARAM_REGEX.search(parsed_audit.query)
+        res_id = rid_q.group(2) if rid_q else ""
+    if not res_id and req_body:
+        res_id = _extract_json_body_id(req_body)
     state_changing = method in ("POST", "PUT", "PATCH", "DELETE")
 
     identities = _bac_identities(project, domain)
@@ -726,9 +807,24 @@ async def audit_bac_flow(log_id: int, project: str = "default", enumerate_idor: 
                     cand = base + delta
                     if cand < 0:
                         continue
-                    cand_url = url.replace(f"/{res_id}", f"/{cand}", 1)
+                    cand_str = str(cand)
+                    cand_url = url
+                    cand_body = req_body
+                    if f"/{res_id}" in url:
+                        cand_url = url.replace(f"/{res_id}", f"/{cand_str}", 1)
+                    elif parsed_audit.query and res_id in parsed_audit.query:
+                        cand_url = re.sub(
+                            rf'([?&][a-zA-Z0-9_-]*=){re.escape(res_id)}([&#]|$)',
+                            rf'\g<1>{cand_str}\2',
+                            url,
+                            count=1,
+                        )
+                    elif req_body:
+                        cand_body = _permute_json_body_id(req_body, res_id, cand_str)
+                    if cand_url == url and cand_body == req_body:
+                        continue
                     try:
-                        st, body = await _replay_once(method, cand_url, headers, req_body)
+                        st, body = await _replay_once(method, cand_url, headers, cand_body)
                     except Exception:
                         continue
                     if 200 <= st < 300 and len(body) > 30 and not any(k in body.lower() for k in _ERROR_DENIAL_KEYWORDS):

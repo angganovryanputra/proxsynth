@@ -382,6 +382,73 @@ def has_markers(url: str, body: str, headers: Dict[str, str]) -> bool:
     return False
 
 
+_GENERIC_REFLECTION_WORDS = frozenset({
+    "0", "1", "true", "false", "null", "none", "admin", "user", "test", "root", "guest", "id", "name", "page"
+})
+
+
+def _inject_payload_without_markers(
+    base_url: str,
+    body: str,
+    headers: Dict[str, str],
+    payload: str,
+) -> Tuple[str, str, Dict[str, str]]:
+    """
+    Fallback injector when a request has no §...§ markers.
+    Injects the payload into URL query parameters, JSON body keys, or form body
+    parameters instead of sending an unmutated request.
+    """
+    req_url = base_url
+    req_body = body
+    req_headers = dict(headers)
+
+    parsed = urllib.parse.urlparse(base_url)
+    if parsed.query:
+        qs = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+        mutated_qs = {k: [payload] for k in qs}
+        req_url = urllib.parse.urlunparse(
+            parsed._replace(query=urllib.parse.urlencode(mutated_qs, doseq=True))
+        )
+        return req_url, req_body, req_headers
+
+    if body and body.strip():
+        try:
+            body_json = json.loads(body)
+            if isinstance(body_json, dict) and body_json:
+                mutated_json = {k: payload for k in body_json}
+                return req_url, json.dumps(mutated_json), req_headers
+        except Exception:
+            pass
+
+        if "=" in body:
+            form_qs = urllib.parse.parse_qs(body, keep_blank_values=True)
+            if form_qs:
+                mutated_form = {k: [payload] for k in form_qs}
+                return req_url, urllib.parse.urlencode(mutated_form, doseq=True), req_headers
+
+    # No query params and no structured body: append a canary query parameter
+    sep = "&" if "?" in base_url else "?"
+    req_url = f"{base_url}{sep}{urllib.parse.urlencode({'fuzz': payload})}"
+    return req_url, req_body, req_headers
+
+
+def _build_fuzz_request(
+    base_url: str,
+    body: str,
+    headers: Dict[str, str],
+    payload: str,
+    markers_present: bool,
+) -> Tuple[str, str, Dict[str, str]]:
+    """Builds mutated (url, body, headers) using §markers§ when present or fallback parameter injection."""
+    if markers_present:
+        return (
+            replace_markers(base_url, payload),
+            replace_markers(body, payload),
+            {k: replace_markers(str(v), payload) for k, v in headers.items()},
+        )
+    return _inject_payload_without_markers(base_url, body, headers, payload)
+
+
 def detect_anomalies(
     payload: str,
     response_text: str,
@@ -390,6 +457,7 @@ def detect_anomalies(
     baseline_status: Optional[int],
     duration_ms: float,
     baseline_duration_ms: float,
+    baseline_length: Optional[int] = None,
 ) -> List[str]:
     """
     Pure, synchronous anomaly-detection helper shared by the fuzz worker.
@@ -401,8 +469,13 @@ def detect_anomalies(
     baseline = baseline_text or ""
     lower_text = text.lower()
 
-    # 1. Reflected payload
-    if payload and payload in text:
+    # 1. Reflected payload (ignore short/generic tokens that appear in normal responses)
+    stripped_payload = (payload or "").strip()
+    if (
+        len(stripped_payload) >= 4
+        and stripped_payload.lower() not in _GENERIC_REFLECTION_WORDS
+        and payload in text
+    ):
         anomalies.append("REFLECTED")
 
     # 2. Status code shift
@@ -410,7 +483,8 @@ def detect_anomalies(
         anomalies.append(f"STATUS_{status}")
 
     # 3. High length delta (> 250 bytes)
-    delta = len(text) - len(baseline)
+    eff_baseline_len = baseline_length if baseline_length is not None else len(baseline)
+    delta = len(text) - eff_baseline_len
     if abs(delta) > 250:
         anomalies.append("DELTA_LENGTH")
 
@@ -519,10 +593,13 @@ async def run_fuzz_attack(
     baseline_headers = {k: MARKER_REGEX.sub(r"\1", str(v)) for k, v in headers.items()}
     apply_rotating_user_agent(baseline_headers)
 
+    markers_present = has_markers(base_url, body, headers)
+
     # 1. Baseline Request & Concurrent Attacks with shared connection-pooled client
     baseline_result = {
         "status_code": 0,
         "length": 0,
+        "text_length": 0,
         "duration_ms": 0,
         "response_body_preview": ""
     }
@@ -548,11 +625,13 @@ async def run_fuzz_attack(
                     content=content_bytes
                 )
                 dur = int((time.time() - t0) * 1000)
+                full_baseline_text = res.text or ""
                 baseline_result = {
                     "status_code": res.status_code,
                     "length": len(res.content),
+                    "text_length": len(full_baseline_text),
                     "duration_ms": dur,
-                    "response_body_preview": res.text[:500] if res.text else ""
+                    "response_body_preview": full_baseline_text[:500]
                 }
             except Exception as ex:
                 baseline_result["error"] = str(ex)
@@ -561,9 +640,9 @@ async def run_fuzz_attack(
             async def _fuzz_worker(index: int, payload: str):
                 if abort_event.is_set():
                     return
-                req_url = replace_markers(base_url, payload)
-                req_body = replace_markers(body, payload)
-                req_headers = {k: replace_markers(str(v), payload) for k, v in headers.items()}
+                req_url, req_body, req_headers = _build_fuzz_request(
+                    base_url, body, headers, payload, markers_present
+                )
                 apply_rotating_user_agent(req_headers)
     
                 async with sem:
@@ -615,6 +694,7 @@ async def run_fuzz_attack(
                             baseline_status=baseline_result["status_code"],
                             duration_ms=dur,
                             baseline_duration_ms=baseline_result["duration_ms"],
+                            baseline_length=baseline_result.get("text_length"),
                         )
 
                         # Feedback-Driven Dialect Auto-Pivot Loop
@@ -626,8 +706,9 @@ async def run_fuzz_attack(
                                 extraction_payloads = SQL_DIALECT_EXTRACTION_PAYLOADS.get(dialect, [])
                                 if extraction_payloads:
                                     pivot_p = extraction_payloads[0]
-                                    pivot_url = replace_markers(base_url, pivot_p)
-                                    pivot_body = replace_markers(body, pivot_p)
+                                    pivot_url, pivot_body, _ = _build_fuzz_request(
+                                        base_url, body, headers, pivot_p, markers_present
+                                    )
                                     try:
                                         p_resp = await client.request(
                                             method=method,
@@ -653,8 +734,9 @@ async def run_fuzz_attack(
                             anomalies.append("WAF_BLOCKED")
                             evasion_variants = generate_waf_evasion_variants(payload)
                             for ev in evasion_variants:
-                                ev_url = replace_markers(base_url, ev["payload"])
-                                ev_body = replace_markers(body, ev["payload"])
+                                ev_url, ev_body, _ = _build_fuzz_request(
+                                    base_url, body, headers, ev["payload"], markers_present
+                                )
                                 ev_hdrs = dict(req_headers)
                                 ev_hdrs.update(ev.get("headers", {}))
                                 try:

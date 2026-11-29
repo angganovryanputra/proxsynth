@@ -13,7 +13,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link
     href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap"
-    rel="stylesheet">
+    rel="stylesheet" media="print" onload="this.media='all'">
 
   <!-- Tailwind CSS — precompiled static build (no in-browser JIT compiler,
        which removes the load-time lag and flash-of-unstyled-content the CDN
@@ -23,13 +23,15 @@
   <link rel="stylesheet" href="/static/css/tailwind.build.css?v=0.3.0">
 
   <!-- Lucide Icons & Performance Optimizer -->
-  <script src="https://unpkg.com/lucide@latest"></script>
+  <script defer src="https://unpkg.com/lucide@latest"></script>
   <script>
     (function() {
       // Debounce lucide.createIcons across the DOM to eliminate layout thrashing & stutter
-      var _origCreate = window.lucide && window.lucide.createIcons;
       var _rafId = null;
-      if (_origCreate) {
+      var _wrapped = false;
+      function ensureLucideDebounce() {
+        if (_wrapped || !window.lucide || typeof window.lucide.createIcons !== 'function') return;
+        var _origCreate = window.lucide.createIcons.bind(window.lucide);
         window.lucide.createIcons = function(options) {
           if (_rafId) cancelAnimationFrame(_rafId);
           _rafId = requestAnimationFrame(function() {
@@ -40,7 +42,18 @@
             }
           });
         };
+        _wrapped = true;
       }
+      window.safeCreateIcons = function(options) {
+        ensureLucideDebounce();
+        if (window.lucide && typeof window.lucide.createIcons === 'function') {
+          window.lucide.createIcons(options);
+        }
+      };
+      document.addEventListener('DOMContentLoaded', function() {
+        ensureLucideDebounce();
+        window.safeCreateIcons();
+      });
     })();
   </script>
 
@@ -57,6 +70,8 @@
   <script defer src="https://unpkg.com/alpinejs@3.13.5/dist/cdn.min.js"></script>
 
   <style>
+    [x-cloak] { display: none !important; }
+
     ::-webkit-scrollbar {
       width: 6px;
       height: 6px;
@@ -131,7 +146,7 @@
   <!-- ========================================================================= -->
   <aside :class="sidebarExpanded ? 'w-64' : 'w-16'"
     aria-label="Application Navigation Rail"
-    class="h-screen bg-[#111827] border-r border-[#1E293B] flex flex-col shrink-0 z-40 transition-all duration-200 select-none shadow-xl">
+    class="h-screen bg-[#111827] border-r border-[#1E293B] flex flex-col shrink-0 z-40 transition-[width] duration-200 select-none shadow-xl">
 
     <!-- Sidebar Header: Brand & Collapse Toggle -->
     <div class="h-14 border-b border-[#1E293B] px-3.5 flex items-center shrink-0"
@@ -454,7 +469,7 @@
       </button>
 
       <!-- AUTO-UPDATE NOTIFICATION (Visible ONLY when update is available) -->
-      <div x-show="updateInfo && updateInfo.update_available" x-cloak class="transition-all duration-300">
+      <div x-show="updateInfo && updateInfo.update_available" x-cloak class="transition-opacity duration-300">
         <!-- Expanded Sidebar Card -->
         <button x-show="sidebarExpanded" @click="showUpdateModal = true"
           class="w-full text-left p-2 rounded-lg bg-gradient-to-r from-cyan-950/90 via-indigo-950/80 to-purple-950/90 border border-cyan-500/60 hover:border-cyan-400 text-cyan-200 shadow-[0_0_15px_rgba(6,182,212,0.3)] transition group">
@@ -580,7 +595,7 @@
         <!-- PERSISTENT SYSTEM VERSION & AUTO-UPDATE TRIGGER (make-interfaces-feel-better) -->
         <button @click="checkForUpdates(true); showUpdateModal = true"
           :class="(updateInfo && updateInfo.update_available) ? 'bg-gradient-to-r from-cyan-950/90 via-indigo-950/80 to-purple-950/90 border-cyan-400/80 text-cyan-200 shadow-[0_0_12px_rgba(6,182,212,0.35)]' : 'bg-[#0B0F17] hover:bg-[#1E293B] border-[#1E293B] hover:border-slate-700 text-slate-400 hover:text-slate-200'"
-          class="flex items-center px-2.5 py-1.5 rounded-md border text-xs font-mono transition-all duration-200 ease-out active:scale-[0.96] group shrink-0"
+          class="flex items-center px-2.5 py-1.5 rounded-md border text-xs font-mono transition-colors duration-200 ease-out active:scale-[0.96] group shrink-0"
           :title="(updateInfo && updateInfo.update_available) ? ('Update Ready: v' + (updateInfo.remote_version || 'new') + ' (' + (updateInfo.behind_by || 1) + ' commits behind). Click to update.') : ('Proxsynth ' + (updateInfo?.current_version ? ('v' + updateInfo.current_version) : 'v0.4.0') + ' (#' + (updateInfo?.current_commit_sha ? updateInfo.current_commit_sha.slice(0,7) : 'head') + ') - Click to check updates')">
           <template x-if="updateInfo && updateInfo.update_available">
             <span class="flex items-center space-x-1.5">
@@ -1122,7 +1137,7 @@
           x-transition:enter-start="opacity-0 translate-y-2" x-transition:enter-end="opacity-100 translate-y-0"
           @click="jumpToLatestLogs()"
           class="absolute bottom-12 right-6 z-30 cursor-pointer bg-sky-500 hover:bg-sky-400 text-slate-950 font-mono font-bold text-xs px-3 py-1.5 rounded-full shadow-2xl flex items-center space-x-2 transition border border-sky-300 select-none">
-          <i data-lucide="zap" class="w-3.5 h-3.5 text-slate-950 animate-bounce"></i>
+          <i data-lucide="zap" class="w-3.5 h-3.5 text-slate-950"></i>
           <span><span x-text="newLogsBufferCount"></span> new logs captured</span>
           <span class="text-[10px] bg-slate-950/25 px-1.5 py-0.5 rounded font-semibold text-slate-950">Jump to Latest
             ↑</span>
@@ -1477,10 +1492,10 @@
                       <span class="text-slate-200 font-mono truncate select-text" :title="selectedLogDetail.url" x-text="selectedLogDetail.url"></span>
                     </div>
                     <div class="flex items-center space-x-1 shrink-0 ml-2">
-                      <button @click="copyText(selectedLogDetail.url)" class="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-slate-200 transition" title="Copy URL">
+                      <button @click="copyText(selectedLogDetail.url)" class="p-2 rounded hover:bg-slate-800 text-slate-400 hover:text-slate-200 transition" title="Copy URL">
                         <i data-lucide="copy" class="w-3 h-3"></i>
                       </button>
-                      <button @click="window.open(selectedLogDetail.url, '_blank')" class="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-slate-200 transition" title="Open in New Tab">
+                      <button @click="window.open(selectedLogDetail.url, '_blank')" class="p-2 rounded hover:bg-slate-800 text-slate-400 hover:text-slate-200 transition" title="Open in New Tab">
                         <i data-lucide="external-link" class="w-3 h-3"></i>
                       </button>
                     </div>
@@ -1736,7 +1751,7 @@
                       </div>
                     </div>
                     <div class="flex items-center space-x-1 shrink-0 ml-2">
-                      <button @click="copyRawHttpResponse()" class="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-slate-200 transition" title="Copy Raw Response">
+                      <button @click="copyRawHttpResponse()" class="p-2 rounded hover:bg-slate-800 text-slate-400 hover:text-slate-200 transition" title="Copy Raw Response">
                         <i data-lucide="file-code" class="w-3 h-3 text-emerald-400"></i>
                       </button>
                     </div>
@@ -4778,10 +4793,10 @@
                   :class="ciAuditData.score >= 80 ? 'border-emerald-500/40' : (ciAuditData.score >= 60 ? 'border-amber-500/40' : 'border-rose-500/40')">
                   <div>
                     <div class="text-[11px] text-slate-400 uppercase font-semibold">Security Score</div>
-                    <div class="text-3xl font-extrabold mt-1"
+                    <div class="text-3xl font-extrabold mt-1 tabular-nums"
                       :class="ciAuditData.score >= 80 ? 'text-emerald-400' : (ciAuditData.score >= 60 ? 'text-amber-400' : 'text-rose-400')"
                       x-text="ciAuditData.score + ' / 100'"></div>
-                    <div class="text-[10px] text-slate-500 mt-1"
+                    <div class="text-[10px] text-slate-500 mt-1 tabular-nums"
                       x-text="ciAuditData.total_audited_requests + ' requests evaluated'"></div>
                   </div>
                   <div class="w-14 h-14 rounded-2xl flex items-center justify-center text-2xl font-black shadow-lg"
@@ -4793,7 +4808,7 @@
                 <div class="p-4 bg-[#111827] border border-rose-500/30 rounded-2xl flex items-center justify-between">
                   <div>
                     <div class="text-[10px] text-rose-400 uppercase font-semibold">Critical Findings</div>
-                    <div class="text-2xl font-bold text-rose-300 mt-1"
+                    <div class="text-2xl font-bold text-rose-300 mt-1 tabular-nums"
                       x-text="ciAuditData.severity_counts.CRITICAL || 0"></div>
                     <div class="text-[10px] text-slate-500 mt-0.5">Secrets &amp; Key Leaks</div>
                   </div>
@@ -4804,7 +4819,7 @@
                 <div class="p-4 bg-[#111827] border border-orange-500/30 rounded-2xl flex items-center justify-between">
                   <div>
                     <div class="text-[10px] text-orange-400 uppercase font-semibold">High Violations</div>
-                    <div class="text-2xl font-bold text-orange-300 mt-1" x-text="ciAuditData.severity_counts.HIGH || 0">
+                    <div class="text-2xl font-bold text-orange-300 mt-1 tabular-nums" x-text="ciAuditData.severity_counts.HIGH || 0">
                     </div>
                     <div class="text-[10px] text-slate-500 mt-0.5">CORS, Errors &amp; Query Tokens</div>
                   </div>
@@ -4815,7 +4830,7 @@
                 <div class="p-4 bg-[#111827] border border-amber-500/30 rounded-2xl flex items-center justify-between">
                   <div>
                     <div class="text-[10px] text-amber-400 uppercase font-semibold">Medium &amp; Low</div>
-                    <div class="text-2xl font-bold text-amber-300 mt-1"
+                    <div class="text-2xl font-bold text-amber-300 mt-1 tabular-nums"
                       x-text="(ciAuditData.severity_counts.MEDIUM || 0) + (ciAuditData.severity_counts.LOW || 0)"></div>
                     <div class="text-[10px] text-slate-500 mt-0.5">Missing Headers &amp; Cookies</div>
                   </div>
@@ -4920,7 +4935,7 @@
           <div class="p-3 ds-card flex items-center justify-between">
             <div>
               <div class="text-[10px] text-slate-400 uppercase font-semibold">Candidate Endpoints</div>
-              <div class="text-xl font-bold text-slate-200 mt-0.5" x-text="bolaMatrixData ? bolaMatrixData.total_candidates : 0"></div>
+              <div class="text-xl font-bold text-slate-200 mt-0.5 tabular-nums" x-text="bolaMatrixData ? bolaMatrixData.total_candidates : 0"></div>
             </div>
             <i data-lucide="layers" class="w-5 h-5 text-sky-400 opacity-60"></i>
           </div>
@@ -4929,8 +4944,8 @@
             :class="bolaMatrixData && bolaMatrixData.vulnerabilities_detected > 0 ? 'border-rose-500/50 bg-rose-950/20' : ''">
             <div>
               <div class="text-[10px] text-slate-400 uppercase font-semibold">Confirmed BOLA / IDOR</div>
-              <div class="text-xl font-bold mt-0.5"
-                :class="bolaMatrixData && bolaMatrixData.vulnerabilities_detected > 0 ? 'text-rose-400 animate-pulse' : 'text-emerald-400'"
+              <div class="text-xl font-bold mt-0.5 tabular-nums"
+                :class="bolaMatrixData && bolaMatrixData.vulnerabilities_detected > 0 ? 'text-rose-400' : 'text-emerald-400'"
                 x-text="bolaMatrixData ? bolaMatrixData.vulnerabilities_detected : 0"></div>
             </div>
             <i data-lucide="alert-octagon" class="w-5 h-5"
@@ -4940,7 +4955,7 @@
           <div class="p-3 ds-card flex items-center justify-between">
             <div>
               <div class="text-[10px] text-slate-400 uppercase font-semibold">Active Identities</div>
-              <div class="text-xl font-bold text-purple-300 mt-0.5" x-text="bolaMatrixData ? bolaMatrixData.roles.length : 0"></div>
+              <div class="text-xl font-bold text-purple-300 mt-0.5 tabular-nums" x-text="bolaMatrixData ? bolaMatrixData.roles.length : 0"></div>
             </div>
             <i data-lucide="users" class="w-5 h-5 text-purple-400 opacity-60"></i>
           </div>
@@ -4948,7 +4963,7 @@
           <div class="p-3 ds-card flex items-center justify-between">
             <div>
               <div class="text-[10px] text-slate-400 uppercase font-semibold">Audit Protection Rate</div>
-              <div class="text-xl font-bold text-emerald-400 mt-0.5"
+              <div class="text-xl font-bold text-emerald-400 mt-0.5 tabular-nums"
                 x-text="bolaMatrixData && bolaMatrixData.total_candidates > 0 ? (Math.round(((bolaMatrixData.total_candidates - bolaMatrixData.vulnerabilities_detected) / bolaMatrixData.total_candidates) * 100) + '%') : '100%'"></div>
             </div>
             <i data-lucide="shield-check" class="w-5 h-5 text-emerald-400 opacity-60"></i>
@@ -5023,7 +5038,7 @@
                         <!-- Vulnerable (BOLA Confirmed) -->
                         <template x-if="c.access[role] && c.access[role].state === 'VULNERABLE'">
                           <button @click="currentAppTab = 'proxy'; openInspectorModal(c.log_id, 'triage')"
-                            class="inline-flex items-center space-x-1 px-2.5 py-1 rounded-full text-[10px] font-bold bg-rose-950 text-rose-200 border border-rose-500 shadow-[0_0_10px_rgba(244,63,94,0.5)] animate-pulse hover:bg-rose-900 transition"
+                            class="inline-flex items-center space-x-1 px-2.5 py-1 rounded-full text-[10px] font-bold bg-rose-950 text-rose-200 border border-rose-500 shadow-[0_0_10px_rgba(244,63,94,0.35)] hover:bg-rose-900 transition"
                             :title="c.access[role].summary + ' - Click to inspect vulnerability'">
                             <i data-lucide="alert-triangle" class="w-3 h-3 text-rose-300"></i>
                             <span>VULNERABLE (200)</span>
@@ -5264,21 +5279,21 @@
             <div class="p-3 ds-card flex items-center justify-between">
               <div>
                 <div class="text-[10px] text-slate-400 uppercase font-semibold">Endpoints Mapped</div>
-                <div class="text-lg font-bold text-sky-300 mt-0.5" x-text="campaignResults?.metrics?.endpoints_mapped || 0"></div>
+                <div class="text-lg font-bold text-sky-300 mt-0.5 tabular-nums" x-text="campaignResults?.metrics?.endpoints_mapped || 0"></div>
               </div>
               <i data-lucide="compass" class="w-4 h-4 text-sky-400 opacity-60"></i>
             </div>
             <div class="p-3 ds-card flex items-center justify-between">
               <div>
                 <div class="text-[10px] text-slate-400 uppercase font-semibold">Forms Identified</div>
-                <div class="text-lg font-bold text-purple-300 mt-0.5" x-text="campaignResults?.metrics?.forms_identified || 0"></div>
+                <div class="text-lg font-bold text-purple-300 mt-0.5 tabular-nums" x-text="campaignResults?.metrics?.forms_identified || 0"></div>
               </div>
               <i data-lucide="file-input" class="w-4 h-4 text-purple-400 opacity-60"></i>
             </div>
             <div class="p-3 ds-card flex items-center justify-between">
               <div>
                 <div class="text-[10px] text-slate-400 uppercase font-semibold">Canaries Sprayed</div>
-                <div class="text-lg font-bold text-amber-300 mt-0.5" x-text="campaignResults?.metrics?.canaries_sprayed || 0"></div>
+                <div class="text-lg font-bold text-amber-300 mt-0.5 tabular-nums" x-text="campaignResults?.metrics?.canaries_sprayed || 0"></div>
               </div>
               <i data-lucide="radio" class="w-4 h-4 text-amber-400 opacity-60"></i>
             </div>
@@ -5286,8 +5301,8 @@
               :class="campaignResults?.metrics?.vulnerabilities_confirmed > 0 ? 'border-rose-500/50 bg-rose-950/20' : ''">
               <div>
                 <div class="text-[10px] text-slate-400 uppercase font-semibold">Confirmed Exploits</div>
-                <div class="text-lg font-bold mt-0.5"
-                  :class="campaignResults?.metrics?.vulnerabilities_confirmed > 0 ? 'text-rose-400 animate-pulse' : 'text-slate-400'"
+                <div class="text-lg font-bold mt-0.5 tabular-nums"
+                  :class="campaignResults?.metrics?.vulnerabilities_confirmed > 0 ? 'text-rose-400' : 'text-slate-400'"
                   x-text="campaignResults?.metrics?.vulnerabilities_confirmed || 0"></div>
               </div>
               <i data-lucide="shield-alert" class="w-4 h-4 text-rose-400"></i>
@@ -5295,7 +5310,7 @@
             <div class="p-3 ds-card flex items-center justify-between">
               <div>
                 <div class="text-[10px] text-slate-400 uppercase font-semibold">False Positives Filtered</div>
-                <div class="text-lg font-bold text-emerald-400 mt-0.5" x-text="campaignResults?.metrics?.false_positives_filtered || 0"></div>
+                <div class="text-lg font-bold text-emerald-400 mt-0.5 tabular-nums" x-text="campaignResults?.metrics?.false_positives_filtered || 0"></div>
               </div>
               <i data-lucide="filter" class="w-4 h-4 text-emerald-400 opacity-60"></i>
             </div>
@@ -5712,7 +5727,7 @@
             <p class="text-[11px] text-slate-400" x-text="nucleiData.name || 'Automated DAST Regression Probe'"></p>
           </div>
         </div>
-        <button @click="showNucleiModal = false" class="p-1 rounded-lg text-slate-400 hover:text-slate-200 hover:bg-[#1E293B]">
+        <button @click="showNucleiModal = false" class="p-2 rounded-lg text-slate-400 hover:text-slate-200 hover:bg-[#1E293B] transition">
           <i data-lucide="x" class="w-5 h-5"></i>
         </button>
       </div>
@@ -5764,7 +5779,7 @@
             <p class="text-[11px] text-slate-400">Trust the Proxsynth Root CA to decrypt and inspect HTTPS TLS traffic seamlessly.</p>
           </div>
         </div>
-        <button @click="showCaModal = false" class="p-1 rounded-lg text-slate-400 hover:text-slate-200 hover:bg-[#1E293B]">
+        <button @click="showCaModal = false" class="p-2 rounded-lg text-slate-400 hover:text-slate-200 hover:bg-[#1E293B] transition">
           <i data-lucide="x" class="w-5 h-5"></i>
         </button>
       </div>
@@ -6106,7 +6121,7 @@
             <button @click="importCookieForm.rawInput = ''"
               class="px-3 py-1.5 text-xs text-slate-400 hover:text-slate-200 transition">Clear</button>
             <button @click="importCookiesDirectly()"
-              class="px-4 py-1.5 bg-gradient-to-r from-amber-600 to-emerald-600 hover:from-amber-500 hover:to-emerald-500 text-white rounded-lg font-bold transition flex items-center space-x-1.5 shadow-lg active:scale-95">
+              class="px-4 py-1.5 bg-gradient-to-r from-amber-600 to-emerald-600 hover:from-amber-500 hover:to-emerald-500 text-white rounded-lg font-bold transition flex items-center space-x-1.5 shadow-lg active:scale-[0.96]">
               <i data-lucide="check" class="w-3.5 h-3.5 mr-1"></i>
               <span>Save &amp; Activate Credentials</span>
             </button>
@@ -6196,7 +6211,7 @@
 
                   <!-- Revoke Button -->
                   <button @click="deleteSession(s.domain, s.id)"
-                    class="px-2.5 py-1 bg-rose-950/80 hover:bg-rose-900 border border-rose-800 text-rose-300 rounded text-[10px] transition font-semibold flex items-center space-x-1 active:scale-95 shadow-sm"
+                    class="px-2.5 py-1 bg-rose-950/80 hover:bg-rose-900 border border-rose-800 text-rose-300 rounded text-[10px] transition font-semibold flex items-center space-x-1 active:scale-[0.96] shadow-sm"
                     title="Revoke and permanently delete this session">
                     <i data-lucide="trash-2" class="w-3 h-3 text-rose-400"></i>
                     <span>Revoke</span>
@@ -6287,7 +6302,7 @@
                 <span class="px-1.5 py-0.2 rounded text-[9px] bg-indigo-950 text-indigo-300 border border-indigo-800 font-mono"
                   x-text="Object.keys(workflowState?.entities || {}).length + ' entities'"></span>
               </div>
-              <button @click="fetchWorkflowState()" class="text-slate-400 hover:text-indigo-300 transition" title="Refresh workflow entities">
+              <button @click="fetchWorkflowState()" class="p-1.5 rounded-lg text-slate-400 hover:text-indigo-300 hover:bg-indigo-950/60 transition active:scale-[0.96]" title="Refresh workflow entities">
                 <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
               </button>
             </div>
@@ -6307,6 +6322,69 @@
               <div x-show="!workflowState?.entities || Object.keys(workflowState?.entities || {}).length === 0"
                 class="col-span-full text-center py-2 text-[10px] text-slate-500 italic">
                 No dynamic entities captured yet. Browse or fuzz endpoints to auto-harvest state.
+              </div>
+            </div>
+
+            <!-- Passive Auth Sniffer Output (Hosts & Sniffed Bearer Tokens) -->
+            <div class="pt-2.5 border-t border-indigo-900/30 space-y-2">
+              <div class="flex items-center justify-between">
+                <div class="flex items-center space-x-2">
+                  <i data-lucide="radar" class="w-3.5 h-3.5 text-amber-400"></i>
+                  <span class="font-bold text-slate-200 text-[11px]">Passive Auth Sniffer</span>
+                  <span class="px-1.5 py-0.2 rounded text-[9px] bg-amber-950/80 text-amber-300 border border-amber-800/60 font-mono tabular-nums"
+                    x-text="(workflowState?.hosts || []).length + ' hosts'"></span>
+                </div>
+              </div>
+
+              <!-- Direct Active Bearer Token (if present) -->
+              <template x-if="workflowState?.active_bearer_token">
+                <div class="p-2 bg-amber-950/30 border border-amber-800/50 rounded-lg flex items-center justify-between gap-2">
+                  <div class="min-w-0 flex items-center space-x-2">
+                    <span class="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[9px] font-bold shrink-0">ACTIVE BEARER</span>
+                    <span class="font-mono text-[10px] text-slate-200 truncate"
+                      x-text="workflowState.active_bearer_token.length > 20 ? (workflowState.active_bearer_token.slice(0, 12) + '••••' + workflowState.active_bearer_token.slice(-6)) : workflowState.active_bearer_token"></span>
+                  </div>
+                  <button @click="copyText(workflowState.active_bearer_token)"
+                    class="px-2 py-1 rounded bg-amber-900/60 hover:bg-amber-800/80 text-amber-200 border border-amber-700/60 text-[10px] font-semibold flex items-center space-x-1 shrink-0 transition active:scale-[0.96]"
+                    title="Copy Active Bearer Token">
+                    <i data-lucide="copy" class="w-3 h-3"></i>
+                    <span>Copy</span>
+                  </button>
+                </div>
+              </template>
+
+              <!-- Per-Host Tracked State & Sniffed Tokens -->
+              <div class="space-y-1.5">
+                <template x-for="h in (workflowState?.hosts || [])" :key="h">
+                  <div class="p-2 bg-slate-900/80 border border-slate-800 rounded-lg flex items-center justify-between gap-2">
+                    <div class="min-w-0">
+                      <div class="flex items-center space-x-1.5">
+                        <span class="w-1.5 h-1.5 rounded-full shrink-0"
+                          :class="workflowState?.details_by_host?.[h]?.bearer_token ? 'bg-emerald-400' : 'bg-slate-500'"></span>
+                        <span class="font-mono font-semibold text-sky-300 text-[11px] truncate" x-text="h"></span>
+                      </div>
+                      <template x-if="workflowState?.details_by_host?.[h]?.bearer_token">
+                        <div class="text-[10px] text-amber-300/90 font-mono mt-0.5 truncate"
+                          x-text="'Bearer: ' + (workflowState.details_by_host[h].bearer_token.length > 20 ? (workflowState.details_by_host[h].bearer_token.slice(0, 12) + '••••' + workflowState.details_by_host[h].bearer_token.slice(-6)) : workflowState.details_by_host[h].bearer_token)"></div>
+                      </template>
+                      <template x-if="!workflowState?.details_by_host?.[h]?.bearer_token">
+                        <div class="text-[9px] text-slate-500 font-mono mt-0.5">No bearer token sniffed yet</div>
+                      </template>
+                    </div>
+                    <template x-if="workflowState?.details_by_host?.[h]?.bearer_token">
+                      <button @click="copyText(workflowState.details_by_host[h].bearer_token)"
+                        class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 text-[10px] font-semibold flex items-center space-x-1 shrink-0 transition active:scale-[0.96]"
+                        title="Copy Sniffed Token">
+                        <i data-lucide="copy" class="w-3 h-3"></i>
+                        <span>Copy</span>
+                      </button>
+                    </template>
+                  </div>
+                </template>
+                <div x-show="(!workflowState?.hosts || workflowState.hosts.length === 0) && !workflowState?.active_bearer_token"
+                  class="text-center py-1.5 text-[10px] text-slate-500 italic">
+                  No tracked hosts or sniffed tokens yet. Login through the proxy to auto-capture Bearer/JWT tokens.
+                </div>
               </div>
             </div>
           </div>
@@ -6501,14 +6579,14 @@
           </div>
 
           <!-- Dynamic Live Progress Bar (Shown when updating or completed) -->
-          <div x-show="isUpdating || updateCompleted" class="space-y-1.5 transition-all duration-200">
+          <div x-show="isUpdating || updateCompleted" class="space-y-1.5 transition-opacity duration-200">
             <div class="flex items-center justify-between text-[10px] text-slate-400 font-mono">
               <span x-text="updateStep ? ('Phase: ' + updateStep) : 'Synchronizing...'"></span>
               <span class="text-cyan-300 font-bold tabular-nums"
                 x-text="updateCompleted ? '100%' : (updatePercentage ? (updatePercentage + '%') : (updateStep === 'DEPENDENCIES' ? '65%' : (updateStep === 'GIT_PULL' ? '35%' : '15%')))"></span>
             </div>
             <div class="w-full bg-[#080B11] border border-[#1E293B] h-2 rounded-full overflow-hidden p-0.5">
-              <div class="h-full rounded-full bg-gradient-to-r from-cyan-500 via-indigo-500 to-emerald-400 transition-all duration-300 ease-out"
+              <div class="h-full rounded-full bg-gradient-to-r from-cyan-500 via-indigo-500 to-emerald-400 transition-[width] duration-300 ease-out"
                 :style="'width: ' + (updateCompleted ? 100 : (updatePercentage || (updateStep === 'DEPENDENCIES' ? 65 : (updateStep === 'GIT_PULL' ? 35 : 15)))) + '%'"></div>
             </div>
           </div>
@@ -7416,12 +7494,22 @@
       <!-- Color Highlighting choices -->
       <div class="px-3 py-1.5 text-[10px] text-slate-500 uppercase flex items-center justify-between">
         <span>Highlight</span>
-        <div class="flex items-center space-x-1.5">
-          <button @click="setRowHighlight(contextMenuLog, 'red')" class="w-3.5 h-3.5 rounded-full bg-rose-500 hover:scale-125 transition" title="Red"></button>
-          <button @click="setRowHighlight(contextMenuLog, 'amber')" class="w-3.5 h-3.5 rounded-full bg-amber-500 hover:scale-125 transition" title="Amber"></button>
-          <button @click="setRowHighlight(contextMenuLog, 'green')" class="w-3.5 h-3.5 rounded-full bg-emerald-500 hover:scale-125 transition" title="Green"></button>
-          <button @click="setRowHighlight(contextMenuLog, 'sky')" class="w-3.5 h-3.5 rounded-full bg-sky-500 hover:scale-125 transition" title="Sky"></button>
-          <button @click="setRowHighlight(contextMenuLog, null)" class="w-3.5 h-3.5 rounded-full bg-slate-700 hover:scale-125 transition" title="Clear"></button>
+        <div class="flex items-center space-x-0.5">
+          <button @click="setRowHighlight(contextMenuLog, 'red')" class="p-1.5 rounded-full hover:bg-slate-800/80 transition flex items-center justify-center group" title="Red">
+            <span class="w-3 h-3 rounded-full bg-rose-500 group-hover:scale-125 transition-transform"></span>
+          </button>
+          <button @click="setRowHighlight(contextMenuLog, 'amber')" class="p-1.5 rounded-full hover:bg-slate-800/80 transition flex items-center justify-center group" title="Amber">
+            <span class="w-3 h-3 rounded-full bg-amber-500 group-hover:scale-125 transition-transform"></span>
+          </button>
+          <button @click="setRowHighlight(contextMenuLog, 'green')" class="p-1.5 rounded-full hover:bg-slate-800/80 transition flex items-center justify-center group" title="Green">
+            <span class="w-3 h-3 rounded-full bg-emerald-500 group-hover:scale-125 transition-transform"></span>
+          </button>
+          <button @click="setRowHighlight(contextMenuLog, 'sky')" class="p-1.5 rounded-full hover:bg-slate-800/80 transition flex items-center justify-center group" title="Sky">
+            <span class="w-3 h-3 rounded-full bg-sky-500 group-hover:scale-125 transition-transform"></span>
+          </button>
+          <button @click="setRowHighlight(contextMenuLog, null)" class="p-1.5 rounded-full hover:bg-slate-800/80 transition flex items-center justify-center group" title="Clear">
+            <span class="w-3 h-3 rounded-full bg-slate-700 group-hover:scale-125 transition-transform"></span>
+          </button>
         </div>
       </div>
     </div>
@@ -7483,7 +7571,7 @@
                 <div class="flex items-center space-x-2">
                   <span class="font-bold" :class="payloadTestResult.status_code < 400 ? 'text-emerald-400' : 'text-rose-400'" x-text="'HTTP ' + payloadTestResult.status_code"></span>
                   <span class="text-slate-400" x-text="(payloadTestResult.duration_ms || 0) + 'ms'"></span>
-                  <span x-show="payloadTestResult.is_reflected" class="px-2 py-0.5 rounded text-[10px] bg-amber-500 text-black font-bold animate-pulse">REFLECTED</span>
+                  <span x-show="payloadTestResult.is_reflected" class="px-2 py-0.5 rounded text-[10px] bg-amber-500 text-black font-bold border border-amber-400">REFLECTED</span>
                 </div>
                 <span class="text-[10px] text-slate-500" x-text="'Outcome: ' + payloadTestResult.outcome"></span>
               </div>
@@ -7526,21 +7614,21 @@
             <div class="font-bold text-slate-100 flex items-center space-x-1.5 text-xs">
               <span>Proxsynth Update Ready</span>
               <span class="px-1.5 py-0.2 rounded bg-cyan-950 text-cyan-300 border border-cyan-600 text-[10px] tabular-nums font-bold"
-                x-text="'v' + (updateInfo.remote_version || 'NEW')"></span>
+                x-text="'v' + (updateInfo?.remote_version || 'NEW')"></span>
             </div>
             <p class="text-[11px] text-slate-400 mt-0.5"
-              x-text="(updateInfo.behind_by || 1) + ' commit(s) ready on origin/' + (updateInfo.branch || 'main')"></p>
+              x-text="(updateInfo?.behind_by || 1) + ' commit(s) ready on origin/' + (updateInfo?.branch || 'main')"></p>
           </div>
         </div>
         <button @click="updateBannerDismissed = true"
-          class="text-slate-400 hover:text-slate-200 p-1 rounded-lg hover:bg-[#1E293B] transition active:scale-[0.96]"
+          class="text-slate-400 hover:text-slate-200 p-2 rounded-lg hover:bg-[#1E293B] transition active:scale-[0.96]"
           title="Dismiss update notice for this session">
           <i data-lucide="x" class="w-4 h-4"></i>
         </button>
       </div>
       <div class="flex items-center space-x-2 mt-3 pt-2.5 border-t border-[#1E293B]">
         <button @click="showUpdateModal = true; applySystemUpdate()"
-          class="flex-1 py-1.5 bg-gradient-to-r from-cyan-600 to-indigo-600 hover:from-cyan-500 hover:to-indigo-500 text-white rounded-lg font-bold text-xs shadow-md shadow-cyan-600/20 transition-all duration-200 ease-out active:scale-[0.96] flex items-center justify-center space-x-1.5">
+          class="flex-1 py-1.5 bg-gradient-to-r from-cyan-600 to-indigo-600 hover:from-cyan-500 hover:to-indigo-500 text-white rounded-lg font-bold text-xs shadow-md shadow-cyan-600/20 transition-colors duration-200 ease-out active:scale-[0.96] flex items-center justify-center space-x-1.5">
           <i data-lucide="arrow-up-circle" class="w-3.5 h-3.5"></i>
           <span>Update Now</span>
         </button>
@@ -7556,7 +7644,7 @@
     <!-- ========================================================================= -->
     <div class="fixed bottom-10 right-4 z-50 space-y-2 max-w-sm pointer-events-none">
       <template x-for="toast in toasts" :key="toast.id || Math.random()">
-        <div class="pointer-events-auto p-3 rounded-xl shadow-2xl border flex items-start space-x-3 backdrop-blur-md transition-all duration-200"
+        <div class="pointer-events-auto p-3 rounded-xl shadow-2xl border flex items-start space-x-3 backdrop-blur-md transition-opacity duration-200"
           :class="{
             'bg-emerald-950/90 border-emerald-700/80 text-emerald-200': toast.type === 'success',
             'bg-rose-950/90 border-rose-700/80 text-rose-200': toast.type === 'error',
@@ -7889,239 +7977,6 @@
           updateBannerDismissed: false,
           updateNotified: false,
 
-            if (this.currentAppTab === 'ai_activity') return `${(this.stats.total_commands || 0)} Terminal Commands · ${(this.stats.total_payloads || 0)} Payloads`;
-            if (this.currentAppTab === 'attack_surface') return `${(this.attackSurfaceData && this.attackSurfaceData.summary ? this.attackSurfaceData.summary.total_endpoints : 0)} Discovered Target Endpoints`;
-            if (this.currentAppTab === 'oast') return `${(this.oastEvents ? this.oastEvents.length : 0)} Out-of-Band Callbacks Logged`;
-            if (this.currentAppTab === 'hypotheses') return `${(this.hypothesesList ? this.hypothesesList.length : 0)} Tracked Attack Hypotheses & Agenda`;
-            if (this.currentAppTab === 'ci_audit') return `Automated Security Baseline & Compliance Evaluation`;
-            if (this.currentAppTab === 'bola_matrix') return `${(this.bolaMatrixData && this.bolaMatrixData.candidates ? this.bolaMatrixData.candidates.length : 0)} Candidate Endpoints Cross-Tabulated`;
-            if (this.currentAppTab === 'openapi_explorer') return `${(this.openApiEndpointsCount || 0)} Reverse-Engineered Endpoints Available for Testing`;
-            return '';
-          },
-          logs: [],
-          filteredLogs: [],
-          selectedLogId: null,
-          selectedLogDetail: null,
-          inspectorTab: 'request',
-          autoScroll: true,
-          activeDomain: '',
-
-          // ==========================================
-          // UI/UX & KEYBOARD SHORTCUTS SUITE (P1 - P6)
-          // ==========================================
-          showCommandPalette: false,
-          commandPaletteQuery: '',
-          showHotkeysModal: false,
-          contextMenuVisible: false,
-          contextMenuX: 0,
-          contextMenuY: 0,
-          contextMenuLog: null,
-          tableDensity: 'compact', // 'compact' | 'comfort'
-          jwtDecodedExpanded: false,
-          queryParamsExpanded: false,
-          toasts: [],
-
-          // ==========================================
-          // AI ACTIVITY CLI REPEATER & SANDBOX STATE
-          // ==========================================
-          cliRepeaterCommand: 'curl -s -i "http://127.0.0.1:8000/api/system/version"',
-          cliRepeaterScript: '',
-          cliRepeaterProject: 'default',
-          cliRepeaterCwd: '',
-          cliRepeaterTimeout: 60,
-          cliRepeaterRunning: false,
-          cliRepeaterResult: null,
-          cliRepeaterOutputTab: 'stdout',
-          cliRepeaterOriginalOutput: '',
-
-          // Payload Sandbox Testing State
-          payloadTestModal: false,
-          payloadTesting: false,
-          payloadTestData: {
-            raw_payload: '',
-            target_url: '',
-            target_param: '',
-            http_method: 'GET',
-            vuln_type: 'CUSTOM',
-            project: 'default'
-          },
-          payloadTestResult: null,
-
-          // Smart Pagination State
-          currentPage: 1,
-          pageSize: 50,
-          newLogsBufferCount: 0,
-
-          // Traffic Inspector Full View & Beautify flags
-          reqHeadersView: 'table', // 'table' | 'raw'
-          resHeadersView: 'table', // 'table' | 'raw'
-          reqBodyBeautified: true,
-          resBodyBeautified: true,
-          reqBodyExpanded: false,
-          resBodyExpanded: false,
-
-          // Intercept State
-          interceptEnabled: false,
-          interceptPending: [],
-          activeInterceptItem: null,
-          interceptActiveSubTab: 'split', // 'split' | 'headers' | 'body'
-          interceptRawHeaders: '',
-
-          // Repeater Resizable Splitter & Follow Redirects
-          repeaterSplitRatio: 50,
-          isDraggingRepeaterSplitter: false,
-
-          // Real-Time Scope Evaluator
-          scopeTestUrl: '',
-          scopeTestResult: null,
-          scopeTesting: false,
-
-          // OpenAPI Explorer Workflows & Importer
-          showOpenApiImportModal: false,
-          openApiImportSource: '',
-          openApiImportBaseUrl: '',
-          openApiImporting: false,
-
-          // Auto Campaign Engine Selector
-          campaignEngine: 'classic', // 'classic' | 'hexagon'
-
-          // Proxy Traffic Quick Presets & Search
-          proxyFilterPreset: 'all',
-          responseSearchQuery: '',
-
-          // Repeater Multi-Tab State (Burp Suite Style)
-          repeaterTabs: [
-            {
-              id: 'tab_1',
-              name: '1',
-              method: 'GET',
-              url: '',
-              headersRaw: '{\n  "User-Agent": "ProxsynthRepeater/1.3"\n}',
-              body: '',
-              response: null,
-              baselineResponse: null,
-              subTab: 'body',
-              resHeadersView: 'table',
-              resBeautified: true,
-              deltaValue: 0,
-              loading: false,
-              followRedirects: true
-            }
-          ],
-          activeRepeaterTabId: 'tab_1',
-          tabCounter: 1,
-          editingTabId: null,
-          editingTabName: '',
-
-          get activeRepeaterTab() {
-            const tab = this.repeaterTabs.find(t => t.id === this.activeRepeaterTabId);
-            return tab || this.repeaterTabs[0];
-          },
-          get repeaterForm() {
-            const t = this.activeRepeaterTab;
-            return t ? {
-              get method() { return t.method; },
-              set method(v) { t.method = v; },
-              get url() { return t.url; },
-              set url(v) { t.url = v; },
-              get headersRaw() { return t.headersRaw; },
-              set headersRaw(v) { t.headersRaw = v; },
-              get body() { return t.body; },
-              set body(v) { t.body = v; },
-              get followRedirects() { return t.followRedirects !== false; },
-              set followRedirects(v) { t.followRedirects = v; }
-            } : { method: 'GET', url: '', headersRaw: '', body: '', followRedirects: true };
-          },
-          get repeaterResponse() {
-            return this.activeRepeaterTab ? this.activeRepeaterTab.response : null;
-          },
-          set repeaterResponse(val) {
-            if (this.activeRepeaterTab) this.activeRepeaterTab.response = val;
-          },
-          get repeaterBaselineResponse() {
-            return this.activeRepeaterTab ? this.activeRepeaterTab.baselineResponse : null;
-          },
-          set repeaterBaselineResponse(val) {
-            if (this.activeRepeaterTab) this.activeRepeaterTab.baselineResponse = val;
-          },
-          get repeaterSubTab() {
-            return this.activeRepeaterTab ? this.activeRepeaterTab.subTab : 'body';
-          },
-          set repeaterSubTab(val) {
-            if (this.activeRepeaterTab) this.activeRepeaterTab.subTab = val;
-          },
-          get repeaterResHeadersView() {
-            return this.activeRepeaterTab ? this.activeRepeaterTab.resHeadersView : 'table';
-          },
-          set repeaterResHeadersView(val) {
-            if (this.activeRepeaterTab) this.activeRepeaterTab.resHeadersView = val;
-          },
-          get repeaterResBeautified() {
-            return this.activeRepeaterTab ? this.activeRepeaterTab.resBeautified : true;
-          },
-          set repeaterResBeautified(val) {
-            if (this.activeRepeaterTab) this.activeRepeaterTab.resBeautified = val;
-          },
-          get repeaterDeltaValue() {
-            return this.activeRepeaterTab ? this.activeRepeaterTab.deltaValue : 0;
-          },
-          set repeaterDeltaValue(val) {
-            if (this.activeRepeaterTab) this.activeRepeaterTab.deltaValue = val;
-          },
-          get repeaterLoading() {
-            return this.activeRepeaterTab ? this.activeRepeaterTab.loading : false;
-          },
-          set repeaterLoading(val) {
-            if (this.activeRepeaterTab) this.activeRepeaterTab.loading = val;
-          },
-
-          // Fuzzer / Mini-Intruder State
-          fuzzerRunning: false,
-          fuzzerForm: {
-            method: 'GET',
-            url: '',
-            headersRaw: '{\n  "User-Agent": "ProxsynthFuzzer/1.0"\n}',
-            body: '',
-            category: 'sqli',
-            payloadsRaw: '',
-            concurrency: 5
-          },
-          fuzzerAttackResults: null,
-          selectedFuzzPreview: null,
-          fuzzerPayloadsMap: {},
-          fuzzerCurrentPage: 1,
-          fuzzerPageSize: 50,
-
-          // Scope & Guardrails Form
-          scopeForm: {
-            scope_enabled: false,
-            allowedRaw: '*\n127.0.0.1',
-            blockedRaw: 'logout\ndelete.*user\npayment\ncheckout',
-            allow_internal_networks: false,
-            verify_ssl: false,
-            delay_ms: 0,
-            upstream_proxy: ''
-          },
-          keepaliveRunning: true,
-
-          // Project State
-          projects: [],
-          selectedProject: 'ALL',
-          openNewProjectModal: false,
-          newProjectForm: { name: '', description: '' },
-
-          // Auto-Update State (Website & FastMCP Server)
-          updateInfo: null,
-          showUpdateModal: false,
-          isUpdating: false,
-          updateCompleted: false,
-          updateError: '',
-          updateLogs: [],
-          updateStep: '',
-          updatePercentage: 0,
-          updateBannerDismissed: false,
-          updateNotified: false,
-
           // Filter & Metrics
           searchQuery: '',
           selectedMethod: 'ALL',
@@ -8188,7 +8043,6 @@
           importCookieForm: { domain: '', rawInput: '', project: '' },
           expandedSessionId: null,
           copiedCurl: false,
-          toasts: [],
           renderTimer: null,
 
           // Layout & Table Adjustments
@@ -8260,7 +8114,7 @@
             }
             const el = document.getElementById('logsTableContainer');
             if (el) el.scrollTop = 0;
-            this.$nextTick(() => lucide.createIcons());
+            this.$nextTick(() => window.safeCreateIcons());
           },
 
           setPageSize(size) {
@@ -8272,7 +8126,7 @@
             } catch (e) { }
             const el = document.getElementById('logsTableContainer');
             if (el) el.scrollTop = 0;
-            this.$nextTick(() => lucide.createIcons());
+            this.$nextTick(() => window.safeCreateIcons());
           },
 
           jumpToLatestLogs() {
@@ -8281,7 +8135,7 @@
             this.autoScroll = true;
             const el = document.getElementById('logsTableContainer');
             if (el) el.scrollTop = 0;
-            this.$nextTick(() => lucide.createIcons());
+            this.$nextTick(() => window.safeCreateIcons());
           },
 
           pageStartItem() {
@@ -8432,7 +8286,7 @@
               if (e.key === '?' && !isInput && !e.ctrlKey && !e.metaKey) {
                 e.preventDefault();
                 this.showHotkeysModal = !this.showHotkeysModal;
-                this.$nextTick(() => lucide.createIcons());
+                this.$nextTick(() => window.safeCreateIcons());
                 return;
               }
 
@@ -8466,7 +8320,7 @@
             setInterval(() => this.checkForUpdates(), 15 * 60 * 1000);
             this.connectWebSocket();
             this.connectTerminalWebSocket();
-            this.$nextTick(() => lucide.createIcons());
+            this.$nextTick(() => window.safeCreateIcons());
           },
 
           resolveConcreteProject(promptMessage = "Please select target project:", fallback = null) {
@@ -8586,7 +8440,7 @@
                 this.renderTimer = setTimeout(() => {
                   this.filterLogs();
                   this.renderTimer = null;
-                  this.$nextTick(() => lucide.createIcons());
+                  this.$nextTick(() => window.safeCreateIcons());
                 }, 100);
               }
             } else if (msg.type === 'INTERCEPT_TOGGLED') {
@@ -8615,7 +8469,7 @@
               this.newLogsBufferCount = 0;
               this.fetchStats();
               this.fetchProjects();
-              this.$nextTick(() => lucide.createIcons());
+              this.$nextTick(() => window.safeCreateIcons());
             } else if (msg.type === 'NEW_COMMAND' && msg.command) {
               const cmd = msg.command;
               if (this.selectedProject === 'ALL' || this.selectedProject === cmd.project) {
@@ -9048,7 +8902,7 @@
               this.currentPage = Math.max(1, total);
             }
 
-            this.$nextTick(() => lucide.createIcons());
+            this.$nextTick(() => window.safeCreateIcons());
           },
 
           sortLogs(col) {
@@ -9066,7 +8920,7 @@
             try {
               localStorage.setItem('proxsynth_show_col_filters', String(this.showColFilters));
             } catch (e) { }
-            this.$nextTick(() => lucide.createIcons());
+            this.$nextTick(() => window.safeCreateIcons());
           },
 
           getActiveColFiltersCount() {
@@ -9108,7 +8962,7 @@
             try {
               localStorage.setItem('proxsynth_layout_orientation', this.layoutOrientation);
             } catch (e) { }
-            this.$nextTick(() => lucide.createIcons());
+            this.$nextTick(() => window.safeCreateIcons());
           },
 
           toggleMaximize(panel) {
@@ -9117,7 +8971,7 @@
             } else {
               this.maximizedPanel = panel;
             }
-            this.$nextTick(() => lucide.createIcons());
+            this.$nextTick(() => window.safeCreateIcons());
           },
 
           startSplitResize(event) {
@@ -9162,7 +9016,7 @@
             try {
               localStorage.setItem('proxsynth_inspector_view_mode', mode);
             } catch (e) { }
-            this.$nextTick(() => lucide.createIcons());
+            this.$nextTick(() => window.safeCreateIcons());
           },
 
           setInspectorSplitPct(pct) {
@@ -9177,7 +9031,7 @@
             try {
               localStorage.setItem('proxsynth_inspector_split_orientation', this.inspectorSplitOrientation);
             } catch (e) { }
-            this.$nextTick(() => lucide.createIcons());
+            this.$nextTick(() => window.safeCreateIcons());
           },
 
           startInspectorSplitResize(event) {
@@ -9392,7 +9246,7 @@
               }
             } catch (e) { }
             finally { this.inspectorLoading = false; }
-            this.$nextTick(() => lucide.createIcons());
+            this.$nextTick(() => window.safeCreateIcons());
           },
 
           // Open the deep inspector as a modal for a clicked traffic row.
@@ -9708,14 +9562,14 @@
             };
             this.repeaterTabs.push(newTab);
             this.activeRepeaterTabId = newId;
-            this.$nextTick(() => lucide.createIcons());
+            this.$nextTick(() => window.safeCreateIcons());
             return newTab;
           },
 
           selectRepeaterTab(tabId) {
             this.activeRepeaterTabId = tabId;
             this.editingTabId = null;
-            this.$nextTick(() => lucide.createIcons());
+            this.$nextTick(() => window.safeCreateIcons());
           },
 
           closeRepeaterTab(tabId) {
@@ -9727,7 +9581,7 @@
               const nextIdx = Math.max(0, idx - 1);
               this.activeRepeaterTabId = this.repeaterTabs[nextIdx].id;
             }
-            this.$nextTick(() => lucide.createIcons());
+            this.$nextTick(() => window.safeCreateIcons());
           },
 
           duplicateRepeaterTab(tabId) {
@@ -9756,7 +9610,7 @@
             this.repeaterTabs.splice(currentIdx + 1, 0, clonedTab);
             this.activeRepeaterTabId = newId;
             this.showToast({ title: 'Tab Duplicated', message: `Cloned tab '${sourceTab.name}' to '${cloneName}'.` });
-            this.$nextTick(() => lucide.createIcons());
+            this.$nextTick(() => window.safeCreateIcons());
           },
 
           startRenameTab(tabId, currentName) {
@@ -9802,7 +9656,7 @@
               title: 'Sent to Repeater',
               message: `Created new tab '${tabName}' with request payload (${log.project || 'default'}).`
             });
-            this.$nextTick(() => lucide.createIcons());
+            this.$nextTick(() => window.safeCreateIcons());
           },
 
           async sendRepeaterRequest() {
@@ -9879,7 +9733,7 @@
               };
             } finally {
               tab.loading = false;
-              this.$nextTick(() => lucide.createIcons());
+              this.$nextTick(() => window.safeCreateIcons());
             }
           },
 
@@ -10214,7 +10068,7 @@
                   title: 'History Cleared',
                   message: `HTTP traffic history and findings for ${target} have been deleted.`
                 });
-                this.$nextTick(() => lucide.createIcons());
+                this.$nextTick(() => window.safeCreateIcons());
               } else {
                 const err = await res.json().catch(() => ({}));
                 this.showToast({
@@ -10234,7 +10088,7 @@
             this.openLoginModal = true;
             this.fetchSessions();
             this.fetchWorkflowState();
-            this.$nextTick(() => lucide.createIcons());
+            this.$nextTick(() => window.safeCreateIcons());
           },
 
           async fetchWorkflowState() {
@@ -10243,8 +10097,10 @@
               const res = await fetch(`/api/workflow/state?project=${encodeURIComponent(p)}`);
               if (res.ok) {
                 const data = await res.json();
-                this.workflowState = data.state || { entities: {}, hosts: [] };
-                this.$nextTick(() => lucide.createIcons());
+                const st = data.state || { entities: {}, hosts: [] };
+                st.active_bearer_token = data.active_bearer_token || st.active_bearer_token || null;
+                this.workflowState = st;
+                this.$nextTick(() => window.safeCreateIcons());
               }
             } catch (e) { }
           },
@@ -10286,7 +10142,7 @@
               if (res.ok) {
                 const data = await res.json();
                 this.activeSessions = data.sessions || [];
-                this.$nextTick(() => lucide.createIcons());
+                this.$nextTick(() => window.safeCreateIcons());
               }
             } catch (e) { }
           },
@@ -10305,7 +10161,7 @@
                 });
                 await this.fetchSessions();
                 await this.fetchStats();
-                this.$nextTick(() => lucide.createIcons());
+                this.$nextTick(() => window.safeCreateIcons());
               } else {
                 const err = await res.json().catch(() => ({}));
                 this.showToast({
@@ -10331,7 +10187,7 @@
                 });
                 await this.fetchSessions();
                 await this.fetchStats();
-                this.$nextTick(() => lucide.createIcons());
+                this.$nextTick(() => window.safeCreateIcons());
               } else {
                 const err = await res.json().catch(() => ({}));
                 this.showToast({
@@ -10358,7 +10214,7 @@
                 });
                 await this.fetchSessions();
                 await this.fetchStats();
-                this.$nextTick(() => lucide.createIcons());
+                this.$nextTick(() => window.safeCreateIcons());
               }
             } catch (e) {
               this.showToast({ title: 'Error', message: `Could not clear sessions: ${String(e)}` });
@@ -10429,7 +10285,7 @@
                 this.importCookieForm.rawInput = '';
                 await this.fetchSessions();
                 await this.fetchStats();
-                this.$nextTick(() => lucide.createIcons());
+                this.$nextTick(() => window.safeCreateIcons());
               } else {
                 const err = await res.json();
                 this.showToast({
@@ -10445,9 +10301,9 @@
             }
           },
 
-          copyCurl() {
-            if (!this.selectedLogDetail) return;
-            const log = this.selectedLogDetail;
+          copyCurl(logArg) {
+            const log = logArg || this.selectedLogDetail;
+            if (!log) return;
             let curl = `curl -X ${log.method} "${log.url}"`;
             if (log.request_headers) {
               for (const [k, v] of Object.entries(log.request_headers)) {
@@ -10460,6 +10316,63 @@
             navigator.clipboard.writeText(curl);
             this.copiedCurl = true;
             setTimeout(() => this.copiedCurl = false, 2000);
+            if (logArg) {
+              this.showToast({ type: 'success', title: 'Copied cURL', message: `${log.method || 'GET'} ${log.url || ''} copied to clipboard.` });
+            }
+          },
+
+          copyPython(log) {
+            const target = log || this.selectedLogDetail;
+            if (!target) return;
+            const method = (target.method || 'GET').toUpperCase();
+            const url = String(target.url || '').replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+            const headers = target.request_headers && typeof target.request_headers === 'object'
+              ? target.request_headers
+              : {};
+            const headerEntries = Object.entries(headers)
+              .filter(([k]) => k.toLowerCase() !== 'content-length')
+              .map(([k, v]) => `    ${JSON.stringify(String(k))}: ${JSON.stringify(String(v))}`)
+              .join(',\n');
+            const headersBlock = headerEntries ? `headers = {\n${headerEntries}\n}` : 'headers = {}';
+            const bodyStr = target.request_body ? String(target.request_body) : '';
+            const dataBlock = bodyStr ? `data = ${JSON.stringify(bodyStr)}\n` : '';
+            const reqArgs = bodyStr
+              ? 'headers=headers, data=data, proxies=proxies, verify=False'
+              : 'headers=headers, proxies=proxies, verify=False';
+            const snippet = [
+              'import requests',
+              'import urllib3',
+              'urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)',
+              '',
+              `url = "${url}"`,
+              headersBlock,
+              `${dataBlock}proxies = {"http": "http://127.0.0.1:8088", "https": "http://127.0.0.1:8088"}`,
+              `resp = requests.request("${method}", url, ${reqArgs})`,
+              'print(resp.status_code, resp.text[:500])'
+            ].join('\n');
+            navigator.clipboard.writeText(snippet);
+            this.showToast({ type: 'success', title: 'Copied Python Snippet', message: `${method} ${target.url || ''} copied as Python requests.` });
+          },
+
+          async addScopeTarget(host) {
+            const cleanHost = (host || '').trim();
+            if (!cleanHost) return;
+            const existing = (this.scopeForm.allowedRaw || '')
+              .split('\n')
+              .map(s => s.trim())
+              .filter(Boolean);
+            const alreadyPresent = existing.includes(cleanHost);
+            if (!alreadyPresent) {
+              existing.push(cleanHost);
+              this.scopeForm.allowedRaw = existing.join('\n');
+            }
+            this.scopeForm.scope_enabled = true;
+            await this.saveScopeConfig();
+            this.showToast({
+              type: 'success',
+              title: alreadyPresent ? 'Scope Enabled' : 'Host Added to Scope',
+              message: alreadyPresent ? `'${cleanHost}' is already in scope (guardrail enabled).` : `Added '${cleanHost}' to In-Scope targets.`
+            });
           },
 
           // AI ACTIVITY ACTIONS (COMMAND AUDIT & PAYLOAD VAULT WITH PAGINATION)
@@ -10749,7 +10662,7 @@
               title: 'Sent to Repeater',
               message: `Opened new tab for ${label}.`
             });
-            this.$nextTick(() => lucide.createIcons());
+            this.$nextTick(() => window.safeCreateIcons());
           },
 
           showToast(toast) {

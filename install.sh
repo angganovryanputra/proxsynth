@@ -47,17 +47,23 @@ if ! python3 -c "import venv, ensurepip" &>/dev/null; then
     exit 1
 fi
 
-# 3. Setup Virtual Environment
-if [ ! -d "venv" ]; then
-    echo -e "${CYAN}[*] Creating Python virtual environment in ./venv ...${NC}"
-    python3 -m venv venv
+# 3. Setup Virtual Environment (avoid colliding with Windows venv/ on shared /mnt/d/ workspaces)
+if [ -f "venv/Scripts/python.exe" ] || [ -d "venv/Scripts" ] || { [ -d "venv" ] && [ ! -f "venv/bin/activate" ]; }; then
+    VENV_DIR=".venv-wsl"
+else
+    VENV_DIR="venv"
+fi
+
+if [ ! -f "$VENV_DIR/bin/activate" ]; then
+    echo -e "${CYAN}[*] Creating Python virtual environment in ./$VENV_DIR ...${NC}"
+    python3 -m venv "$VENV_DIR"
     echo -e "${GREEN}[+] Virtual environment successfully created.${NC}"
 else
-    echo -e "${GREEN}[+] Existing virtual environment detected in ./venv.${NC}"
+    echo -e "${GREEN}[+] Existing virtual environment detected in ./$VENV_DIR.${NC}"
 fi
 
 # 4. Activate Virtual Environment
-source venv/bin/activate
+source "$VENV_DIR/bin/activate"
 
 # 5. Upgrade pip and Install Dependencies
 echo -e "${CYAN}[*] Upgrading pip...${NC}"
@@ -80,7 +86,7 @@ if [ "$(uname)" = "Linux" ]; then
         sudo playwright install-deps chromium || true
     else
         echo -e "${YELLOW}[*] Note: If headless browser fails to launch, run:${NC}"
-        echo -e "    ${CYAN}sudo ./venv/bin/playwright install-deps chromium${NC}"
+        echo -e "    ${CYAN}sudo ./${VENV_DIR}/bin/playwright install-deps chromium${NC}"
     fi
 fi
 

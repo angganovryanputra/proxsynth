@@ -100,7 +100,11 @@ def register_tool(server, name: Optional[str] = None, description: Optional[str]
                 finally:
                     _structured_ctx.reset(token)
 
-                text_fallback = (str(raw_res) if not isinstance(raw_res, dict) else json.dumps(raw_res, indent=2))[:400]
+                raw_str = str(raw_res) if not isinstance(raw_res, dict) else json.dumps(raw_res, indent=2)
+                if len(raw_str) > 400:
+                    text_fallback = raw_str[:397] + "..."
+                else:
+                    text_fallback = raw_str
 
                 return CallToolResult(
                     content=[TextContent(type="text", text=text_fallback)],
@@ -136,9 +140,8 @@ def register_tool(server, name: Optional[str] = None, description: Optional[str]
                 else:
                     raw_res = fn(*args, **kwargs)
 
-                full_output = kwargs.get("full_output", False)
-                if not full_output and isinstance(raw_res, str) and len(raw_res) > 6000:
-                    truncated = raw_res[:5500] + "\n\n... [Output truncated by ProxSynth Adaptive Context Budgeting (~1,200 tokens). Pass full_output=True to retrieve complete unabridged output.]"
+                if isinstance(raw_res, str) and len(raw_res) > 6000:
+                    truncated = raw_res[:5500] + "\n\n... [Output truncated by ProxSynth Adaptive Context Budgeting (~1,200 tokens). Use get_log_detail or pagination/offset parameters to inspect specific sections.]"
                     return truncated
                 return raw_res
 

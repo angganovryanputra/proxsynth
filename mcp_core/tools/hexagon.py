@@ -38,10 +38,12 @@ from backend.cognitive_hexagon import (
 @proxsynth_tool(name="proxsynth_recon")
 async def proxsynth_recon(
     target: str,
-    mode: Literal["auto", "spider", "ports", "openapi", "domain", "health"] = "auto",
+    mode: Literal["auto", "spider", "ports", "openapi", "domain", "health", "js_miner", "hidden_endpoints"] = "auto",
     project: Optional[str] = None,
     max_pages: int = 15,
-    concurrency: int = 40
+    concurrency: int = 40,
+    max_depth: int = 2,
+    ports_profile: str = "top_100"
 ) -> str:
     """
     [HEXAGON SUPER-TOOL: RECONNAISSANCE & SURFACE MAPPING]
@@ -58,7 +60,9 @@ async def proxsynth_recon(
             mode=mode,
             project=project,
             max_pages=max_pages,
-            concurrency=concurrency
+            concurrency=concurrency,
+            max_depth=max_depth,
+            ports_profile=ports_profile
         )
         return _emit(res)
     except Exception as ex:
@@ -73,7 +77,7 @@ async def proxsynth_recon(
 @proxsynth_tool(name="proxsynth_traffic")
 async def proxsynth_traffic(
     url: Optional[str] = None,
-    action: Literal["auto", "send", "diff", "distill", "search"] = "auto",
+    action: Literal["auto", "send", "diff", "distill", "search", "vault"] = "auto",
     method: str = "GET",
     headers: Optional[Dict[str, str]] = None,
     body: Optional[str] = None,
@@ -82,7 +86,9 @@ async def proxsynth_traffic(
     payload: Optional[str] = None,
     query_search: Optional[str] = None,
     project: Optional[str] = None,
-    allow_unobserved: bool = False
+    allow_unobserved: bool = False,
+    token_budget: Optional[int] = None,
+    highlight_reflection: bool = True
 ) -> str:
     """
     [HEXAGON SUPER-TOOL: TRAFFIC ENGINE & SEMANTIC DIFFING]
@@ -105,7 +111,9 @@ async def proxsynth_traffic(
             payload=payload,
             query_search=query_search,
             project=project,
-            allow_unobserved=allow_unobserved
+            allow_unobserved=allow_unobserved,
+            token_budget=token_budget,
+            highlight_reflection=highlight_reflection
         )
         return _emit(res)
     except Exception as ex:
@@ -119,7 +127,7 @@ async def proxsynth_traffic(
 @proxsynth_tool(name="proxsynth_audit")
 async def proxsynth_audit(
     target_url: Optional[str] = None,
-    vuln_focus: Literal["auto", "access_control", "logic", "oast", "xss", "graphql", "fuzz"] = "auto",
+    vuln_focus: Literal["auto", "access_control", "logic", "oast", "xss", "graphql", "fuzz", "chain", "csrf", "upload", "cache", "race", "jwt"] = "auto",
     log_id: Optional[int] = None,
     params: Optional[Dict[str, Any]] = None,
     headers: Optional[Dict[str, str]] = None,
@@ -167,7 +175,11 @@ async def proxsynth_session(
     token: Optional[str] = None,
     headers: Optional[Dict[str, str]] = None,
     login_url: Optional[str] = None,
-    project: Optional[str] = None
+    project: Optional[str] = None,
+    cookies: Optional[Dict[str, str]] = None,
+    login_payload: Optional[Dict[str, Any]] = None,
+    login_method: str = "POST",
+    token_json_path: Optional[str] = None
 ) -> str:
     """
     [HEXAGON SUPER-TOOL: IDENTITY VAULT & SESSION LIFECYCLE]
@@ -185,7 +197,11 @@ async def proxsynth_session(
             token=token,
             headers=headers,
             login_url=login_url,
-            project=project
+            project=project,
+            cookies=cookies,
+            login_payload=login_payload,
+            login_method=login_method,
+            token_json_path=token_json_path
         )
         return _emit(res)
     except Exception as ex:
@@ -200,7 +216,7 @@ async def proxsynth_session(
 async def proxsynth_verify_and_export(
     finding_id: Optional[int] = None,
     log_id: Optional[int] = None,
-    format: Literal["auto", "nuclei", "report_markdown", "verify"] = "auto",
+    format: Literal["auto", "nuclei", "report_markdown", "sarif", "ci_report", "verify"] = "auto",
     project: Optional[str] = None
 ) -> str:
     """

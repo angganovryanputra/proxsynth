@@ -123,7 +123,8 @@ def passive_sniff_auth_tokens(
     try:
         sess = db.query(ActiveSession).filter(
             ActiveSession.project == clean_proj,
-            ActiveSession.domain.ilike(f"%{norm_host}%")
+            ActiveSession.identity_role == "primary",
+            (ActiveSession.domain == norm_host) | (ActiveSession.domain.ilike(f"{norm_host}:%"))
         ).first()
 
         state_data: Dict[str, Any] = {}
@@ -172,7 +173,8 @@ def get_sniffed_token_for_host(host: str, project: str = "default") -> Optional[
     try:
         sess = db.query(ActiveSession).filter(
             ActiveSession.project == clean_proj,
-            ActiveSession.domain.ilike(f"%{norm_host}%"),
+            ActiveSession.identity_role == "primary",
+            (ActiveSession.domain == norm_host) | (ActiveSession.domain.ilike(f"{norm_host}:%")),
             ActiveSession.is_active == True
         ).first()
         if sess:
@@ -231,7 +233,12 @@ def track_response_entities(
                         clean_k = k.lower().replace("-", "_").replace(" ", "")
                         # Check match against known entity keywords
                         for std_entity, aliases in ENTITY_KEYWORDS.items():
-                            if clean_k in aliases or any(alias in clean_k for alias in aliases):
+                            if any(
+                                clean_k == alias
+                                or clean_k.endswith("_" + alias)
+                                or clean_k.startswith(alias + "_")
+                                for alias in aliases
+                            ):
                                 if isinstance(v, (int, str)) and v != "":
                                     curr = host_state["entities"].setdefault(std_entity, [])
                                     if v not in curr:

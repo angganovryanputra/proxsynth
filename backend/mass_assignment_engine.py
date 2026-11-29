@@ -174,6 +174,17 @@ def build_mass_assignment_payloads(
     return payloads
 
 
+def _contains_nested_key_value(obj: Any, target_key: str, target_value: Any) -> bool:
+    """Recursively searches nested dicts/lists for target_key matching target_value."""
+    if isinstance(obj, dict):
+        if target_key in obj and str(obj[target_key]).lower() == str(target_value).lower():
+            return True
+        return any(_contains_nested_key_value(v, target_key, target_value) for v in obj.values())
+    if isinstance(obj, list):
+        return any(_contains_nested_key_value(item, target_key, target_value) for item in obj)
+    return False
+
+
 def evaluate_mass_assignment(
     injected_field: str,
     injected_value: Any,
@@ -214,9 +225,8 @@ def evaluate_mass_assignment(
     reflected = False
     try:
         resp_json = json.loads(text)
-        if isinstance(resp_json, dict) and injected_field in resp_json:
-            if str(resp_json[injected_field]).lower() == str(injected_value).lower():
-                reflected = True
+        if _contains_nested_key_value(resp_json, injected_field, injected_value):
+            reflected = True
     except Exception:
         pattern = f'"{injected_field}":'
         if pattern in text:
@@ -345,10 +355,10 @@ async def audit_mass_assignment(
 
         baseline: Optional[Dict[str, Any]] = None
         if injected_probes:
-            baseline_headers = dict(req_headers)
-            baseline_headers, _ = apply_rotating_user_agent(baseline_headers)
-            try:
-                async with httpx.AsyncClient(verify=False, follow_redirects=False, timeout=httpx.Timeout(3.0, connect=0.8), **proxy_kwargs) as client:
+            async with httpx.AsyncClient(verify=False, follow_redirects=False, timeout=httpx.Timeout(3.0, connect=0.8), **proxy_kwargs) as client:
+                baseline_headers = dict(req_headers)
+                baseline_headers, _ = apply_rotating_user_agent(baseline_headers)
+                try:
                     baseline_resp = await client.request(
                         method=clean_method,
                         url=log.url,
@@ -356,110 +366,109 @@ async def audit_mass_assignment(
                         content=(req_body or "").encode("utf-8")
                     )
                     baseline = {"status": baseline_resp.status_code, "text": baseline_resp.text or ""}
-            except Exception:
-                baseline = None
+                except Exception:
+                    baseline = None
 
-        for probe in injected_probes:
-            kind = probe["kind"]
-            keys_tested = probe["injected_fields"]
-            injected_map = probe["injected_map"]
+                for probe in injected_probes:
+                    kind = probe["kind"]
+                    keys_tested = probe["injected_fields"]
+                    injected_map = probe["injected_map"]
 
-            probe_headers = dict(req_headers)
-            if kind == "query":
-                request_url = urllib.parse.urlunsplit((
-                    split_url.scheme, split_url.netloc, split_url.path, probe["body"], split_url.fragment
-                ))
-                request_body_bytes = (req_body or "").encode("utf-8")
-                # Leave Content-Type as the original request's; the mutation is in the URL.
-            else:
-                request_url = log.url
-                request_body_bytes = probe["body"].encode("utf-8")
-                probe_headers["Content-Type"] = probe["content_type"]
+                    probe_headers = dict(req_headers)
+                    if kind == "query":
+                        request_url = urllib.parse.urlunsplit((
+                            split_url.scheme, split_url.netloc, split_url.path, probe["body"], split_url.fragment
+                        ))
+                        request_body_bytes = (req_body or "").encode("utf-8")
+                        # Leave Content-Type as the original request's; the mutation is in the URL.
+                    else:
+                        request_url = log.url
+                        request_body_bytes = probe["body"].encode("utf-8")
+                        probe_headers["Content-Type"] = probe["content_type"]
 
-            probe_headers, _ = apply_rotating_user_agent(probe_headers)
+                    probe_headers, _ = apply_rotating_user_agent(probe_headers)
 
-            try:
-                async with httpx.AsyncClient(verify=False, follow_redirects=False, timeout=httpx.Timeout(3.0, connect=0.8), **proxy_kwargs) as client:
-                    resp = await client.request(
-                        method=clean_method,
-                        url=request_url,
-                        headers=probe_headers,
-                        content=request_body_bytes
-                    )
-
-                    resp_text = resp.text or ""
-                    resp_status = resp.status_code
-                    injected_resp = {"status": resp_status, "text": resp_text}
-
-                    reflected_keys = []
-                    delta_detected = False
-                    for k in keys_tested:
-                        evaluation = evaluate_mass_assignment(k, injected_map[k], baseline, injected_resp)
-                        if evaluation["reflected"]:
-                            reflected_keys.append(f"{k}={injected_map[k]}")
-                        elif evaluation["delta_hit"]:
-                            delta_detected = True
-
-                    # Reflected fields are individually attributable. A whole-
-                    # response delta is a property of the probe as a whole and
-                    # cannot be pinned to any single injected field, so it is
-                    # reported once per probe (and only when nothing concretely
-                    # reflected) rather than duplicated across every field.
-                    accepted_keys = list(reflected_keys)
-                    if delta_detected and not reflected_keys:
-                        accepted_keys.append(
-                            f"response delta vs baseline ({probe['kind']} probe, "
-                            f"{len(keys_tested)} privilege fields injected)"
+                    try:
+                        resp = await client.request(
+                            method=clean_method,
+                            url=request_url,
+                            headers=probe_headers,
+                            content=request_body_bytes
                         )
 
-                    if accepted_keys:
-                        title = f"Mass Assignment / Over-Posting on {log.path} ({', '.join(accepted_keys[:3])})"
-                        desc = (
-                            f"The mutation endpoint '{log.path}' appears to bind administrative properties into "
-                            f"its internal model without strict DTO validation. The server accepted the following "
-                            f"injected privilege signals (reflected values are confirmed bound; a 'response delta' "
-                            f"indicates a behavioural change that warrants manual confirmation): {', '.join(accepted_keys)}."
-                        )
-                        evidence = (
-                            f"Injection Vector: {probe['label']}\n"
-                            f"Injected Payload Keys: {', '.join(keys_tested)}\n"
-                            f"Confirmed Bound Properties: {', '.join(accepted_keys)}\n"
-                            f"Response Status: {resp_status}\n"
-                            f"Response Snippet:\n{resp_text[:350]}"
-                        )
-                        remediation = (
-                            "Implement strict Data Transfer Object (DTO) schema validation. Never bind request "
-                            "parameters directly to database or entity models. Use allowlists for accepted fields."
-                        )
+                        resp_text = resp.text or ""
+                        resp_status = resp.status_code
+                        injected_resp = {"status": resp_status, "text": resp_text}
 
-                        existing = db.query(Finding).filter(Finding.log_id == log.id, Finding.title == title).first()
-                        if not existing:
-                            finding = Finding(
-                                log_id=log.id,
-                                title=title,
-                                severity="HIGH",
-                                category="Mass Assignment / Over-Posting",
-                                evidence=evidence,
-                                description=desc,
-                                remediation=remediation
+                        reflected_keys = []
+                        delta_detected = False
+                        for k in keys_tested:
+                            evaluation = evaluate_mass_assignment(k, injected_map[k], baseline, injected_resp)
+                            if evaluation["reflected"]:
+                                reflected_keys.append(f"{k}={injected_map[k]}")
+                            elif evaluation["delta_hit"]:
+                                delta_detected = True
+
+                        # Reflected fields are individually attributable. A whole-
+                        # response delta is a property of the probe as a whole and
+                        # cannot be pinned to any single injected field, so it is
+                        # reported once per probe (and only when nothing concretely
+                        # reflected) rather than duplicated across every field.
+                        accepted_keys = list(reflected_keys)
+                        if delta_detected and not reflected_keys:
+                            accepted_keys.append(
+                                f"response delta vs baseline ({probe['kind']} probe, "
+                                f"{len(keys_tested)} privilege fields injected)"
                             )
-                            db.add(finding)
-                            db.commit()
-                            db.refresh(finding)
-                            findings_created.append(finding.to_dict())
 
-                            if ws_broadcast_callback:
-                                try:
-                                    await ws_broadcast_callback({
-                                        "type": "MASS_ASSIGNMENT_HIT",
-                                        "finding": finding.to_dict(),
-                                        "url": log.url,
-                                        "accepted_keys": accepted_keys
-                                    })
-                                except Exception:
-                                    pass
-            except Exception:
-                continue
+                        if accepted_keys:
+                            title = f"Mass Assignment / Over-Posting on {log.path} ({', '.join(accepted_keys[:3])})"
+                            desc = (
+                                f"The mutation endpoint '{log.path}' appears to bind administrative properties into "
+                                f"its internal model without strict DTO validation. The server accepted the following "
+                                f"injected privilege signals (reflected values are confirmed bound; a 'response delta' "
+                                f"indicates a behavioural change that warrants manual confirmation): {', '.join(accepted_keys)}."
+                            )
+                            evidence = (
+                                f"Injection Vector: {probe['label']}\n"
+                                f"Injected Payload Keys: {', '.join(keys_tested)}\n"
+                                f"Confirmed Bound Properties: {', '.join(accepted_keys)}\n"
+                                f"Response Status: {resp_status}\n"
+                                f"Response Snippet:\n{resp_text[:350]}"
+                            )
+                            remediation = (
+                                "Implement strict Data Transfer Object (DTO) schema validation. Never bind request "
+                                "parameters directly to database or entity models. Use allowlists for accepted fields."
+                            )
+
+                            existing = db.query(Finding).filter(Finding.log_id == log.id, Finding.title == title).first()
+                            if not existing:
+                                finding = Finding(
+                                    log_id=log.id,
+                                    title=title,
+                                    severity="HIGH",
+                                    category="Mass Assignment / Over-Posting",
+                                    evidence=evidence,
+                                    description=desc,
+                                    remediation=remediation
+                                )
+                                db.add(finding)
+                                db.commit()
+                                db.refresh(finding)
+                                findings_created.append(finding.to_dict())
+
+                                if ws_broadcast_callback:
+                                    try:
+                                        await ws_broadcast_callback({
+                                            "type": "MASS_ASSIGNMENT_HIT",
+                                            "finding": finding.to_dict(),
+                                            "url": log.url,
+                                            "accepted_keys": accepted_keys
+                                        })
+                                    except Exception:
+                                        pass
+                    except Exception:
+                        continue
 
         return {
             "status": "completed",

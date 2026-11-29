@@ -75,6 +75,22 @@ def get_system_version() -> Dict[str, Any]:
     }
 
 
+async def _communicate_with_timeout(proc: asyncio.subprocess.Process, timeout: float) -> Tuple[bytes, bytes]:
+    """Awaits process output with timeout, killing and reaping the process on timeout."""
+    try:
+        return await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    except asyncio.TimeoutError:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+        try:
+            await proc.wait()
+        except Exception:
+            pass
+        raise
+
+
 async def async_check_for_updates(force: bool = False) -> Dict[str, Any]:
     """
     Checks remote Git repository (or simulation mode) to determine if updates exist.
@@ -86,9 +102,10 @@ async def async_check_for_updates(force: bool = False) -> Dict[str, Any]:
     if not force and _last_update_check is not None and (now - _last_check_timestamp) < _CHECK_CACHE_TTL:
         return _last_update_check
 
-    current_commit = get_current_commit()
-    branch = get_current_branch()
-    sys_info = get_system_version()
+    current_commit, branch = await asyncio.gather(
+        asyncio.to_thread(get_current_commit),
+        asyncio.to_thread(get_current_branch)
+    )
 
     # Simulation check hook for operator UI demonstration
     simulated = os.getenv("PROXSYNTH_SIMULATE_UPDATE", "").strip().lower() in ("1", "true", "yes")
@@ -128,12 +145,9 @@ async def async_check_for_updates(force: bool = False) -> Dict[str, Any]:
             stderr=asyncio.subprocess.PIPE
         )
         try:
-            await asyncio.wait_for(fetch_proc.communicate(), timeout=6.0)
+            await _communicate_with_timeout(fetch_proc, timeout=6.0)
         except asyncio.TimeoutError:
-            try:
-                fetch_proc.kill()
-            except Exception:
-                pass
+            pass
 
         # Check commit discrepancy
         rev_proc = await asyncio.create_subprocess_exec(
@@ -142,7 +156,7 @@ async def async_check_for_updates(force: bool = False) -> Dict[str, Any]:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE
         )
-        out, _ = await asyncio.wait_for(rev_proc.communicate(), timeout=3.0)
+        out, _ = await _communicate_with_timeout(rev_proc, timeout=3.0)
         count_str = out.decode("utf-8", errors="replace").strip()
         if count_str.isdigit():
             commits_behind = int(count_str)
@@ -156,7 +170,7 @@ async def async_check_for_updates(force: bool = False) -> Dict[str, Any]:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE
             )
-            hout, _ = await asyncio.wait_for(hash_proc.communicate(), timeout=3.0)
+            hout, _ = await _communicate_with_timeout(hash_proc, timeout=3.0)
             latest_commit = hout.decode("utf-8", errors="replace").strip() or latest_commit
 
             # Get changelog summary
@@ -166,7 +180,7 @@ async def async_check_for_updates(force: bool = False) -> Dict[str, Any]:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE
             )
-            lout, _ = await asyncio.wait_for(log_proc.communicate(), timeout=3.0)
+            lout, _ = await _communicate_with_timeout(log_proc, timeout=3.0)
             log_lines = lout.decode("utf-8", errors="replace").strip().splitlines()
             changelog = [line.strip() for line in log_lines if line.strip()]
 
@@ -220,7 +234,7 @@ async def async_perform_system_update(ws_manager=None) -> Dict[str, Any]:
 
     await _emit("INIT", "Starting Proxsynth system & MCP server auto-update...")
 
-    branch = get_current_branch()
+    branch = await asyncio.to_thread(get_current_branch)
 
     # 1. Pull latest code from remote Git repository
     await _emit("GIT_PULL", f"Pulling latest commits from origin/{branch}...")
@@ -231,7 +245,7 @@ async def async_perform_system_update(ws_manager=None) -> Dict[str, Any]:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE
         )
-        out, err = await asyncio.wait_for(proc.communicate(), timeout=25.0)
+        out, err = await _communicate_with_timeout(proc, timeout=25.0)
         out_text = out.decode("utf-8", errors="replace").strip()
         err_text = err.decode("utf-8", errors="replace").strip()
         
@@ -243,7 +257,7 @@ async def async_perform_system_update(ws_manager=None) -> Dict[str, Any]:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE
             )
-            out2, err2 = await asyncio.wait_for(proc2.communicate(), timeout=25.0)
+            out2, err2 = await _communicate_with_timeout(proc2, timeout=25.0)
             if proc2.returncode != 0:
                 err_msg = err2.decode("utf-8", errors="replace").strip() or err_text
                 await _emit("GIT_PULL", f"Git pull failed: {err_msg}", status="FAILED")
@@ -275,16 +289,16 @@ async def async_perform_system_update(ws_manager=None) -> Dict[str, Any]:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE
             )
-            p_out, p_err = await asyncio.wait_for(pip_proc.communicate(), timeout=60.0)
+            p_out, p_err = await _communicate_with_timeout(pip_proc, timeout=60.0)
             if pip_proc.returncode == 0:
                 await _emit("DEPENDENCIES", "Dependencies verified and updated successfully.", status="SUCCESS")
             else:
-                await _emit("DEPENDENCIES", f"Dependency sync warning: {p_err.decode()[:100]}", status="WARNING")
+                await _emit("DEPENDENCIES", f"Dependency sync warning: {p_err.decode('utf-8', errors='replace')[:100]}", status="WARNING")
         except Exception as ex:
             await _emit("DEPENDENCIES", f"Skipping pip sync: {str(ex)}", status="WARNING")
 
     # 3. Reload version cache and finalize
-    new_commit = get_current_commit()
+    new_commit = await asyncio.to_thread(get_current_commit)
     global _last_update_check, _last_check_timestamp
     _last_update_check = None
     _last_check_timestamp = 0.0

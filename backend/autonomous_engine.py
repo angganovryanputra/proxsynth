@@ -16,6 +16,8 @@ import urllib.parse
 from datetime import datetime
 from typing import Dict, Any, List, Optional, Set
 
+import httpx
+
 from backend.database import SessionLocal, TargetAsset, TargetEndpoint, Finding, HttpLog, CampaignRecord, ActiveSession
 from backend.campaign_orchestrator import classify_target_input, CircuitBreaker
 from backend.spider_engine import crawl_and_map_target
@@ -156,7 +158,25 @@ class AutonomousPentestEngine:
 
         # Deep Tech Stack Fingerprinting across target domain & assets
         try:
-            fp_res = fingerprint_tech_stack(url=target_web_url)
+            probe_headers: Dict[str, str] = {}
+            probe_body: str = ""
+            probe_status: Optional[int] = None
+            try:
+                async with httpx.AsyncClient(verify=False, timeout=5.0, follow_redirects=True) as probe_client:
+                    probe_resp = await probe_client.get(target_web_url)
+                    probe_headers = dict(probe_resp.headers)
+                    probe_body = probe_resp.text
+                    probe_status = probe_resp.status_code
+                    self.circuit_breaker.record_response_code(probe_status)
+            except Exception as probe_ex:
+                await self._emit_telemetry(f"Initial tech probe notice for {target_web_url}: {probe_ex}", "WARN")
+
+            fp_res = fingerprint_tech_stack(
+                url=target_web_url,
+                response_headers=probe_headers,
+                response_body=probe_body,
+                status_code=probe_status
+            )
             enrich_target_asset_with_fingerprint(host=target_domain, project=self.project, fingerprint=fp_res)
             await self._emit_telemetry(f"Tech stack fingerprinted: [{fp_res.get('primary_stack')}] ({fp_res.get('confidence')} confidence). Framework: {fp_res.get('framework_details')}.")
         except Exception as ex:
@@ -185,18 +205,34 @@ class AutonomousPentestEngine:
             db.close()
 
         sem = asyncio.Semaphore(self.concurrency)
+        bola_scan_cache: Optional[Dict[str, Any]] = None
+        bola_scan_lock = asyncio.Lock()
 
         async def _audit_endpoint_category(ep: TargetEndpoint, cat: str):
+            nonlocal bola_scan_cache
             async with sem:
                 ep_url = ep.url or f"http://{ep.asset.host}{ep.path}"
                 ep_method = (ep.method or "GET").upper()
-                cell_status = "PASSED_CLEAN"
-                audit_notes = f"Exhaustive test completed for {cat}."
+                cell_status = "SKIPPED"
+                audit_notes = f"Skipped {cat}: preconditions not met."
                 finding_id = None
+
+                if self.circuit_breaker.is_tripped:
+                    update_matrix_cell(
+                        project=self.project,
+                        endpoint_id=ep.id,
+                        vuln_category=cat,
+                        status="SKIPPED",
+                        notes=f"Skipped {cat}: {self.circuit_breaker.trip_reason}",
+                        finding_id=None
+                    )
+                    return
 
                 # Resolve matching HttpLog and ActiveSession for this endpoint if needed
                 matched_log = None
                 active_token = None
+                active_cookies = None
+                active_auth_headers: Dict[str, Any] = {}
                 db_lookup = SessionLocal()
                 try:
                     path_only = ep.path or (urllib.parse.urlparse(ep_url).path if ep_url else "")
@@ -209,13 +245,17 @@ class AutonomousPentestEngine:
                     active_sess = db_lookup.query(ActiveSession).filter(ActiveSession.project == self.project).first()
                     if active_sess:
                         st = active_sess.get_decrypted_state()
-                        active_token = st.get("bearer_token") or active_sess.domain
-                        if not active_token:
-                            auth_hdrs = st.get("auth_headers", {})
-                            for hk, hv in auth_hdrs.items():
+                        raw_token = st.get("bearer_token")
+                        active_token = raw_token.strip() if isinstance(raw_token, str) and raw_token.strip() else None
+                        active_cookies = st.get("cookies") or None
+                        active_auth_headers = st.get("auth_headers") or {}
+                        if not active_token and isinstance(active_auth_headers, dict):
+                            for hk, hv in active_auth_headers.items():
                                 if hk.lower() in ("authorization", "x-auth-token") and hv:
-                                    active_token = hv.replace("Bearer ", "").strip()
-                                    break
+                                    cleaned = str(hv).replace("Bearer ", "").strip()
+                                    if cleaned:
+                                        active_token = cleaned
+                                        break
                 except Exception:
                     pass
                 finally:
@@ -245,12 +285,21 @@ class AutonomousPentestEngine:
                                 cell_status = "VULNERABLE"
                                 audit_notes = f"BOLA/IDOR confirmed: {b_res.get('title', 'BOLA')} ({b_res.get('role', 'secondary')} role)."
                                 finding_id = b_res.get("finding_id")
+                            else:
+                                cell_status = "PASSED_CLEAN"
+                                audit_notes = f"Exhaustive test completed for {cat}."
                         else:
-                            from backend.bola_matrix import run_full_bola_matrix_scan
-                            b_scan = await run_full_bola_matrix_scan(project=self.project)
-                            if b_scan.get("total_findings", 0) > 0:
+                            async with bola_scan_lock:
+                                if bola_scan_cache is None:
+                                    from backend.bola_matrix import run_full_bola_matrix_scan
+                                    bola_scan_cache = await run_full_bola_matrix_scan(project=self.project)
+                            vulns_detected = (bola_scan_cache or {}).get("vulnerabilities_detected", 0)
+                            if vulns_detected > 0:
                                 cell_status = "VULNERABLE"
-                                audit_notes = f"BOLA/IDOR detected via autonomous matrix scan ({b_scan.get('total_findings')} finding(s))."
+                                audit_notes = f"BOLA/IDOR detected via autonomous matrix scan ({vulns_detected} finding(s))."
+                            else:
+                                cell_status = "PASSED_CLEAN"
+                                audit_notes = "BOLA/IDOR matrix scan completed with 0 vulnerabilities detected."
 
                     elif cat == "BFLA_ACCESS":
                         # Check verb tampering & function-level access control
@@ -267,6 +316,9 @@ class AutonomousPentestEngine:
                         if bfla_res and bfla_res.get("is_vulnerable"):
                             cell_status = "VULNERABLE"
                             audit_notes = f"BFLA Verb Tampering confirmed: {bfla_res.get('title')}."
+                        else:
+                            cell_status = "PASSED_CLEAN"
+                            audit_notes = f"Exhaustive test completed for {cat}."
 
                     elif cat == "INJECTION_FUZZ":
                         # Run context-aware parameter fuzzing (SQLi, XSS, SSTI, LFI, RCE, Prototype Pollution)
@@ -299,6 +351,9 @@ class AutonomousPentestEngine:
                             if fuzz_res and fuzz_res.get("total_anomalies_confirmed", 0) > 0:
                                 cell_status = "VULNERABLE"
                                 audit_notes = f"Contextual injection fuzzing confirmed {fuzz_res.get('total_anomalies_confirmed')} flaw(s) on stack [{fuzz_res.get('tech_stack')}]."
+                            else:
+                                cell_status = "PASSED_CLEAN"
+                                audit_notes = f"Exhaustive test completed for {cat}."
 
                     elif cat == "OAST_BLIND_CANARY":
                         # Spray multi-protocol canaries (SSRF, Blind RCE, Log4j) across parameters and hidden headers
@@ -312,6 +367,9 @@ class AutonomousPentestEngine:
                         if oast_res and oast_res.get("confirmed_vulnerabilities_count", 0) > 0:
                             cell_status = "VULNERABLE"
                             audit_notes = f"OAST Canary Out-of-Band callback confirmed ({oast_res.get('confirmed_vulnerabilities_count')} callbacks)."
+                        else:
+                            cell_status = "PASSED_CLEAN"
+                            audit_notes = f"Exhaustive test completed for {cat}."
 
                     elif cat == "MASS_ASSIGNMENT":
                         if ep_method in ("POST", "PUT", "PATCH") and matched_log:
@@ -322,6 +380,9 @@ class AutonomousPentestEngine:
                                 f_list = ma_res.get("findings", [])
                                 if f_list and isinstance(f_list[0], dict):
                                     finding_id = f_list[0].get("id")
+                            else:
+                                cell_status = "PASSED_CLEAN"
+                                audit_notes = f"Exhaustive test completed for {cat}."
 
                     elif cat == "BUSINESS_LOGIC":
                         if matched_log:
@@ -332,6 +393,9 @@ class AutonomousPentestEngine:
                                 f_list = bl_res.get("findings", [])
                                 if f_list and isinstance(f_list[0], dict):
                                     finding_id = f_list[0].get("id")
+                            else:
+                                cell_status = "PASSED_CLEAN"
+                                audit_notes = f"Exhaustive test completed for {cat}."
 
                     elif cat == "AUTH_JWT_SECURITY":
                         token_candidate = active_token
@@ -340,20 +404,30 @@ class AutonomousPentestEngine:
                                 mhdrs = json.loads(matched_log.request_headers)
                                 for hk, hv in mhdrs.items():
                                     if hk.lower() in ("authorization", "x-auth-token") and hv:
-                                        token_candidate = hv.replace("Bearer ", "").strip()
-                                        break
+                                        cleaned = str(hv).replace("Bearer ", "").strip()
+                                        if cleaned:
+                                            token_candidate = cleaned
+                                            break
                             except Exception:
                                 pass
-                        if not token_candidate:
-                            token_candidate = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.t-IDcSemACt8x4iTMCda8Yhe3iZaWbvV5XKSTbuAn0M"
 
-                        jwt_res = await audit_jwt_security(token=token_candidate, test_url=ep_url, method=ep_method, project=self.project)
-                        if jwt_res and (jwt_res.get("is_vulnerable") or jwt_res.get("findings")):
-                            cell_status = "VULNERABLE"
-                            audit_notes = "JWT signature bypass / algorithm none flaw confirmed."
+                        has_auth_material = bool(token_candidate or active_cookies or active_auth_headers)
+                        if has_auth_material and token_candidate:
+                            jwt_res = await audit_jwt_security(token=token_candidate, test_url=ep_url, method=ep_method, project=self.project)
+                            if jwt_res and (jwt_res.get("is_vulnerable") or jwt_res.get("findings")):
+                                cell_status = "VULNERABLE"
+                                audit_notes = "JWT signature bypass / algorithm none flaw confirmed."
+                            else:
+                                cell_status = "PASSED_CLEAN"
+                                audit_notes = f"Exhaustive test completed for {cat}."
+                        else:
+                            cell_status = "SKIPPED"
+                            audit_notes = "Skipped AUTH_JWT_SECURITY: no valid bearer token, cookie, or auth header available."
 
+                    self.circuit_breaker.check_recent_db_logs(self.project)
                 except Exception as ex:
-                    audit_notes = f"Probe executed; edge case note: {ex}"
+                    cell_status = "SKIPPED"
+                    audit_notes = f"Probe skipped/errored: {ex}"
 
                 # Update matrix cell
                 update_matrix_cell(
@@ -393,7 +467,7 @@ class AutonomousPentestEngine:
                     project=self.project
                 )
                 if ver_res.get("is_confirmed"):
-                    confirmed_findings.append(f)
+                    confirmed_findings.append({"id": f.id, "title": f.title})
                     await self._emit_telemetry(f"Finding #{f.id} ({f.title}) verified with Ground-Truth Oracle!")
         finally:
             db.close()
@@ -428,10 +502,10 @@ class AutonomousPentestEngine:
             nuclei_pocs = []
             for f in confirmed_findings[:5]:
                 try:
-                    n_tmpl = export_finding_to_nuclei(finding_id=f.id)
+                    n_tmpl = export_finding_to_nuclei(finding_id=f["id"])
                     nuclei_pocs.append({
-                        "finding_id": f.id,
-                        "title": f.title,
+                        "finding_id": f["id"],
+                        "title": f["title"],
                         "template_yaml": n_tmpl
                     })
                 except Exception:

@@ -49,30 +49,50 @@ class PlaywrightPoolManager:
     """
     _playwright = None
     _browser = None
-    _lock = asyncio.Lock()
+    _upstream_proxy: Optional[str] = None
+    _locks: Dict[int, asyncio.Lock] = {}
+
+    @classmethod
+    def _get_lock(cls) -> asyncio.Lock:
+        loop = asyncio.get_running_loop()
+        loop_id = id(loop)
+        lock = cls._locks.get(loop_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            cls._locks[loop_id] = lock
+        return lock
 
     @classmethod
     async def get_browser(cls, upstream_proxy: Optional[str] = None):
         from playwright.async_api import async_playwright
-        async with cls._lock:
+        norm_proxy = upstream_proxy.strip() if upstream_proxy and upstream_proxy.strip() else None
+        async with cls._get_lock():
             if cls._playwright is None:
                 cls._playwright = await async_playwright().start()
-            launch_kwargs = {"headless": True}
-            if upstream_proxy and upstream_proxy.strip():
-                launch_kwargs["proxy"] = {"server": upstream_proxy.strip()}
+            if cls._browser is not None and cls._browser.is_connected() and cls._upstream_proxy != norm_proxy:
+                try:
+                    await cls._browser.close()
+                except Exception:
+                    pass
+                cls._browser = None
+            launch_kwargs: Dict[str, Any] = {"headless": True}
+            if norm_proxy:
+                launch_kwargs["proxy"] = {"server": norm_proxy}
             if cls._browser is None or not cls._browser.is_connected():
                 cls._browser = await cls._playwright.chromium.launch(**launch_kwargs)
+                cls._upstream_proxy = norm_proxy
             return cls._browser
 
     @classmethod
     async def cleanup(cls):
-        async with cls._lock:
+        async with cls._get_lock():
             if cls._browser:
                 try:
                     await cls._browser.close()
                 except Exception:
                     pass
                 cls._browser = None
+                cls._upstream_proxy = None
             if cls._playwright:
                 try:
                     await cls._playwright.stop()
@@ -106,7 +126,7 @@ async def render_page(
         }
 
     parsed = urllib.parse.urlparse(url)
-    domain = parsed.netloc
+    domain = (parsed.hostname or parsed.netloc.split(":")[0]).lower()
 
     intercepted_requests: List[Dict[str, Any]] = []
 
@@ -119,7 +139,11 @@ async def render_page(
     # Inject existing active session cookies if available
     db = SessionLocal()
     try:
-        sess_record = db.query(ActiveSession).filter(ActiveSession.domain == domain).first()
+        sess_record = db.query(ActiveSession).filter(
+            ActiveSession.domain == domain,
+            ActiveSession.identity_role == "primary",
+            ActiveSession.is_active == True
+        ).first()
         if sess_record:
             try:
                 state_data = sess_record.get_decrypted_state()
@@ -209,23 +233,32 @@ async def render_page(
 
 def _save_session_cookies(project: str, domain: str, storage_state: dict):
     """Upserts captured session state into SQLite ActiveSession table with encryption."""
+    clean_proj = (project or "default").strip().lower()
+    clean_dom = (urllib.parse.urlsplit(f"//{domain}").hostname or domain.split(":")[0]).strip().lower()
     db = SessionLocal()
     try:
-        existing = db.query(ActiveSession).filter(ActiveSession.domain == domain).first()
+        existing = db.query(ActiveSession).filter(
+            ActiveSession.project == clean_proj,
+            ActiveSession.domain == clean_dom,
+            ActiveSession.identity_role == "primary"
+        ).first()
         if existing:
-            existing.project = project
             existing.set_encrypted_state(storage_state)
+            existing.is_active = True
             existing.updated_at = datetime.now()
         else:
             new_session = ActiveSession(
-                project=project,
-                domain=domain,
+                project=clean_proj,
+                domain=clean_dom,
+                identity_role="primary",
+                is_active=True,
                 updated_at=datetime.now()
             )
             new_session.set_encrypted_state(storage_state)
             db.add(new_session)
         db.commit()
     except Exception as ex:
+        db.rollback()
         logger.warning("Error saving active session: %s", ex)
     finally:
         db.close()
@@ -469,8 +502,8 @@ async def spawn_interactive_login(
             page.on("framenavigated", lambda frame: asyncio.create_task(on_frame_navigated(frame)))
 
             # If user closes browser window directly, finalize capture immediately
-            context.on("close", lambda: completion_event.set())
-            page.on("close", lambda: completion_event.set())
+            context.on("close", lambda *_: completion_event.set())
+            page.on("close", lambda *_: completion_event.set())
 
             try:
                 await page.goto(clean_url, wait_until="domcontentloaded", timeout=45000)

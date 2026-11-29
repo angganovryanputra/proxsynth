@@ -48,8 +48,44 @@ jobs:
           python -m py_compile mcp_server.py
           python -m py_compile backend/*.py
           python -m py_compile mcp_core/*.py
+          python -m py_compile mcp_core/tools/*.py
           python -m py_compile tests/*.py
           echo "[+] Bytecode compilation passed."
+
+      - name: Frontend JS Syntax Gate
+        shell: bash
+        run: |
+          echo "[*] Checking frontend JavaScript syntax (external & inline)..."
+          python - <<'EOF'
+          import pathlib, re, subprocess, sys, tempfile
+
+          failed = False
+          for js_file in sorted(pathlib.Path("frontend/js").rglob("*.js")):
+              res = subprocess.run(["node", "--check", str(js_file)], capture_output=True, text=True)
+              if res.returncode != 0:
+                  print(f"[!] JS syntax error in {js_file}:\n{res.stderr}", file=sys.stderr)
+                  failed = True
+
+          html = pathlib.Path("frontend/index.html").read_text(encoding="utf-8")
+          blocks = re.findall(r"<script(?![^>]*\bsrc=)[^>]*>(.*?)</script>", html, re.S | re.I)
+          for idx, block in enumerate(blocks):
+              if not block.strip():
+                  continue
+              with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False, encoding="utf-8") as tmp:
+                  tmp.write(block)
+                  tmp_path = tmp.name
+              try:
+                  res = subprocess.run(["node", "--check", tmp_path], capture_output=True, text=True)
+                  if res.returncode != 0:
+                      print(f"[!] JS syntax error in frontend/index.html inline <script> #{idx}:\n{res.stderr}", file=sys.stderr)
+                      failed = True
+              finally:
+                  pathlib.Path(tmp_path).unlink(missing_ok=True)
+
+          if failed:
+              sys.exit(1)
+          print(f"[+] Frontend JS syntax gate passed ({len(blocks)} inline script blocks + external JS files).")
+          EOF
 
       - name: Execute Full Unit Test Suite (59 Tests)
         run: |

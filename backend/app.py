@@ -4338,12 +4338,6 @@ async def start_autopilot_swarm_endpoint(req: AutopilotSwarmRequest):
 
 
 
-@app.api_route("/api/health", methods=["GET", "HEAD", "POST", "OPTIONS"])
-@app.api_route("/api/health/", methods=["GET", "HEAD", "POST", "OPTIONS"])
-@app.api_route("/health", methods=["GET", "HEAD", "POST", "OPTIONS"])
-@app.api_route("/health/", methods=["GET", "HEAD", "POST", "OPTIONS"])
-@app.api_route("/healthz", methods=["GET", "HEAD", "POST", "OPTIONS"])
-@app.api_route("/api/healthz", methods=["GET", "HEAD", "POST", "OPTIONS"])
 class NucleiExportRequest(BaseModel):
     finding_id: Optional[int] = None
     payload_id: Optional[int] = None
@@ -4438,6 +4432,12 @@ async def test_session_refresher_endpoint(req: SessionRefresherTestRequest):
     return res
 
 
+@app.api_route("/api/health", methods=["GET", "HEAD", "POST", "OPTIONS"])
+@app.api_route("/api/health/", methods=["GET", "HEAD", "POST", "OPTIONS"])
+@app.api_route("/health", methods=["GET", "HEAD", "POST", "OPTIONS"])
+@app.api_route("/health/", methods=["GET", "HEAD", "POST", "OPTIONS"])
+@app.api_route("/healthz", methods=["GET", "HEAD", "POST", "OPTIONS"])
+@app.api_route("/api/healthz", methods=["GET", "HEAD", "POST", "OPTIONS"])
 def health_check():
     proxy_up = False
     proxy_p = 8088

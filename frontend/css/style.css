@@ -238,7 +238,7 @@ aside nav button:active {
 }
 
 .status-pill {
-  transition: all 0.15s ease-in-out;
+  transition: background-color 0.15s ease-in-out, border-color 0.15s ease-in-out, color 0.15s ease-in-out, filter 0.15s ease-in-out;
 }
 
 .status-pill:hover {

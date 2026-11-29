@@ -398,14 +398,19 @@ def record_oast_hit(
             # 1. Correlate canary token to original outbound HttpLog
             matching_log = None
             if clean_token:
+                token_match = (
+                    HttpLog.url.contains(clean_token)
+                    | HttpLog.request_body.contains(clean_token)
+                    | HttpLog.request_headers.ilike(f"%{clean_token}%")
+                )
                 matching_log = db.query(HttpLog).filter(
                     HttpLog.project == effective_project,
-                    (HttpLog.url.contains(clean_token) | HttpLog.request_body.contains(clean_token))
+                    token_match,
                 ).order_by(HttpLog.id.desc()).first()
 
                 if not matching_log:
                     matching_log = db.query(HttpLog).filter(
-                        (HttpLog.url.contains(clean_token) | HttpLog.request_body.contains(clean_token))
+                        token_match
                     ).order_by(HttpLog.id.desc()).first()
 
             # If no outbound log exists (e.g. canary triggered by external command/terminal), create synthetic HttpLog
@@ -551,12 +556,16 @@ async def poll_oast_events(
         except Exception:
             pass
 
+    def _query_token_events(db_sess) -> List[OastEvent]:
+        q = db_sess.query(OastEvent).filter(OastEvent.token == clean_token)
+        if target_project and target_project != "all" and hasattr(OastEvent, "project"):
+            q = q.filter(OastEvent.project == target_project)
+        return q.order_by(OastEvent.id.desc()).all()
+
     # 2. Quick check database
     db = SessionLocal()
     try:
-        events = db.query(OastEvent).filter(
-            OastEvent.token == clean_token
-        ).order_by(OastEvent.id.desc()).all()
+        events = _query_token_events(db)
         if events:
             return [e.to_dict() for e in events]
     finally:
@@ -583,9 +592,7 @@ async def poll_oast_events(
             # Check DB again
             db = SessionLocal()
             try:
-                events = db.query(OastEvent).filter(
-                    OastEvent.token == clean_token
-                ).order_by(OastEvent.id.desc()).all()
+                events = _query_token_events(db)
                 if events:
                     return [e.to_dict() for e in events]
             finally:
@@ -594,9 +601,7 @@ async def poll_oast_events(
     # 4. Final re-query database after waiting
     db = SessionLocal()
     try:
-        events = db.query(OastEvent).filter(
-            OastEvent.token == clean_token
-        ).order_by(OastEvent.id.desc()).all()
+        events = _query_token_events(db)
         return [e.to_dict() for e in events]
     finally:
         db.close()
@@ -634,7 +639,11 @@ def correlate_pending_oast_events(project: str = "default") -> Dict[str, Any]:
 
             matching_log = db.query(HttpLog).filter(
                 HttpLog.project == target_project,
-                (HttpLog.url.contains(token) | HttpLog.request_body.contains(token))
+                (
+                    HttpLog.url.contains(token)
+                    | HttpLog.request_body.contains(token)
+                    | HttpLog.request_headers.ilike(f"%{token}%")
+                )
             ).order_by(HttpLog.id.desc()).first()
 
             if matching_log:

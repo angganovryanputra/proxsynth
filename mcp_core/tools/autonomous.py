@@ -100,9 +100,12 @@ async def get_campaign_status(campaign_id: str) -> str:
     circuit breaker status, and findings summary for an autonomous security campaign.
     Use this tool to poll the progress of campaigns spawned by run_autonomous_security_campaign.
     """
-    from backend.campaign_orchestrator import get_campaign_status as engine_get_campaign_status
-    res = engine_get_campaign_status(campaign_id=campaign_id)
-    return json.dumps(res, indent=2)
+    try:
+        from backend.campaign_orchestrator import get_campaign_status as engine_get_campaign_status
+        res = engine_get_campaign_status(campaign_id=campaign_id)
+        return json.dumps(res, indent=2)
+    except Exception as ex:
+        return json.dumps({"status": "error", "message": f"get_campaign_status failed: {str(ex)}"}, indent=2)
 
 @proxsynth_tool(name="list_campaigns")
 async def list_campaigns(project: Optional[str] = None) -> str:
@@ -110,10 +113,13 @@ async def list_campaigns(project: Optional[str] = None) -> str:
     [HARNESS: READ_ONLY]
     Lists all registered autonomous security campaigns across the workspace or filtered by project.
     """
-    from backend.campaign_orchestrator import list_campaigns as engine_list_campaigns
-    proj = _resolve_project(project, allow_all=True)
-    res = engine_list_campaigns(project=proj)
-    return json.dumps({"status": "success", "campaigns": res}, indent=2)
+    try:
+        from backend.campaign_orchestrator import list_campaigns as engine_list_campaigns
+        proj = _resolve_project(project, allow_all=True)
+        res = engine_list_campaigns(project=proj)
+        return json.dumps({"status": "success", "campaigns": res}, indent=2)
+    except Exception as ex:
+        return json.dumps({"status": "error", "message": f"list_campaigns failed: {str(ex)}"}, indent=2)
 
 @proxsynth_tool(name="run_autonomous_security_campaign")
 async def run_autonomous_security_campaign(
@@ -142,20 +148,23 @@ async def run_autonomous_security_campaign(
     By default (wait_for_completion=False), returns a campaign_id immediately to prevent MCP 120s timeouts.
     Call get_campaign_status(campaign_id) to poll real-time phase progress and findings.
     """
-    from backend.campaign_orchestrator import run_autonomous_security_campaign as engine_run_campaign
-    proj = _resolve_project(project, allow_all=False)
-    res = await engine_run_campaign(
-        target_url=target_url,
-        modes=modes,
-        project=proj,
-        max_pages=max_pages,
-        deep_verify=deep_verify,
-        ports_profile=ports_profile,
-        enable_spa=enable_spa,
-        wait_for_completion=wait_for_completion,
-        consecutive_5xx_threshold=consecutive_5xx_threshold
-    )
-    return json.dumps(res, indent=2)
+    try:
+        from backend.campaign_orchestrator import run_autonomous_security_campaign as engine_run_campaign
+        proj = _resolve_project(project, allow_all=False)
+        res = await engine_run_campaign(
+            target_url=target_url,
+            modes=modes,
+            project=proj,
+            max_pages=max_pages,
+            deep_verify=deep_verify,
+            ports_profile=ports_profile,
+            enable_spa=enable_spa,
+            wait_for_completion=wait_for_completion,
+            consecutive_5xx_threshold=consecutive_5xx_threshold
+        )
+        return json.dumps(res, indent=2)
+    except Exception as ex:
+        return json.dumps({"status": "error", "message": f"run_autonomous_security_campaign failed: {str(ex)}"}, indent=2)
 
 @proxsynth_tool(name="get_autonomous_attack_guidance")
 async def get_autonomous_attack_guidance(
@@ -169,14 +178,26 @@ async def get_autonomous_attack_guidance(
     numeric parameters, reflection sinks, SSRF callbacks, JWT tokens) and directly
     recommends the next high-impact FastMCP security tools to invoke with exact arguments.
     """
-    from backend.attack_advisor import get_project_attack_guidance, suggest_attack_actions
-    proj = _resolve_project(project, allow_all=False)
+    try:
+        from backend.attack_advisor import get_project_attack_guidance, suggest_attack_actions
+        proj = _resolve_project(project, allow_all=False)
 
-    if log_id:
-        db = SessionLocal()
-        try:
-            entry = db.query(HttpLog).filter(HttpLog.id == int(log_id)).first()
-            if entry:
+        if log_id is not None:
+            db = SessionLocal()
+            try:
+                entry = db.query(HttpLog).filter(HttpLog.id == int(log_id)).first()
+                if not entry:
+                    return json.dumps({
+                        "status": "error",
+                        "error_code": "LOG_NOT_FOUND",
+                        "message": f"HttpLog #{log_id} not found."
+                    }, indent=2)
+                if proj not in ("all", "*", "any") and entry.project != proj:
+                    return json.dumps({
+                        "status": "error",
+                        "error_code": "PROJECT_MISMATCH",
+                        "message": f"HttpLog #{log_id} belongs to project '{entry.project}', not '{proj}'."
+                    }, indent=2)
                 hdrs = {}
                 try:
                     hdrs = json.loads(entry.request_headers) if isinstance(entry.request_headers, str) else entry.request_headers
@@ -203,19 +224,21 @@ async def get_autonomous_attack_guidance(
                     "target_url": entry.url,
                     "recommended_actions": actions
                 }, indent=2)
-        finally:
-            db.close()
+            finally:
+                db.close()
 
-    if target_url:
-        actions = suggest_attack_actions(url=target_url)
-        return json.dumps({
-            "status": "success",
-            "target_url": target_url,
-            "recommended_actions": actions
-        }, indent=2)
+        if target_url:
+            actions = suggest_attack_actions(url=target_url)
+            return json.dumps({
+                "status": "success",
+                "target_url": target_url,
+                "recommended_actions": actions
+            }, indent=2)
 
-    res = get_project_attack_guidance(project=proj, limit=15)
-    return json.dumps(res, indent=2)
+        res = get_project_attack_guidance(project=proj, limit=15)
+        return json.dumps(res, indent=2)
+    except Exception as ex:
+        return json.dumps({"status": "error", "message": f"get_autonomous_attack_guidance failed: {str(ex)}"}, indent=2)
 
 
 @proxsynth_tool(name="run_autonomous_autopilot")
@@ -233,17 +256,20 @@ async def run_autonomous_autopilot_tool(
     Targeted Audits (BOLA, BFLA, Mass Assignment, Logic) -> Verification Gate -> Exploit Chaining.
     Returns complete campaign summary with confirmed vulnerabilities and multi-hop exploit chains.
     """
-    from backend.autopilot_engine import AutonomousAutoPilot
-    proj = _resolve_project(project, allow_all=False)
-    pilot = AutonomousAutoPilot(
-        target=target,
-        project=proj,
-        goal=goal,
-        max_depth=max_depth,
-        auto_exploit=auto_exploit
-    )
-    result = await pilot.run()
-    return json.dumps(result, indent=2)
+    try:
+        from backend.autopilot_engine import AutonomousAutoPilot
+        proj = _resolve_project(project, allow_all=False)
+        pilot = AutonomousAutoPilot(
+            target=target,
+            project=proj,
+            goal=goal,
+            max_depth=max_depth,
+            auto_exploit=auto_exploit
+        )
+        result = await pilot.run()
+        return json.dumps(result, indent=2)
+    except Exception as ex:
+        return json.dumps({"status": "error", "message": f"run_autonomous_autopilot failed: {str(ex)}"}, indent=2)
 
 
 
@@ -260,16 +286,19 @@ async def run_autopilot_swarm_tool(
     Launches a distributed Multi-Agent Swarm Worker Pool to audit multiple targets/subdomains concurrently.
     Distributes targets across parallel worker tasks with shared state deduplication and real-time telemetry.
     """
-    from backend.worker_swarm import run_autopilot_swarm
-    proj = _resolve_project(project, allow_all=False)
-    result = await run_autopilot_swarm(
-        targets=targets,
-        project=proj,
-        concurrency=concurrency,
-        goal=goal,
-        max_depth=max_depth
-    )
-    return json.dumps(result, indent=2)
+    try:
+        from backend.worker_swarm import run_autopilot_swarm
+        proj = _resolve_project(project, allow_all=False)
+        result = await run_autopilot_swarm(
+            targets=targets,
+            project=proj,
+            concurrency=concurrency,
+            goal=goal,
+            max_depth=max_depth
+        )
+        return json.dumps(result, indent=2)
+    except Exception as ex:
+        return json.dumps({"status": "error", "message": f"run_autopilot_swarm failed: {str(ex)}"}, indent=2)
 
 
 @proxsynth_tool(name="proxsynth_autonomous_audit")
@@ -289,18 +318,21 @@ async def proxsynth_autonomous_audit(
     complete clean deliverables (HackerOne Markdown, OASIS SARIF v2.1.0, Nuclei YAML PoCs, Coverage Matrix)
     in a single call.
     """
-    from backend.autonomous_engine import AutonomousPentestEngine
-    proj = _resolve_project(project, allow_all=False)
-    engine = AutonomousPentestEngine(
-        target=target_url,
-        project=proj,
-        goal=goal,
-        max_pages=max_pages,
-        concurrency=concurrency,
-        deep_verify=deep_verify
-    )
-    result = await engine.run()
-    return json.dumps(result, separators=(',', ':'))
+    try:
+        from backend.autonomous_engine import AutonomousPentestEngine
+        proj = _resolve_project(project, allow_all=False)
+        engine = AutonomousPentestEngine(
+            target=target_url,
+            project=proj,
+            goal=goal,
+            max_pages=max_pages,
+            concurrency=concurrency,
+            deep_verify=deep_verify
+        )
+        result = await engine.run()
+        return json.dumps(result, separators=(',', ':'))
+    except Exception as ex:
+        return json.dumps({"status": "error", "message": f"proxsynth_autonomous_audit failed: {str(ex)}"}, separators=(',', ':'))
 
 
 @proxsynth_tool(name="get_attack_surface_coverage_matrix")
@@ -313,10 +345,13 @@ async def get_attack_surface_coverage_matrix(
     Shows audit status (PASSED_CLEAN, VULNERABLE, UNTESTED) across all OWASP Top 10 API/Web
     vulnerability categories for each registered endpoint, with a formatted Markdown table.
     """
-    from backend.coverage_matrix import get_coverage_audit_report
-    proj = _resolve_project(project, allow_all=False)
-    res = get_coverage_audit_report(project=proj)
-    return json.dumps(res, separators=(',', ':'))
+    try:
+        from backend.coverage_matrix import get_coverage_audit_report
+        proj = _resolve_project(project, allow_all=False)
+        res = get_coverage_audit_report(project=proj)
+        return json.dumps(res, separators=(',', ':'))
+    except Exception as ex:
+        return json.dumps({"status": "error", "message": f"get_attack_surface_coverage_matrix failed: {str(ex)}"}, separators=(',', ':'))
 
 
 @proxsynth_tool(name="proxsynth_batch_audit")
@@ -340,11 +375,16 @@ async def proxsynth_batch_audit(
     target_list: List[Dict[str, Any]] = []
     try:
         if endpoint_ids:
-            eps = db.query(TargetEndpoint).filter(TargetEndpoint.id.in_(endpoint_ids)).all()
+            eps = (
+                db.query(TargetEndpoint)
+                .join(TargetAsset)
+                .filter(TargetAsset.project == proj, TargetEndpoint.id.in_(endpoint_ids))
+                .all()
+            )
             for ep in eps:
                 target_list.append({
                     "id": ep.id,
-                    "url": ep.url or f"http://{ep.service.asset.target if ep.service and ep.service.asset else 'localhost'}{ep.path}",
+                    "url": ep.url or f"http://{ep.asset.host if ep.asset else 'localhost'}{ep.path}",
                     "method": ep.method or "GET"
                 })
         elif target_urls:
@@ -388,6 +428,30 @@ async def proxsynth_batch_audit(
                     max_payloads_per_param=max_payloads_per_param,
                     concurrency=2
                 )
+                extra_audits: List[Dict[str, Any]] = []
+                if vuln_types:
+                    from backend.cognitive_hexagon import audit_intent_router
+                    vt_map = {
+                        "BOLA": "access_control", "BFLA": "access_control", "IDOR": "access_control",
+                        "AUTH_BYPASS": "access_control", "SSRF": "oast", "OAST": "oast",
+                        "XSS": "xss", "LOGIC": "logic", "CSRF": "csrf", "JWT": "jwt",
+                        "GRAPHQL": "graphql", "UPLOAD": "upload", "CACHE": "cache", "RACE": "race",
+                    }
+                    seen_focus = set()
+                    for vt in vuln_types:
+                        focus = vt_map.get(str(vt).strip().upper())
+                        if focus and focus not in seen_focus:
+                            seen_focus.add(focus)
+                            try:
+                                focus_res = await audit_intent_router(
+                                    target_url=tgt["url"],
+                                    vuln_focus=focus,
+                                    method=tgt.get("method", "GET"),
+                                    project=proj
+                                )
+                                extra_audits.append({"vuln_type": vt, "focus": focus, "status": focus_res.get("status")})
+                            except Exception as fe:
+                                extra_audits.append({"vuln_type": vt, "focus": focus, "status": "error", "error": str(fe)})
                 results.append({
                     "endpoint_id": tgt["id"],
                     "url": tgt["url"],
@@ -395,7 +459,8 @@ async def proxsynth_batch_audit(
                     "status": audit_res.get("status", "completed"),
                     "parameters_audited": audit_res.get("total_parameters_audited", 0),
                     "anomalies_confirmed": audit_res.get("total_anomalies_confirmed", 0),
-                    "summary": audit_res.get("summary", "")
+                    "summary": audit_res.get("summary", ""),
+                    "vuln_types_routed": extra_audits
                 })
             except Exception as e:
                 results.append({
@@ -419,7 +484,7 @@ async def proxsynth_batch_audit(
         "total_parameters_tested": total_params,
         "total_anomalies_confirmed": total_anomalies,
         "results": results,
-        "next_action": "For any confirmed anomalies, trigger deterministic verification oracles (OAST, BOLA matrix, or SQLi extractor) or export executive reports via proxsynth_export_sarif."
+        "next_action": f"For any confirmed anomalies, trigger deterministic verification oracles (OAST, BOLA matrix, or SQLi extractor) or export executive reports via proxsynth_verify_and_export(format=\"sarif\", project=\"{proj}\")."
     }, indent=2)
 
 
@@ -481,6 +546,11 @@ async def proxsynth_init_target(
             if log_ids:
                 db.query(Finding).filter(Finding.log_id.in_(log_ids)).delete(synchronize_session=False)
             db.query(HttpLog).filter(HttpLog.project == proj).delete(synchronize_session=False)
+            asset_ids = [r[0] for r in db.query(TargetAsset.id).filter(TargetAsset.project == proj).all()]
+            if asset_ids:
+                db.query(TargetEndpoint).filter(TargetEndpoint.asset_id.in_(asset_ids)).delete(synchronize_session=False)
+                db.query(TargetService).filter(TargetService.asset_id.in_(asset_ids)).delete(synchronize_session=False)
+                db.query(TargetAsset).filter(TargetAsset.id.in_(asset_ids)).delete(synchronize_session=False)
             try:
                 from backend.workflow_tracker import clear_workflow_state
                 clear_workflow_state(proj)
@@ -513,10 +583,12 @@ async def proxsynth_init_target(
             status_code=probe_status
         )
 
+        sniffed_token = None
+        tracked_entities: Dict[str, Any] = {}
         if probe_status:
             try:
                 from backend.workflow_tracker import passive_sniff_auth_tokens, track_response_entities
-                passive_sniff_auth_tokens(
+                sniffed_token = passive_sniff_auth_tokens(
                     host=netloc,
                     project=proj,
                     status_code=probe_status,
@@ -524,7 +596,7 @@ async def proxsynth_init_target(
                     res_body=probe_body,
                     req_url=probe_url
                 )
-                track_response_entities(
+                tracked_entities = track_response_entities(
                     host=netloc,
                     project=proj,
                     endpoint=parsed.path or "/",
@@ -573,6 +645,8 @@ async def proxsynth_init_target(
                 "status_code": probe_status,
                 "error": probe_error
             },
+            "sniffed_token": sniffed_token,
+            "tracked_entities": tracked_entities,
             "proxy_env": proxy_env,
             "next_actions": [
                 f"1. Set HTTP_PROXY=http://127.0.0.1:8088 in your shell or testing tool.",
@@ -592,16 +666,16 @@ async def proxsynth_init_target(
 
 @proxsynth_tool(name="proxsynth_system_update")
 async def proxsynth_system_update(
-    check_only: bool = False,
+    check_only: bool = True,
     force: bool = False
 ) -> str:
     """
     Autonomous in-place system updater for Proxsynth and FastMCP Server.
-    Eliminates repetitive git cloning by pulling updates directly from origin/main,
+    Eliminates repetitive git cloning by pulling updates directly from origin,
     synchronizing pip requirements, and preserving local database and certificates.
     
     Args:
-        check_only: If True, only checks if new commits exist upstream without pulling.
+        check_only: If True (default), only checks if new commits exist upstream without pulling.
         force: If True, bypasses the 5-minute cache when checking for updates.
     """
     from backend.update_manager import async_check_for_updates, async_perform_system_update
@@ -610,12 +684,12 @@ async def proxsynth_system_update(
             res = await async_check_for_updates(force=force)
         else:
             res = await async_perform_system_update()
-        return json.dumps(res, indent=2)
+        return json.dumps(res, separators=(",", ":"))
     except Exception as ex:
         return json.dumps({
             "success": False,
             "error": str(ex),
             "message": f"System update routine encountered an error: {str(ex)}"
-        }, indent=2)
+        }, separators=(",", ":"))
 
 
