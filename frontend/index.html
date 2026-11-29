@@ -10981,16 +10981,18 @@
           },
 
           applyCliTemplate(key) {
+            const pPort = this.proxyPort || 8088;
+            const dPort = window.location.port || '8000';
             if (key === 'curl_proxy') {
-              this.cliRepeaterCommand = 'curl -s -k -x http://127.0.0.1:8088 -X GET "http://127.0.0.1:8000/api/system/version" -H "User-Agent: Proxsynth-CLI"';
+              this.cliRepeaterCommand = `curl -s -k -x http://127.0.0.1:${pPort} -X GET "http://127.0.0.1:${dPort}/api/system/version" -H "User-Agent: Proxsynth-CLI"`;
             } else if (key === 'python_proxy') {
-              this.cliRepeaterCommand = 'python -c "import requests; r=requests.get(\'http://127.0.0.1:8000/api/system/version\', proxies={\'http\':\'http://127.0.0.1:8088\'}); print(r.status_code, r.text)"';
+              this.cliRepeaterCommand = `python -c "import requests; r=requests.get('http://127.0.0.1:${dPort}/api/system/version', proxies={'http':'http://127.0.0.1:${pPort}'}); print(r.status_code, r.text)"`;
             } else if (key === 'sqlmap_proxy') {
-              this.cliRepeaterCommand = 'sqlmap -u "http://127.0.0.1:8000/api/logs?search=test" --proxy="http://127.0.0.1:8088" --batch --random-agent';
+              this.cliRepeaterCommand = `sqlmap -u "http://127.0.0.1:${dPort}/api/logs?search=test" --proxy="http://127.0.0.1:${pPort}" --batch --random-agent`;
             } else if (key === 'ffuf_proxy') {
-              this.cliRepeaterCommand = 'ffuf -u "http://127.0.0.1:8000/FUZZ" -w wordlist.txt -x http://127.0.0.1:8088 -mc 200,301,302';
+              this.cliRepeaterCommand = `ffuf -u "http://127.0.0.1:${dPort}/FUZZ" -w wordlist.txt -x http://127.0.0.1:${pPort} -mc 200,301,302`;
             } else if (key === 'ping_test') {
-              this.cliRepeaterCommand = 'curl -s "http://127.0.0.1:8000/api/system/version"';
+              this.cliRepeaterCommand = `curl -s "http://127.0.0.1:${dPort}/api/system/version"`;
             }
           },
 

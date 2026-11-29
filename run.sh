@@ -50,27 +50,85 @@ perform_update() {
 }
 
 DO_UPDATE=false
-if [ "$1" = "--update" ] || [ "$1" = "-u" ] || [ "$1" = "update" ]; then
-    DO_UPDATE=true
-    shift || true
-fi
+CUSTOM_PORT=""
+CUSTOM_PROXY_PORT=""
+MODE=""
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --port|-p)
+            CUSTOM_PORT="$2"
+            shift 2
+            ;;
+        --proxy-port|-P)
+            CUSTOM_PROXY_PORT="$2"
+            shift 2
+            ;;
+        --update|-u|update)
+            DO_UPDATE=true
+            shift
+            ;;
+        dashboard|mcp|all|config|test|install)
+            MODE="$1"
+            shift
+            ;;
+        *)
+            if [ -z "$MODE" ]; then
+                MODE="$1"
+            elif [ -z "$CUSTOM_PORT" ] && [[ "$1" =~ ^[0-9]+$ ]]; then
+                CUSTOM_PORT="$1"
+            elif [ -z "$CUSTOM_PROXY_PORT" ] && [[ "$1" =~ ^[0-9]+$ ]]; then
+                CUSTOM_PROXY_PORT="$1"
+            fi
+            shift
+            ;;
+    esac
+done
 
 if [ "$DO_UPDATE" = true ]; then
     perform_update
-    if [ -z "$1" ]; then
+    if [ -z "$MODE" ]; then
         exit 0
     fi
 fi
 
-MODE="${1:-dashboard}"
+MODE="${MODE:-dashboard}"
+
+if [ "$MODE" = "dashboard" ] || [ "$MODE" = "all" ]; then
+    if [ -z "$CUSTOM_PORT" ]; then
+        if [ -t 0 ]; then
+            read -r -p "Enter Dashboard Port [default: 8000]: " USER_PORT
+            PORT="${USER_PORT:-8000}"
+        else
+            PORT="8000"
+        fi
+    else
+        PORT="$CUSTOM_PORT"
+    fi
+
+    if [ -z "$CUSTOM_PROXY_PORT" ]; then
+        if [ -t 0 ]; then
+            read -r -p "Enter Forward Proxy Port [default: 8088]: " USER_PROXY_PORT
+            PROXY_PORT="${USER_PROXY_PORT:-8088}"
+        else
+            PROXY_PORT="8088"
+        fi
+    else
+        PROXY_PORT="$CUSTOM_PROXY_PORT"
+    fi
+
+    export PROXSYNTH_DASHBOARD_PORT="$PORT"
+    export PROXSYNTH_PROXY_PORT="$PROXY_PORT"
+fi
 
 case "$MODE" in
     dashboard)
         echo "========================================================================"
         echo "  Starting Proxsynth Web Dashboard"
-        echo "  URL: http://127.0.0.1:8000 (Localhost / WSL2)"
+        echo "  URL: http://127.0.0.1:$PORT (Localhost / WSL2)"
+        echo "  Forward Proxy: 127.0.0.1:$PROXY_PORT"
         echo "========================================================================"
-        exec uvicorn backend.app:app --host 0.0.0.0 --port 8000 $RELOAD_FLAG
+        exec uvicorn backend.app:app --host 0.0.0.0 --port "$PORT" $RELOAD_FLAG
         ;;
     mcp)
         # In MCP mode, DO NOT print anything to stdout to preserve JSON-RPC protocol
@@ -85,14 +143,14 @@ case "$MODE" in
         exec python3 scripts/self_test.py
         ;;
     all)
-        echo "[*] Starting Proxsynth Dashboard in background..." >&2
-        uvicorn backend.app:app --host 0.0.0.0 --port 8000 $RELOAD_FLAG &
+        echo "[*] Starting Proxsynth Dashboard in background on port $PORT..." >&2
+        uvicorn backend.app:app --host 0.0.0.0 --port "$PORT" $RELOAD_FLAG &
         FASTAPI_PID=$!
         
         # Cleanly kill background uvicorn and all child workers on script exit / interrupt
         trap 'kill "$FASTAPI_PID" 2>/dev/null || true; pkill -P "$FASTAPI_PID" 2>/dev/null || true' EXIT INT TERM
         
-        echo "[*] Proxsynth Dashboard running (PID: $FASTAPI_PID) on http://127.0.0.1:8000" >&2
+        echo "[*] Proxsynth Dashboard running (PID: $FASTAPI_PID) on http://127.0.0.1:$PORT" >&2
         echo "[*] Starting Proxsynth MCP Server in foreground..." >&2
         python3 mcp_server.py
         ;;
@@ -102,7 +160,8 @@ case "$MODE" in
     *)
         echo "[!] Unknown mode: $MODE"
         echo "Usage:"
-        echo "  ./run.sh [dashboard | mcp | all | config | test | install]"
+        echo "  ./run.sh [dashboard | mcp | all | config | test | install] [port] [proxy_port]"
+        echo "  ./run.sh --port 9000 --proxy-port 9088"
         exit 1
         ;;
 esac

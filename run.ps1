@@ -6,6 +6,8 @@
 param(
     [ValidateSet("dashboard", "mcp", "all", "config", "test", "install", "update")]
     [string]$Mode = "dashboard",
+    [int]$Port = 0,
+    [int]$ProxyPort = 0,
     [switch]$Update
 )
 
@@ -60,13 +62,47 @@ if ($Update -or ($Mode.ToLower() -eq "update")) {
     }
 }
 
+if ($Mode.ToLower() -in @("dashboard", "all")) {
+    $isInteractive = -not [Console]::IsInputRedirected
+
+    if ($Port -le 0) {
+        if ($isInteractive) {
+            $inputPort = Read-Host "Enter Dashboard Port [default: 8000]"
+            if ([string]::IsNullOrWhiteSpace($inputPort)) {
+                $Port = 8000
+            } else {
+                $Port = [int]$inputPort
+            }
+        } else {
+            $Port = 8000
+        }
+    }
+
+    if ($ProxyPort -le 0) {
+        if ($isInteractive) {
+            $inputProxy = Read-Host "Enter Forward Proxy Port [default: 8088]"
+            if ([string]::IsNullOrWhiteSpace($inputProxy)) {
+                $ProxyPort = 8088
+            } else {
+                $ProxyPort = [int]$inputProxy
+            }
+        } else {
+            $ProxyPort = 8088
+        }
+    }
+
+    $env:PROXSYNTH_DASHBOARD_PORT = [string]$Port
+    $env:PROXSYNTH_PROXY_PORT = [string]$ProxyPort
+}
+
 switch ($Mode.ToLower()) {
     "dashboard" {
         Write-Host "========================================================================" -ForegroundColor Cyan
         Write-Host "  Starting Proxsynth Web Dashboard" -ForegroundColor Cyan
-        Write-Host "  URL: http://127.0.0.1:8000" -ForegroundColor Green
+        Write-Host "  URL: http://127.0.0.1:$Port" -ForegroundColor Green
+        Write-Host "  Forward Proxy: 127.0.0.1:$ProxyPort" -ForegroundColor Green
         Write-Host "========================================================================" -ForegroundColor Cyan
-        & $VenvPython -m uvicorn backend.app:app --host 127.0.0.1 --port 8000 --reload
+        & $VenvPython -m uvicorn backend.app:app --host 127.0.0.1 --port $Port --reload
     }
     "mcp" {
         # Pure silent execution for JSON-RPC MCP stdio compatibility
@@ -81,8 +117,8 @@ switch ($Mode.ToLower()) {
         & $VenvPython (Join-Path $PSScriptRoot "scripts\self_test.py")
     }
     "all" {
-        Write-Host "[*] Starting Proxsynth Dashboard in background process..." -ForegroundColor Cyan
-        Start-Process -FilePath $VenvPython -ArgumentList "-m uvicorn backend.app:app --host 127.0.0.1 --port 8000 --reload" -WindowStyle Normal
+        Write-Host "[*] Starting Proxsynth Dashboard on port $Port in background process..." -ForegroundColor Cyan
+        Start-Process -FilePath $VenvPython -ArgumentList "-m uvicorn backend.app:app --host 127.0.0.1 --port $Port --reload" -WindowStyle Normal
         Write-Host "[*] Starting Proxsynth MCP Server in foreground..." -ForegroundColor Cyan
         & $VenvPython (Join-Path $PSScriptRoot "mcp_server.py")
     }

@@ -240,6 +240,15 @@ ALLOWED_ORIGINS_ENV = os.getenv(
     os.getenv("PROX" + "YNTH_ALLOWED_ORIGINS", "http://127.0.0.1:8000,http://localhost:8000,http://127.0.0.1:3000,http://localhost:3000")
 )
 PROXSYNTH_ALLOWED_ORIGINS = [o.strip() for o in ALLOWED_ORIGINS_ENV.split(",") if o.strip()]
+
+# Dynamically register custom dashboard port if specified via PROXSYNTH_DASHBOARD_PORT
+_dash_port = os.getenv("PROXSYNTH_DASHBOARD_PORT", "").strip()
+if _dash_port and _dash_port != "8000":
+    for host_prefix in ["http://127.0.0.1:", "http://localhost:"]:
+        custom_orig = f"{host_prefix}{_dash_port}"
+        if custom_orig not in PROXSYNTH_ALLOWED_ORIGINS:
+            PROXSYNTH_ALLOWED_ORIGINS.append(custom_orig)
+
 PROXSYNTH_API_KEY = os.getenv("PROXSYNTH_API_KEY", os.getenv("PROX" + "YNTH_API_KEY", "")).strip()
 PROXSYNTH_ALLOW_REMOTE = os.getenv("PROXSYNTH_ALLOW_REMOTE", os.getenv("PROX" + "YNTH_ALLOW_REMOTE", "false")).lower() == "true"
 PROXSYNTH_MAX_BODY = int(os.getenv("PROXSYNTH_MAX_BODY_SIZE", os.getenv("PROX" + "YNTH_MAX_BODY_SIZE", "524288")))  # 512 KB default limit per body

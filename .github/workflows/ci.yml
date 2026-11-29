@@ -37,6 +37,11 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
+      - name: Set up Node.js for Frontend Syntax Gate
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
       - name: Install Playwright Headless Chromium
         run: |
           python -m playwright install --with-deps chromium
@@ -45,11 +50,7 @@ jobs:
         shell: bash
         run: |
           echo "[*] Compiling all Python modules to catch syntax regressions..."
-          python -m py_compile mcp_server.py
-          python -m py_compile backend/*.py
-          python -m py_compile mcp_core/*.py
-          python -m py_compile mcp_core/tools/*.py
-          python -m py_compile tests/*.py
+          python -m compileall -q mcp_server.py backend mcp_core tests
           echo "[+] Bytecode compilation passed."
 
       - name: Frontend JS Syntax Gate
@@ -110,20 +111,18 @@ jobs:
       - name: Check for Uncommitted Sensitive Files & Leak Indicators
         shell: bash
         run: |
-          echo "[*] Checking repository hygiene..."
+          echo "[*] Checking repository hygiene against tracked files..."
           LEAKS=0
 
-          # Check for forbidden committed files
-          for forbidden in "*.pid" "*.sock" "*.har" "*.sarif" ".proxsynth_ca/*.key"; do
-            MATCHES=$(find . -path "./venv" -prune -o -path "./.git" -prune -o -name "$forbidden" -print)
-            if [ -n "$MATCHES" ]; then
-              echo "[-] WARNING: Sensitive/Runtime file found committed: $MATCHES"
-              LEAKS=$((LEAKS + 1))
-            fi
-          done
+          FORBIDDEN_FILES=$(git ls-files "*.pid" "*.sock" "*.har" "*.sarif" "proxsynth.db*" ".proxsynth_ca/*.key")
+          if [ -n "$FORBIDDEN_FILES" ]; then
+            echo "[-] WARNING: Sensitive/Runtime file found committed to git index:"
+            echo "$FORBIDDEN_FILES"
+            LEAKS=$((LEAKS + 1))
+          fi
 
           if [ $LEAKS -gt 0 ]; then
-            echo "[!] Git Hygiene Gate failed: forbidden files detected."
+            echo "[!] Git Hygiene Gate failed: forbidden files detected in git repository."
             exit 1
           fi
 
