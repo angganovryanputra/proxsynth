@@ -7,58 +7,51 @@ MCP-standard ToolAnnotations (readOnlyHint, destructiveHint), and outputSchemas.
 from typing import Dict, Any, Set
 from mcp.types import ToolAnnotations
 
-# Dual-Mode Registry: FastMCP Power Mode active tool set (~80% prompt token reduction, measured)
-POWER_MODE_TOOLS: Set[str] = {
-    # 7 High-Leverage Consolidated Multi-Action Power Tools + Auto-Pilot
-    "manage_pentest_execution",
-    "manage_attack_surface",
-    "analyze_and_diff_traffic",
-    "manage_interception_rules",
-    "manage_session_vault",
-    "manage_oast_and_tunnels",
-    "manage_testing_agenda",
-    "run_autonomous_autopilot",
-    "run_autopilot_swarm",
-    "proxsynth_batch_audit",
-    # 7 Cognitive Pentest Hexagon Super-Tools
-    "proxsynth_init_target",
-    "proxsynth_system_update",
+# Hexagon-Mode Registry: the consolidated Cognitive Pentest Hexagon surface (8 tools).
+# All context/onboarding/harness-state/coverage/manifest/system actions are folded into
+# proxsynth_context; batch and autonomous-audit modes are folded into the routers.
+HEXAGON_MODE_TOOLS: Set[str] = {
     "proxsynth_recon",
     "proxsynth_traffic",
     "proxsynth_audit",
     "proxsynth_session",
     "proxsynth_verify_and_export",
-    "proxsynth_autonomous_step",
     "proxsynth_execute",
-    # Essential Project Workspace Context & Security Harness Manifest
-    "set_active_project",
-    "get_active_project",
-    "proxsynth_get_proxy_env",
-    "get_tool_harness_manifest",
+    "proxsynth_autonomous_step",
+    "proxsynth_context",
 }
 
-# Hexagon-Mode Registry: FastMCP Cognitive Pentest Hexagon active tool set (~91% prompt token reduction, measured ~2.6k vs ~30k)
-HEXAGON_MODE_TOOLS: Set[str] = {
-    # 7 Cognitive Pentest Hexagon Super-Tools
-    "proxsynth_init_target",
+# Power-Mode Registry: Hexagon surface (8) + 4 domain managers (12 total).
+POWER_MODE_TOOLS: Set[str] = set(HEXAGON_MODE_TOOLS) | {
+    "manage_attack_surface",
+    "manage_interception_rules",
+    "manage_oast_and_tunnels",
+    "manage_testing_agenda",
+}
+
+# Ultra/Compact-Mode Registry: one dispatcher tool (call | list | schema).
+ULTRA_MODE_TOOLS: Set[str] = {
+    "proxsynth_dispatch",
+}
+
+# Duplicate/merged tool names kept as direct Python callables for backward compatibility
+# but no longer exposed through MCP tools/list in any mode.
+RETIRED_DUPLICATE_TOOLS: Set[str] = {
+    "render_webpage",
+    "proxsynth_compress_context",
     "proxsynth_system_update",
-    "proxsynth_recon",
-    "proxsynth_traffic",
-    "proxsynth_audit",
-    "proxsynth_session",
-    "proxsynth_verify_and_export",
-    "proxsynth_autonomous_step",
-    "proxsynth_execute",
-    "proxsynth_autonomous_audit",
-    "proxsynth_batch_audit",
+    "update_proxsynth_system",
+    "generate_nuclei_template",
+    "export_nuclei_template",
+    "proxsynth_init_target",
+    "proxsynth_harness_state",
+    "get_tool_harness_manifest",
     "get_attack_surface_coverage_matrix",
-    # Essential Project Workspace Context & Security Harness Manifest
+    "proxsynth_batch_audit",
+    "proxsynth_autonomous_audit",
     "set_active_project",
     "get_active_project",
     "proxsynth_get_proxy_env",
-    "get_tool_harness_manifest",
-    "proxsynth_compress_context",
-    "proxsynth_harness_state",
 }
 
 
@@ -212,6 +205,8 @@ TOOL_PERMS: Dict[str, Dict[str, Any]] = {
     "proxsynth_execute": {"read_only": False, "destructive": False, "category": "execution"},
     "proxsynth_compress_context": {"read_only": True, "destructive": False, "category": "context"},
     "proxsynth_harness_state": {"read_only": True, "destructive": False, "category": "meta"},
+    "proxsynth_context": {"read_only": False, "destructive": False, "category": "context"},
+    "proxsynth_dispatch": {"read_only": False, "destructive": False, "category": "meta"},
     "get_feature_graph": {"read_only": True, "destructive": False, "category": "reconnaissance"},
     "synthesize_chains": {"read_only": True, "destructive": False, "category": "exploit_chaining"},
     "run_workflow_audit": {"read_only": False, "destructive": False, "category": "business_logic"},
@@ -279,332 +274,10 @@ STRUCTURED_READ_ONLY_TOOLS = {
     "run_workflow_audit",
 }
 
+# Structured read-only tools: these return structuredContent (with a tiny text marker,
+# not a duplicated payload) so MCP clients can parse results deterministically. Every
+# schema is intentionally minimal: {"type":"object"} keeps tools/list small while still
+# satisfying the MCP outputSchema contract.
 STRUCTURED_OUTPUT_SCHEMAS: Dict[str, Dict[str, Any]] = {
-    "get_traffic_history": {
-        "type": "object",
-        "properties": {
-            "project": {"type": "string"},
-            "total_count": {"type": "integer"},
-            "logs": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "id": {"type": "integer"},
-                        "method": {"type": "string"},
-                        "url": {"type": "string"},
-                        "status_code": {"type": ["integer", "null"]},
-                        "duration_ms": {"type": "integer"},
-                        "flag_status": {"type": "string"},
-                        "project": {"type": "string"},
-                        "agent_id": {"type": "string"}
-                    }
-                }
-            }
-        }
-    },
-    "get_log_detail": {
-        "type": "object",
-        "properties": {
-            "id": {"type": "integer"},
-            "project": {"type": "string"},
-            "agent_id": {"type": "string"},
-            "method": {"type": "string"},
-            "url": {"type": "string"},
-            "host": {"type": "string"},
-            "path": {"type": "string"},
-            "status_code": {"type": ["integer", "null"]},
-            "duration_ms": {"type": "integer"},
-            "request_headers": {"type": "object"},
-            "request_body": {"type": "string"},
-            "response_headers": {"type": "object"},
-            "response_body": {"type": "string"},
-            "flag_status": {"type": "string"},
-            "reasoning": {"type": "string"},
-            "findings": {"type": "array"}
-        }
-    },
-    "get_testing_agenda": {
-        "type": "object",
-        "properties": {
-            "project": {"type": "string"},
-            "planned_hypotheses": {"type": "array"},
-            "testing_hypotheses": {"type": "array"},
-            "confirmed_count": {"type": "integer"},
-            "total_hypotheses": {"type": "integer"}
-        }
-    },
-    "get_attack_surface": {
-        "type": "object",
-        "properties": {
-            "project": {"type": "string"},
-            "total_assets": {"type": "integer"},
-            "total_services": {"type": "integer"},
-            "total_endpoints": {"type": "integer"},
-            "untested_endpoints": {"type": "integer"},
-            "tested_endpoints": {"type": "integer"},
-            "vulnerable_endpoints": {"type": "integer"},
-            "assets": {"type": "array"}
-        }
-    },
-    "get_captured_payloads": {
-        "type": "object",
-        "properties": {
-            "project": {"type": "string"},
-            "total_count": {"type": "integer"},
-            "payloads": {"type": "array"}
-        }
-    },
-    "search_traffic_advanced": {
-        "type": "object",
-        "properties": {
-            "query": {"type": "string"},
-            "results_count": {"type": "integer"},
-            "logs": {"type": "array"}
-        }
-    },
-    "get_bola_access_matrix": {
-        "type": "object",
-        "properties": {
-            "project": {"type": "string"},
-            "total_endpoints_analyzed": {"type": "integer"},
-            "matrix": {"type": "array"},
-            "violations_found": {"type": "integer"}
-        }
-    },
-    "get_csrf_tokens": {
-        "type": "object",
-        "properties": {
-            "domain": {"type": "string"},
-            "tokens": {"type": "object"},
-            "token_count": {"type": "integer"}
-        }
-    },
-    "distill_http_response": {
-        "type": "object",
-        "properties": {
-            "compact_summary": {"type": "string"},
-            "original_size": {"type": "integer"},
-            "distilled_size": {"type": "integer"},
-            "token_reduction_percent": {"type": "number"},
-            "forms": {"type": "array"},
-            "endpoints": {"type": "array"},
-            "reflected_params": {"type": "array"}
-        }
-    },
-    "analyze_traffic_patterns": {
-        "type": "object",
-        "properties": {
-            "project": {"type": "string"},
-            "total_requests": {"type": "integer"},
-            "status_distribution": {"type": "object"},
-            "method_distribution": {"type": "object"},
-            "top_hosts": {"type": "array"},
-            "unique_endpoint_count": {"type": "integer"},
-            "unique_endpoints": {"type": "array"},
-            "parameter_inventory": {"type": "object"},
-            "performance_metrics": {"type": "object"},
-            "security_summary": {"type": "object"}
-        }
-    },
-    # compare_http_responses and semantic_diff_responses share compute_semantic_diff output.
-    "compare_http_responses": {
-        "type": "object",
-        "properties": {
-            "status_a": {"type": ["integer", "null"]},
-            "status_b": {"type": ["integer", "null"]},
-            "status_changed": {"type": "boolean"},
-            "raw_length_delta": {"type": "integer"},
-            "normalized_similarity_ratio": {"type": "number"},
-            "is_substantively_different": {"type": "boolean"},
-            "soft_error_a": {"type": "object"},
-            "soft_error_b": {"type": "object"},
-            "header_differences": {"type": "object"},
-            "structural_diff_lines": {"type": "array"},
-            "summary": {"type": "string"}
-        }
-    },
-    "semantic_diff_responses": {
-        "type": "object",
-        "properties": {
-            "status_a": {"type": ["integer", "null"]},
-            "status_b": {"type": ["integer", "null"]},
-            "status_changed": {"type": "boolean"},
-            "raw_length_delta": {"type": "integer"},
-            "normalized_similarity_ratio": {"type": "number"},
-            "is_substantively_different": {"type": "boolean"},
-            "soft_error_a": {"type": "object"},
-            "soft_error_b": {"type": "object"},
-            "header_differences": {"type": "object"},
-            "structural_diff_lines": {"type": "array"},
-            "summary": {"type": "string"}
-        }
-    },
-    "poll_oast_events": {
-        "type": "object",
-        "properties": {
-            "status": {"type": "string"},
-            "token": {"type": "string"},
-            "callback_received": {"type": "boolean"},
-            "callbacks_count": {"type": "integer"},
-            "events": {"type": "array"}
-        }
-    },
-    "get_tunnel_status": {
-        "type": "object",
-        "properties": {
-            "active": {"type": "boolean"},
-            "provider": {"type": ["string", "null"]},
-            "public_url": {"type": ["string", "null"]},
-            "oast_base_url": {"type": ["string", "null"]},
-            "local_port": {"type": ["integer", "null"]},
-            "started_at": {"type": ["string", "null"]},
-            "uptime_seconds": {"type": ["number", "null"]},
-            "pid": {"type": ["integer", "null"]},
-            "project": {"type": ["string", "null"]},
-            "error": {"type": ["string", "null"]}
-        }
-    },
-    "get_active_project": {
-        "type": "object",
-        "properties": {
-            "active_project": {"type": ["string", "null"]},
-            "view_mode": {"type": "string"},
-            "write_project": {"type": ["string", "null"]},
-            "session_active_project": {"type": ["string", "null"]},
-            "default_project": {"type": "string"},
-            "is_global_stream": {"type": "boolean"}
-        }
-    },
-    "get_tool_harness_manifest": {
-        "type": "object",
-        "properties": {
-            "status": {"type": "string"},
-            "total_tools": {"type": "integer"},
-            "manifest": {"type": "object"}
-        }
-    },
-    "list_campaigns": {
-        "type": "object",
-        "properties": {
-            "status": {"type": "string"},
-            "campaigns": {"type": "array"}
-        }
-    },
-    "list_interception_rules": {
-        "type": "object",
-        "properties": {
-            "items": {"type": "array"}
-        }
-    },
-    "get_ca_certificate_details": {
-        "type": "object",
-        "properties": {
-            "metadata": {"type": "object"},
-            "trust_scripts": {"type": ["object", "array"]}
-        }
-    },
-    "get_attack_paths": {
-        "type": "object",
-        "properties": {
-            "project": {"type": "string"},
-            "total_nodes": {"type": "integer"},
-            "total_edges": {"type": "integer"},
-            "total_chains": {"type": "integer"},
-            "critical_chains": {"type": "integer"},
-            "mermaid": {"type": "string"},
-            "nodes": {"type": "array"},
-            "edges": {"type": "array"},
-            "chains": {"type": "array"}
-        }
-    },
-    "get_autonomous_attack_guidance": {
-        "type": "object",
-        "properties": {
-            "status": {"type": "string"},
-            "project": {"type": "string"},
-            "total_recommended_actions": {"type": "integer"},
-            "focus_distribution": {"type": "object"},
-            "recommended_actions": {"type": "array"},
-            "summary": {"type": "string"}
-        }
-    },
-    "get_attack_surface_coverage_matrix": {
-        "type": "object",
-        "properties": {
-            "project": {"type": "string"},
-            "total_endpoints": {"type": "integer"},
-            "total_cells": {"type": "integer"},
-            "tested_cells_count": {"type": "integer"},
-            "clean_cells_count": {"type": "integer"},
-            "vulnerable_cells_count": {"type": "integer"},
-            "untested_cells_count": {"type": "integer"},
-            "coverage_percentage": {"type": "number"},
-            "is_fully_covered": {"type": "boolean"},
-            "matrix": {"type": "array"},
-            "markdown_table": {"type": "string"}
-        }
-    },
-    "proxsynth_fingerprint_techstack": {
-        "type": "object",
-        "properties": {
-            "status": {"type": "string"},
-            "target_url": {"type": "string"},
-            "primary_stack": {"type": "string"},
-            "confidence": {"type": ["number", "string"]},
-            "technologies": {"type": "array"},
-            "database": {"type": ["string", "null"]},
-            "framework_details": {"type": ["string", "object", "null"]},
-            "evidence_count": {"type": "integer"},
-            "evidence": {"type": "array"},
-            "attack_surface_cues": {"type": "array"},
-            "recommended_payload_categories": {"type": "array"}
-        }
-    },
-    "proxsynth_get_context_payloads": {
-        "type": "object",
-        "properties": {
-            "status": {"type": "string"},
-            "tech_stack": {"type": "string"},
-            "vuln_category": {"type": "string"},
-            "param_context": {"type": "string"},
-            "total_matched": {"type": "integer"},
-            "payloads": {"type": "array"},
-            "vault_stats": {"type": "object"}
-        }
-    },
-    # These take args / probe live targets; schema kept generic (extra keys allowed).
-    "get_target_health": {"type": "object"},
-    "infer_hidden_endpoints": {"type": "object"},
-    "get_campaign_status": {"type": "object"},
-    "mine_cli_output": {"type": "object"},
-    "get_feature_graph": {
-        "type": "object",
-        "properties": {
-            "status": {"type": "string"},
-            "project": {"type": "string"},
-            "feature_count": {"type": "integer"},
-            "edge_count": {"type": "integer"},
-            "features": {"type": "array"},
-            "edges": {"type": "array"}
-        }
-    },
-    "synthesize_chains": {
-        "type": "object",
-        "properties": {
-            "status": {"type": "string"},
-            "project": {"type": "string"},
-            "synthesized_chains_count": {"type": "integer"},
-            "chains": {"type": "array"}
-        }
-    },
-    "run_workflow_audit": {
-        "type": "object",
-        "properties": {
-            "status": {"type": "string"},
-            "workflow_count": {"type": "integer"},
-            "workflows": {"type": "array"},
-            "test_candidates": {"type": "array"}
-        }
-    }
+    name: {"type": "object"} for name in STRUCTURED_READ_ONLY_TOOLS
 }

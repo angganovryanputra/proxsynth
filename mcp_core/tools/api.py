@@ -111,7 +111,7 @@ async def send_websocket_message(
         protocol=protocol,
         event_name=event_name
     )
-    return json.dumps(res, indent=2)
+    return json.dumps(res, separators=(",", ":"))
 
 
 # ==============================================================================
@@ -133,7 +133,7 @@ async def audit_websocket_security(
     from backend.protocol_inspector import audit_websocket_security as audit_ws
     proj = _resolve_project(project, allow_all=False)
     res = await audit_ws(url=url, headers=headers, project=proj)
-    return json.dumps(res, indent=2)
+    return json.dumps(res, separators=(",", ":"))
 
 
 # ==============================================================================
@@ -156,7 +156,7 @@ async def inspect_graphql_endpoint(
     from backend.protocol_inspector import inspect_graphql_endpoint as inspect_gql
     proj = _resolve_project(project, allow_all=False)
     res = await inspect_gql(url=url, headers=headers, project=proj)
-    return json.dumps(res, indent=2)
+    return json.dumps(res, separators=(",", ":"))
 
 @proxsynth_tool(name="infer_hidden_endpoints")
 async def infer_hidden_endpoints(
@@ -176,7 +176,7 @@ async def infer_hidden_endpoints(
         project=target_project,
         auto_register_to_graph=auto_register_to_graph
     )
-    return json.dumps(res, indent=2)
+    return json.dumps(res, separators=(",", ":"))
 
 
 # ==============================================================================
@@ -201,7 +201,7 @@ async def import_api_schema(
         target_base_url=target_base_url,
         project=proj
     )
-    return json.dumps(res, indent=2)
+    return json.dumps(res, separators=(",", ":"))
 
 @proxsynth_tool(name="audit_api_gateway_bypass")
 async def audit_api_gateway_bypass(
@@ -221,4 +221,4 @@ async def audit_api_gateway_bypass(
         target_url=target_url,
         project=proj
     )
-    return json.dumps(res, indent=2)
+    return json.dumps(res, separators=(",", ":"))

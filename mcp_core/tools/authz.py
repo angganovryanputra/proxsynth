@@ -92,7 +92,7 @@ async def test_bola_idor(
     from backend.bola_matrix import audit_bac_flow
     target_project = _resolve_project(project, allow_all=False)
     res = await audit_bac_flow(log_id=log_id, project=target_project)
-    return json.dumps(res, indent=2)
+    return json.dumps(res, separators=(",", ":"))
 
 
 # ==============================================================================
@@ -108,7 +108,7 @@ async def get_bola_access_matrix(project: Optional[str] = None) -> str:
     from backend.bola_matrix import get_bola_matrix_data
     proj = _resolve_project(project, allow_all=True)
     matrix = get_bola_matrix_data(project=proj)
-    return json.dumps(matrix, indent=2)
+    return json.dumps(matrix, separators=(",", ":"))
 
 @proxsynth_tool(name="run_bola_matrix_scan")
 async def run_bola_matrix_scan(project: Optional[str] = None) -> str:
@@ -119,7 +119,7 @@ async def run_bola_matrix_scan(project: Optional[str] = None) -> str:
     from backend.bola_matrix import run_full_bola_matrix_scan
     proj = _resolve_project(project, allow_all=False)
     res = await run_full_bola_matrix_scan(project=proj)
-    return json.dumps(res, indent=2)
+    return json.dumps(res, separators=(",", ":"))
 
 @proxsynth_tool(name="audit_jwt_security")
 async def audit_jwt_security(
@@ -184,7 +184,7 @@ async def audit_jwt_security(
         public_key_pem=public_key_pem,
         jwks_url=jwks_url
     )
-    return json.dumps(result, indent=2)
+    return json.dumps(result, separators=(",", ":"))
 
 
 # ==============================================================================
@@ -208,7 +208,7 @@ async def audit_bfla_permissions(
     from backend.bfla_engine import audit_bfla_endpoint
     proj = _resolve_project(project, allow_all=False)
     res = await audit_bfla_endpoint(url=url, method=method, req_headers=headers, req_body=body, project=proj, log_id=log_id)
-    return json.dumps(res, indent=2)
+    return json.dumps(res, separators=(",", ":"))
 
 @proxsynth_tool(name="audit_mass_assignment")
 async def audit_mass_assignment(
@@ -224,7 +224,7 @@ async def audit_mass_assignment(
     from backend.mass_assignment_engine import audit_mass_assignment
     proj = _resolve_project(project, allow_all=False)
     res = await audit_mass_assignment(log_id=log_id, custom_attributes=custom_attributes, project=proj)
-    return json.dumps(res, indent=2)
+    return json.dumps(res, separators=(",", ":"))
 
 @proxsynth_tool(name="audit_numeric_business_logic")
 async def audit_numeric_business_logic(
@@ -240,7 +240,7 @@ async def audit_numeric_business_logic(
     from backend.logic_fuzzer import audit_numeric_business_logic
     proj = _resolve_project(project, allow_all=False)
     res = await audit_numeric_business_logic(log_id=log_id, target_param=target_param, project=proj)
-    return json.dumps(res, indent=2)
+    return json.dumps(res, separators=(",", ":"))
 
 
 @proxsynth_tool(name="run_two_tier_access_control_orchestrator")
@@ -322,4 +322,4 @@ async def run_two_tier_access_control_orchestrator(
         test_unauthenticated=test_unauthenticated,
         export_nuclei=should_export
     )
-    return json.dumps(res, indent=2)
+    return json.dumps(res, separators=(",", ":"))

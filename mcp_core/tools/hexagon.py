@@ -1,28 +1,26 @@
 """
-PROXSYNTH MCP — COGNITIVE PENTEST HEXAGON SUPER-TOOLS
-Exposes 6 high-leverage intent-driven super-tools with heuristic auto-decisions:
+PROXSYNTH MCP — CONSOLIDATED COGNITIVE PENTEST HEXAGON SURFACE (8 tools)
 1. proxsynth_recon
 2. proxsynth_traffic
-3. proxsynth_audit
+3. proxsynth_audit (audit | batch | autonomous)
 4. proxsynth_session
 5. proxsynth_verify_and_export
-6. proxsynth_autonomous_step
+6. proxsynth_execute
+7. proxsynth_autonomous_step (step | campaign | autopilot | swarm | ...)
+8. proxsynth_context (scope | proxy_env | manifest | init_target | harness_state | compress | coverage | system_update)
 """
 
 import json
-from typing import Optional, Dict, Any, Literal
+from typing import Optional, Dict, Any, Literal, List
 
 from mcp_core.server import proxsynth_tool
 
 
 def _emit(res: Any) -> str:
-    """Serialize a super-tool result as compact JSON (no indent padding, keep UTF-8).
-
-    LLMs parse minified JSON identically to pretty-printed JSON, so dropping the
-    ``indent=2`` whitespace trims ~15% of output tokens on every hexagon call with
-    zero loss of fidelity — the token-efficiency half of the cognitive contract.
-    """
+    """Serialize a super-tool result as compact JSON (no indent padding, keep UTF-8)."""
     return json.dumps(res, separators=(",", ":"), ensure_ascii=False)
+
+
 from backend.cognitive_hexagon import (
     recon_intent_router,
     traffic_intent_router,
@@ -45,15 +43,7 @@ async def proxsynth_recon(
     max_depth: int = 2,
     ports_profile: str = "top_100"
 ) -> str:
-    """
-    [HEXAGON SUPER-TOOL: RECONNAISSANCE & SURFACE MAPPING]
-    Consolidates autonomous network scanning, SPA crawler, OpenAPI importer, and domain discovery.
-    AUTO-DECISION:
-    - IP/CIDR -> Autonomous Port Scanner & Service Fingerprinter
-    - Web URL -> Headless Chromium SPA Spider & Endpoint Harvester
-    - Spec File/URL -> OpenAPI / Swagger Schema Importer
-    - Domain Hostname -> Asset Inventory & Target Health Diagnostic
-    """
+    """Recon super-tool: auto-routes IP→ports, URL→SPA spider, spec→OpenAPI, host→domain/health."""
     try:
         res = await recon_intent_router(
             target=target,
@@ -66,12 +56,7 @@ async def proxsynth_recon(
         )
         return _emit(res)
     except Exception as ex:
-        return _emit({
-            "status": "error",
-            "facet": "recon",
-            "target": target,
-            "message": str(ex)
-        })
+        return _emit({"status": "error", "facet": "recon", "target": target, "message": str(ex)})
 
 
 @proxsynth_tool(name="proxsynth_traffic")
@@ -90,15 +75,7 @@ async def proxsynth_traffic(
     token_budget: Optional[int] = None,
     highlight_reflection: bool = True
 ) -> str:
-    """
-    [HEXAGON SUPER-TOOL: TRAFFIC ENGINE & SEMANTIC DIFFING]
-    Consolidates HTTP/WS request proxying, WAF auto-heal, response distillation, and differential analysis.
-    AUTO-DECISION:
-    - Given two Log IDs -> Executes Semantic Differential Analysis & Soft-Error Heuristics
-    - Given single Log ID / Body -> Distills large HTML/JSON into compact structural representation
-    - Given URL -> Dispatches request via MITM engine with WAF auto-heal and attaches follow-up attack suggestions
-    - Given query -> Searches captured traffic history
-    """
+    """Traffic super-tool: send/replay HTTP, semantic diff, distill responses, search logs, vault payloads."""
     try:
         res = await traffic_intent_router(
             url=url,
@@ -117,11 +94,7 @@ async def proxsynth_traffic(
         )
         return _emit(res)
     except Exception as ex:
-        return _emit({
-            "status": "error",
-            "facet": "traffic",
-            "message": str(ex)
-        })
+        return _emit({"status": "error", "facet": "traffic", "message": str(ex)})
 
 
 @proxsynth_tool(name="proxsynth_audit")
@@ -134,19 +107,44 @@ async def proxsynth_audit(
     method: str = "GET",
     body: Optional[str] = None,
     project: Optional[str] = None,
-    auto_exploit: bool = False
+    auto_exploit: bool = False,
+    action: Literal["auto", "audit", "batch", "autonomous"] = "auto",
+    target_urls: Optional[List[str]] = None,
+    endpoint_ids: Optional[List[int]] = None,
+    vuln_types: Optional[List[str]] = None,
+    concurrency: int = 4,
+    max_payloads_per_param: int = 5,
+    goal: str = "full_coverage",
+    max_pages: int = 25,
+    deep_verify: bool = True
 ) -> str:
-    """
-    [HEXAGON SUPER-TOOL: VULNERABILITY AUDITING & HEURISTIC ENGINE]
-    Consolidates Two-Tier Access Control Orchestrator, Numeric Logic Fuzzer, OAST Sprayer, and DOM Oracle.
-    AUTO-DECISION:
-    - Multi-role credentials or object IDs in path -> Routes to Two-Tier 3-Way Replay (BOLA/BFLA/Unauth)
-    - Commercial / numeric parameters -> Routes to Numeric Business Logic & Negative Balance Fuzzer
-    - SSRF / callback parameters -> Injects in-house OAST canaries and polls event listener
-    - Reflected parameters -> Verifies exploitability in Playwright Headless Chromium DOM Oracle
-    - GraphQL routes -> Audits schema introspection and query depth
-    """
+    """Audit super-tool: intent-routed vuln audit; action=batch runs parallel contextual fuzzing; action=autonomous runs the full end-to-end engine."""
     try:
+        clean_action = (action or "auto").strip().lower()
+        if clean_action in ("batch", "batch_audit") or (clean_action == "auto" and (target_urls or endpoint_ids)):
+            from mcp_core.tools.autonomous import proxsynth_batch_audit
+            raw = await proxsynth_batch_audit(
+                endpoint_ids=endpoint_ids,
+                target_urls=target_urls,
+                vuln_types=vuln_types,
+                project=project,
+                concurrency=concurrency,
+                max_payloads_per_param=max_payloads_per_param,
+            )
+            return raw if isinstance(raw, str) else _emit(raw)
+        if clean_action in ("autonomous", "autonomous_audit"):
+            if not target_url:
+                return _emit({"status": "error", "facet": "audit", "message": "action=autonomous requires target_url."})
+            from mcp_core.tools.autonomous import proxsynth_autonomous_audit
+            raw = await proxsynth_autonomous_audit(
+                target_url=target_url,
+                project=project,
+                goal=goal,
+                max_pages=max_pages,
+                concurrency=concurrency,
+                deep_verify=deep_verify,
+            )
+            return raw if isinstance(raw, str) else _emit(raw)
         res = await audit_intent_router(
             target_url=target_url,
             vuln_focus=vuln_focus,
@@ -160,11 +158,7 @@ async def proxsynth_audit(
         )
         return _emit(res)
     except Exception as ex:
-        return _emit({
-            "status": "error",
-            "facet": "audit",
-            "message": str(ex)
-        })
+        return _emit({"status": "error", "facet": "audit", "message": str(ex)})
 
 
 @proxsynth_tool(name="proxsynth_session")
@@ -181,14 +175,7 @@ async def proxsynth_session(
     login_method: str = "POST",
     token_json_path: Optional[str] = None
 ) -> str:
-    """
-    [HEXAGON SUPER-TOOL: IDENTITY VAULT & SESSION LIFECYCLE]
-    Consolidates multi-role active credentials (User A, User B, Admin), anti-CSRF token cache, and 401 re-auth refresher.
-    AUTO-DECISION:
-    - Provided token + role -> Upserts persona into project identity vault
-    - Provided domain -> Retrieves active identities and cached anti-CSRF tokens
-    - Session expired / 401 -> Executes automated re-auth recipe
-    """
+    """Session super-tool: multi-role identity vault, CSRF cache, and 401 auto-refresh."""
     try:
         res = await session_intent_router(
             domain=domain,
@@ -205,11 +192,7 @@ async def proxsynth_session(
         )
         return _emit(res)
     except Exception as ex:
-        return _emit({
-            "status": "error",
-            "facet": "session",
-            "message": str(ex)
-        })
+        return _emit({"status": "error", "facet": "session", "message": str(ex)})
 
 
 @proxsynth_tool(name="proxsynth_verify_and_export")
@@ -219,14 +202,7 @@ async def proxsynth_verify_and_export(
     format: Literal["auto", "nuclei", "report_markdown", "sarif", "ci_report", "verify"] = "auto",
     project: Optional[str] = None
 ) -> str:
-    """
-    [HEXAGON SUPER-TOOL: VERIFICATION GATE & REPORTING SUITE]
-    Consolidates deterministic oracle verification, ProjectDiscovery Nuclei v2/v3 YAML PoC generator, and CVSS v4.0 dossiers.
-    AUTO-DECISION:
-    - Evaluates finding via deterministic gate (eliminating false positives)
-    - Synthesizes reproducible Nuclei v2/v3 YAML template with cross-step extractors
-    - Compiles publication-ready Markdown dossier with CVSS v4.0 metrics and CWE references
-    """
+    """Verification & export super-tool: oracle verification, Nuclei YAML, Markdown dossier, SARIF, CI report."""
     try:
         res = await verify_export_intent_router(
             finding_id=finding_id,
@@ -236,11 +212,7 @@ async def proxsynth_verify_and_export(
         )
         return _emit(res)
     except Exception as ex:
-        return _emit({
-            "status": "error",
-            "facet": "verify_and_export",
-            "message": str(ex)
-        })
+        return _emit({"status": "error", "facet": "verify_and_export", "message": str(ex)})
 
 
 @proxsynth_tool(name="proxsynth_execute")
@@ -253,21 +225,7 @@ async def proxsynth_execute(
     timeout: int = 60,
     cwd: str = ""
 ) -> str:
-    """
-    [HEXAGON SUPER-TOOL: SCRIPT & CLI EXECUTION -> AI ACTIVITY]
-    Runs an external security tool or a custom script LOCALLY, proxied through the MITM
-    engine so any HTTP it emits is still captured in Proxy Traffic (auto-linked), and
-    records the run in the AI Activity module with full stdout/stderr — re-runnable from
-    the Proxsynth web UI.
-
-    DECISION RULE (so you pick the right tool):
-    - Use proxsynth_execute when invoking an external tool (nmap, sqlmap, ffuf, nuclei,
-      gobuster) OR executing multi-step / custom script logic. Pass the script body as
-      `script_content` (it is run as a file) or a shell line as `command`.
-    - Use proxsynth_traffic instead for a SINGLE HTTP request/replay/diff (that path
-      records into Proxy Traffic, not AI Activity).
-    Safe-Mode guardrails + SSRF checks apply; execution is localhost-bound and proxied.
-    """
+    """Run a local CLI tool or custom script proxied through the MITM engine; recorded in AI Activity. Use proxsynth_traffic for a single HTTP request."""
     try:
         from mcp_core.tools.report import run_pentest_command
         raw = await run_pentest_command(
@@ -282,8 +240,6 @@ async def proxsynth_execute(
         )
         data = json.loads(raw) if isinstance(raw, str) and raw.strip().startswith("{") else {"raw_output": raw}
 
-        # Chain: if the run surfaced structured intel, point at the audit engine; otherwise
-        # suggest inspecting the traffic the process generated.
         mined = data.get("mined_summary") or data.get("mined")
         if mined:
             na = _next_action(
@@ -302,11 +258,7 @@ async def proxsynth_execute(
             data["next_action"] = na
         return _emit(data)
     except Exception as ex:
-        return _emit({
-            "status": "error",
-            "facet": "execute",
-            "message": str(ex)
-        })
+        return _emit({"status": "error", "facet": "execute", "message": str(ex)})
 
 
 @proxsynth_tool(name="proxsynth_autonomous_step")
@@ -316,24 +268,64 @@ async def proxsynth_autonomous_step(
     feedback: Optional[str] = None,
     target: Optional[str] = None,
     run_to_completion: bool = False,
-    max_steps: int = 20
+    max_steps: int = 20,
+    action: Literal["auto", "step", "campaign", "autonomous_audit", "autopilot", "swarm", "status", "campaigns", "guidance"] = "auto",
+    targets: Optional[List[str]] = None,
+    campaign_id: Optional[str] = None,
+    log_id: Optional[int] = None,
+    concurrency: int = 4,
+    max_pages: int = 25,
+    max_depth: int = 2
 ) -> str:
-    """
-    [HEXAGON SUPER-TOOL: COGNITIVE OVERSEER — SINGLE STEP OR FULL AUTONOMOUS ENGAGEMENT]
-    Master autonomous agent interface. Inspects the Attack Surface Knowledge Graph and recent
-    traffic, selects the single next highest-leverage offensive testing action, and executes it.
-
-    TWO MODES:
-    - Default (one step): returns the single action taken and a next_action telling you what to call
-      next. Re-call to advance the loop manually.
-    - Full engagement: pass `target='https://host/'` and/or `run_to_completion=True` to take a plain
-      "pentest <url>" request ALL THE WAY — recon (crawling the surface, following the domain->spider
-      handoff), then the overseer loop to coverage completion with a no-progress breaker, then an
-      aggregated engagement_report + residual coverage_gaps (identities to register, mutation traffic
-      to capture) + a next_action to export the dossier. One call, finished result.
-    """
+    """Cognitive overseer: one step, full campaign, autonomous audit, autopilot, swarm, or status/guidance."""
     try:
-        if run_to_completion or (target and target.strip()):
+        clean_action = (action or "auto").strip().lower()
+        if clean_action in ("status", "campaign_status"):
+            from mcp_core.tools.autonomous import get_campaign_status
+            return await get_campaign_status(campaign_id=campaign_id or "")
+        if clean_action in ("campaigns", "list_campaigns"):
+            from mcp_core.tools.autonomous import list_campaigns
+            return await list_campaigns(project=project)
+        if clean_action in ("guidance", "advisor", "attack_guidance"):
+            from mcp_core.tools.autonomous import get_autonomous_attack_guidance
+            return await get_autonomous_attack_guidance(project=project, log_id=log_id, target_url=target)
+        if clean_action in ("autopilot", "auto_pilot"):
+            if not target:
+                return _emit({"status": "error", "facet": "autonomous_step", "message": "action=autopilot requires target."})
+            from mcp_core.tools.autonomous import run_autonomous_autopilot_tool
+            return await run_autonomous_autopilot_tool(
+                target=target,
+                goal=goal if goal and goal != "auto" else "high_risk_vulnerabilities",
+                project=project,
+                max_depth=max_depth,
+                auto_exploit=True,
+            )
+        if clean_action in ("swarm", "autopilot_swarm"):
+            swarm_targets = targets or ([target] if target else [])
+            if not swarm_targets:
+                return _emit({"status": "error", "facet": "autonomous_step", "message": "action=swarm requires targets or target."})
+            from mcp_core.tools.autonomous import run_autopilot_swarm_tool
+            return await run_autopilot_swarm_tool(
+                targets=swarm_targets,
+                concurrency=max(1, min(concurrency, 8)),
+                goal=goal if goal and goal != "auto" else "high_risk_vulnerabilities",
+                project=project,
+                max_depth=max_depth,
+            )
+        if clean_action in ("autonomous_audit", "audit"):
+            if not target:
+                return _emit({"status": "error", "facet": "autonomous_step", "message": f"action={clean_action} requires target."})
+            from mcp_core.tools.autonomous import proxsynth_autonomous_audit
+            raw = await proxsynth_autonomous_audit(
+                target_url=target,
+                project=project,
+                goal=goal if goal and goal != "auto" else "full_coverage",
+                max_pages=max_pages,
+                concurrency=concurrency,
+                deep_verify=True,
+            )
+            return raw if isinstance(raw, str) else _emit(raw)
+        if clean_action in ("campaign", "run_to_completion") or run_to_completion or (clean_action == "auto" and target and target.strip()):
             res = await run_cognitive_hexagon_campaign(
                 target_url=(target or "").strip(),
                 project=project or "default",
@@ -347,9 +339,4 @@ async def proxsynth_autonomous_step(
             )
         return _emit(res)
     except Exception as ex:
-        return _emit({
-            "status": "error",
-            "facet": "autonomous_step",
-            "message": str(ex)
-        })
-
+        return _emit({"status": "error", "facet": "autonomous_step", "message": str(ex)})

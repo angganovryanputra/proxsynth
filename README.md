@@ -5,10 +5,10 @@
 
 [![Release](https://img.shields.io/badge/Release-v0.4.0--powerhouse-orange.svg)](#-overview)
 [![CI Pipeline](https://img.shields.io/badge/CI%20Pipeline-Passing%20(Linux%20%7C%20Windows)-brightgreen.svg)](#-github-actions-cicd-pipeline)
-[![Tests](https://img.shields.io/badge/Tests-59%2F59%20Passing%20(100%25)-brightgreen.svg)](#-rigorous-testing--verification-59-tests-passing)
+[![Tests](https://img.shields.io/badge/Tests-129%2F129%20Passing%20(100%25)-brightgreen.svg)](#-rigorous-testing--verification-129-tests-passing)
 [![Python](https://img.shields.io/badge/Python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.13-blue.svg)](https://python.org)
 [![FastMCP](https://img.shields.io/badge/FastMCP-2.3%2B%20JSON--RPC-8b5cf6.svg)](#-complete-fastmcp-tools-reference)
-[![Cognitive Hexagon](https://img.shields.io/badge/Cognitive%20Hexagon-18%20Curated%20Tools%20(84%25%20Token%20Cut)-ec4899.svg)](#1-the-cognitive-pentest-hexagon-84-prompt-token-cut)
+[![Cognitive Hexagon](https://img.shields.io/badge/Cognitive%20Hexagon-8%20Super--Tools%20(88%25%20Token%20Cut)-ec4899.svg)](#1-the-cognitive-pentest-hexagon-88-prompt-token-cut)
 [![Swissky Vault](https://img.shields.io/badge/Swissky%20Payloads-273%20Curated%20Vectors-f59e0b.svg)](#2-curated-swissky-payload-vault-payloadsallthethings)
 [![Anti-Hallucination](https://img.shields.io/badge/Anti--Hallucination-Ground--Truth%20Oracles-06b6d4.svg)](#5-deterministic-ground-truth-oracles--anti-hallucination-gates)
 [![Passive Auth Sniffer](https://img.shields.io/badge/Passive%20Auth-JWT%20%26%20Bearer%20Sniffer-10b981.svg)](#9-passive-jwt--bearer-auth-sniffer-zero-prompt-injection)
@@ -21,7 +21,7 @@
 - [📌 Why Proxsynth? (Traditional Proxies vs. Proxsynth)](#-why-proxsynth-traditional-proxies-vs-proxsynth)
 - [🏗️ System Architecture & Workflow](#️-system-architecture--workflow)
 - [🔥 Core Capabilities: Powerhouse v4](#-core-capabilities-powerhouse-v4)
-  - [1. The Cognitive Pentest Hexagon (Default, 84% Prompt Token Cut)](#1-the-cognitive-pentest-hexagon-default-84-prompt-token-cut)
+  - [1. The Cognitive Pentest Hexagon (Default, 88% Prompt Token Cut)](#1-the-cognitive-pentest-hexagon-88-prompt-token-cut)
   - [2. Curated Swissky Payload Vault (273 Vectors)](#2-curated-swissky-payload-vault-273-vectors)
   - [3. Autonomous BOLA / IDOR Matrix with Neighbor Offset Replay](#3-autonomous-bola--idor-matrix-with-neighbor-offset-replay)
   - [4. In-House Multi-Protocol OAST Listener (HTTP, DNS :5353, LDAP :1390)](#4-in-house-multi-protocol-oast-listener-http-dns-5353-ldap-1390)
@@ -31,7 +31,7 @@
   - [8. Multi-Hop Exploit Chainer & PoC Generator](#8-multi-hop-exploit-chainer--poc-generator)
   - [9. Passive JWT & Bearer Auth Sniffer (Zero-Prompt Injection)](#9-passive-jwt--bearer-auth-sniffer-zero-prompt-injection)
   - [10. Dynamic Workflow Entity Tracker (State Dependency Engine)](#10-dynamic-workflow-entity-tracker-state-dependency-engine)
-  - [11. 1-Click Target Onboarding (`proxsynth_init_target`)](#11-1-click-target-onboarding-proxsynth_init_target)
+  - [11. 1-Click Target Onboarding (`proxsynth_context`)](#11-1-click-target-onboarding-proxsynth_context)
   - [12. Visual Swissky Vault Tab & Live Agent Drawer (`Alt+J`)](#12-visual-swissky-vault-tab--live-agent-drawer-altj)
 - [🔄 In-Place Auto-Update Architecture (Zero Re-Clone)](#-in-place-auto-update-architecture-zero-re-clone)
 - [🖥️ Cyberpunk SOC Web Dashboard](#️-cyberpunk-soc-web-dashboard)
@@ -50,8 +50,8 @@ Traditional penetration testing proxies (*Burp Suite*, *Caido*, *mitmproxy*, *OW
 
 | Operational Bottleneck | Burp Suite / Caido / ZAP | PROXSYNTH Autonomous Powerhouse |
 | :--- | :--- | :--- |
-| **Token Exhaustion** | Dumps 100KB–1MB raw HTML/CSS/JS bodies into context. | **90–97% Token Compression:** Semantic Distiller auto-extracts high-value forms, inputs, and reflected strings (`proxsynth_compress_context`). |
-| **Prompt Bloat (Schema)** | Massive 114+ tool schemas consume ~30,000 prompt tokens per turn. | **Default Hexagon Mode:** 18 curated tools cutting prompt schema tokens by **~84%** (< 3,000 tokens). |
+| **Token Exhaustion** | Dumps 100KB–1MB raw HTML/CSS/JS bodies into context. | **90–97% Token Compression:** Semantic Distiller auto-extracts high-value forms, inputs, and reflected strings (`proxsynth_traffic(action="distill")` or `proxsynth_context(action="compress")`). |
+| **Prompt Bloat (Schema)** | Massive 114+ tool schemas consume ~39,600 prompt tokens per turn (measured 158,345 chars). | **Default Hexagon Mode:** 8 super-tools at **10,182 chars (~2.5k tokens)** — an 88% schema cut. `PROXSYNTH_TOOL_MODE=ultra` drops to a single dispatcher (**715 chars, ~180 tokens**). |
 | **Hallucinated Findings ("AI Slop")** | LLM guesses vulnerabilities from reflected strings without proof. | **Deterministic Verification Oracles:** Headless Playwright DOM screenshot proof (`evidence/xss_proof_{hash}.png`), 3-point diff, and OAST correlation stamps `VERIFIED_BY_ORACLE`. |
 | **Fictitious Path Guessing** | Agent invents nonexistent URLs, wasting dozens of rounds. | **Pre-Flight Route Reality Filter:** Intercepts speculative URLs and rejects unobserved paths before any network round-trip. |
 | **BOLA / IDOR Testing** | Requires manual multi-account session setup and manual cookie swapping. | **Autonomous Neighbor Replay:** Automatically mutates integer IDs (`id + 1`, `id - 1`, `1`) and tabulates cross-role access matrix with secondary identities. |
@@ -86,16 +86,16 @@ flowchart TD
     end
 
     subgraph S3["3. COGNITIVE ORCHESTRATION ENGINE"]
-        HEX["Cognitive Pentest Hexagon<br/>(PROXSYNTH_TOOL_MODE=hexagon, Default, 84% Token Cut)"]
-        HEX --- H1["proxsynth_init_target<br/>(1-Click Target Onboarding & Stack Fingerprinting)"]
+        HEX["Cognitive Pentest Hexagon<br/>(PROXSYNTH_TOOL_MODE=hexagon, Default, 88% Token Cut)"]
+        HEX --- H1["proxsynth_context<br/>(Scope, Proxy Env, Onboarding, Manifest, Harness State)"]
         HEX --- H2["proxsynth_recon<br/>(Passive CT, Port Scan, JS Miner, Tech Fingerprint)"]
         HEX --- H3["proxsynth_traffic<br/>(Semantic Diffing, Distiller, WAF Auto-Heal, Reality Filter)"]
-        HEX --- H4["proxsynth_audit<br/>(Swissky Vault Fuzzing, BOLA Matrix, BFLA, Logic)"]
-        HEX --- H5["proxsynth_batch_audit<br/>(Parallel Multi-Endpoint Security Auditing)"]
-        HEX --- H6["proxsynth_session<br/>(3-Way Identity Swap: User A / User B / Anon)"]
-        HEX --- H7["proxsynth_verify_and_export<br/>(DOM Oracle Proof, Nuclei YAML, SARIF v2.1.0)"]
-        HEX --- H8["proxsynth_autonomous_step<br/>(Hypothesis Working Memory & State Machine)"]
-        HEX --- H9["proxsynth_system_update<br/>(In-Place Self-Updating FastMCP Tool)"]
+        HEX --- H4["proxsynth_audit<br/>(Intent Audit + batch + autonomous engine)"]
+        HEX --- H5["proxsynth_session<br/>(3-Way Identity Swap: User A / User B / Anon)"]
+        HEX --- H6["proxsynth_verify_and_export<br/>(DOM Oracle Proof, Nuclei YAML, SARIF v2.1.0)"]
+        HEX --- H7["proxsynth_autonomous_step<br/>(Step, Campaign, Autopilot, Swarm, Guidance)"]
+        HEX --- H8["proxsynth_execute<br/>(Proxied CLI & Custom Script Execution)"]
+        HEX --- H9["proxsynth_dispatch<br/>(ULTRA Mode: call | list | schema — 1 tool total)"]
     end
 
     subgraph S4["4. EXECUTION & ACTIVE TESTING CORE"]
@@ -128,12 +128,13 @@ flowchart TD
 
 ## 🔥 Core Capabilities: Powerhouse v4
 
-### 1. The Cognitive Pentest Hexagon (Default, 84% Prompt Token Cut)
-Running 114+ individual tools causes catastrophic LLM context exhaustion. ProxSynth solves this via **Hexagon Mode** (`PROXSYNTH_TOOL_MODE=hexagon`, active by default):
-* Consolidates testing activities into **18 intent-driven super-tools**.
-* Slashes prompt schema tokens from **~30,000 down to < 3,000 tokens** (84.2% reduction).
+### 1. The Cognitive Pentest Hexagon (Default, 88% Prompt Token Cut)
+Running 106 individual tools (88,296 serialized chars ≈ 22k tokens) causes catastrophic LLM context exhaustion. ProxSynth solves this via **Hexagon Mode** (`PROXSYNTH_TOOL_MODE=hexagon`, active by default):
+* Consolidates the entire engagement into **8 intent-driven super-tools** — measured **10,182 chars ≈ 2,546 tokens** of tool schema (88% reduction).
+* **Power Mode** (`power`, 12 tools, 15,023 chars ≈ 3,756 tokens) adds four domain managers: `manage_attack_surface`, `manage_interception_rules`, `manage_oast_and_tunnels`, `manage_testing_agenda`.
+* **Ultra Mode** (`ultra` or `compact`) exposes exactly **one tool**, `proxsynth_dispatch` (715 chars ≈ 179 tokens), with `action="call" | "list" | "schema"` for on-demand schema loading.
 * Employs internal heuristic routers that autonomously select optimal execution sub-engines.
-* Compact JSON return shapes save an additional **~15% output tokens per call**.
+* Compact JSON return shapes (`separators=(",", ":")`) save an additional **~15% output tokens per call**, and outputs larger than `PROXSYNTH_MAX_OUTPUT_CHARS` (default 6,000) are replaced with a **valid JSON truncation summary plus cursor hint** — never a mid-token cut.
 
 ---
 
@@ -409,37 +410,43 @@ Add to `~/.codeium/windsurf/mcp_config.json`:
 ## 🛠️ Complete FastMCP Tools Reference
 
 <details open>
-<summary><b>1. Cognitive Pentest Hexagon (18 Curated Tools — Default, 84% Token Cut)</b></summary>
+<summary><b>1. Cognitive Pentest Hexagon (8 Super-Tools — Default, 88% Token Cut)</b></summary>
 <br/>
 
 | Tool Name | Category | Primary Function |
 | :--- | :--- | :--- |
-| `proxsynth_init_target` | Orchestration | 1-Click Target Onboarding: resolves scope, creates workspace, fingerprints stack. |
+| `proxsynth_context` | Context & Onboarding | Hub for `get`/`set` project scope, `proxy_env`, `manifest`, `init_target` (1-click onboarding + stack fingerprint), `harness_state`, `compress`, `coverage`, and `system_update`. |
 | `proxsynth_recon` | Reconnaissance | Targets IP/domain/URL/OpenAPI; runs port scans, JS miners, passive CT, and stack fingerprinting. |
-| `proxsynth_traffic` | Traffic Analysis | Replays, intercepts, and diffs HTTP traffic; applies WAF evasion and semantic distillation. |
-| `proxsynth_audit` | Vulnerability Audit | Executes targeted audits (Swissky fuzzing, BOLA neighbor permutation, BFLA, Logic). |
-| `proxsynth_batch_audit` | Vulnerability Audit | Concurrently audits multiple endpoints with context budget limits. |
-| `proxsynth_session` | Identity & Auth | Manages multi-role identities; performs 3-way privilege swapping (Admin / User / Anon). |
-| `proxsynth_verify_and_export`| Verification & Export | Executes DOM screenshot oracles, 3-point diffs, Nuclei YAML, and SARIF v2.1.0 exports. |
-| `proxsynth_autonomous_step` | Autonomous Orchestration| Closed-loop state machine driving hypothesis testing across the target attack surface. |
-| `proxsynth_system_update` | Maintenance | In-place self-updater pulling from git and syncing pip dependencies without re-cloning. |
-| `proxsynth_compress_context`| Token Efficiency | Compresses HTML/JSON responses into compact schemas saving up to 97% tokens. |
-| `proxsynth_harness_state` | Working Memory | Retrieves live pentest frontier and tested endpoint matrix (~120 tokens). |
-| `proxsynth_execute` | Sandboxed CLI | Executes external CLI tools (`curl`, `nmap`, custom scripts) transparently routed through proxy. |
-| `set_active_project` | Context | Switches the active project namespace. |
-| `get_active_project` | Context | Returns current active project workspace. |
-| `proxsynth_get_proxy_env` | Context | Returns shell export variables for forward proxy `:8088`. |
-| `get_tool_harness_manifest` | Governance | Returns manifest of security guardrails and execution limits. |
-| `proxsynth_autonomous_audit`| Autonomous | Runs automated parameter vulnerability sweeps. |
-| `get_attack_surface_coverage_matrix` | Governance | Returns real-time attack surface audit progress matrix. |
+| `proxsynth_traffic` | Traffic Analysis | Sends/replays HTTP, semantic diffs, distills responses, searches logs, and serves vault payloads. |
+| `proxsynth_audit` | Vulnerability Audit | Intent-routed audits (Swissky fuzzing, BOLA matrix, BFLA, logic); `action="batch"` for parallel endpoints, `action="autonomous"` for the end-to-end engine. |
+| `proxsynth_session` | Identity & Auth | Multi-role identity vault, CSRF cache, and 401 auto-refresh. |
+| `proxsynth_verify_and_export` | Verification & Export | DOM screenshot / 3-point diff / OAST oracles, then Nuclei YAML, Markdown dossier, SARIF v2.1.0, CI report. |
+| `proxsynth_execute` | Sandboxed CLI | Runs local CLI tools (`curl`, `nmap`) or inline scripts through the `:8088` proxy; logged in AI Activity. |
+| `proxsynth_autonomous_step` | Autonomous Orchestration | One next-best-action step, full campaign, autonomous audit, autopilot, swarm, status/guidance. |
 
 </details>
 
 <details>
-<summary><b>2. Full Mode (114 Granular FastMCP Tools)</b></summary>
+<summary><b>2. Power Mode (12 Tools — 8 Hexagon Super-Tools + 4 Domain Managers)</b></summary>
 <br/>
 
-Exposes granular fine-grained tools across 15 distinct functional modules (`traffic`, `injection`, `authz`, `oast`, `browser`, `intercept`, `report`, `autonomous`, `network`, `session`, `agenda`, etc.) when `PROXSYNTH_TOOL_MODE=all` is set.
+Adds `manage_attack_surface` (asset graph, scope recon, exploit chains), `manage_interception_rules` (match & replace), `manage_oast_and_tunnels` (canary spraying, tunnel lifecycle), and `manage_testing_agenda` (hypothesis ledger).
+
+</details>
+
+<details>
+<summary><b>3. Ultra Mode (1 Tool — `proxsynth_dispatch`)</b></summary>
+<br/>
+
+`proxsynth_dispatch(action="call"|"list"|"schema", tool="<name>", arguments={...})` — a single 715-char tool that can invoke any of the 107 Proxsynth callables in-process, list them by category, or return an on-demand input schema. Schema cost stays flat while capability stays complete.
+
+</details>
+
+<details>
+<summary><b>4. Full Mode (106 Granular FastMCP Tools)</b></summary>
+<br/>
+
+Exposes granular fine-grained tools across 15 distinct functional modules (`traffic`, `injection`, `authz`, `oast`, `browser`, `intercept`, `report`, `autonomous`, `network`, `session`, `agenda`, etc.) when `PROXSYNTH_TOOL_MODE=full` is set. Measured 88,296 schema chars ≈ 22k tokens.
 
 </details>
 
@@ -454,7 +461,7 @@ ProxSynth enforces a zero-regression, zero-bug quality policy. Every release is 
 .\venv\Scripts\python.exe -m unittest discover -s tests
 
 ----------------------------------------------------------------------
-Ran 59 tests in 18.115s: OK (100% Pass Rate)
+Ran 129 tests in 138.879s: OK (100% Pass Rate)
 
 ✓ tests/test_cognitive_powerhouse_v3.py (Swissky Vault, BOLA Offset, Match & Replace, OAST Correlation)
 ✓ tests/test_autonomous_engine.py (Full 7-phase Zero-Human-Interaction campaign validation)
@@ -481,7 +488,7 @@ ProxSynth features automated continuous integration via `.github/workflows/ci.ym
 * **Pipeline Gates**:
   1. Automated dependency installation and Playwright Chromium provisioning.
   2. Bytecode syntax compilation gate (`py_compile`).
-  3. Full 59 unit tests execution.
+  3. Full 129 unit tests execution.
   4. Acceptance gate self-test (`self_test.py`).
   5. Cognitive Pentest Hexagon verification (`test_cognitive_hexagon.py`).
   6. Git hygiene and secret leak check (ensures clean repo, zero untracked runtime artifacts).

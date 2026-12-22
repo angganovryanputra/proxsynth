@@ -44,7 +44,7 @@ async def audit_cache_poisoning(
         persist_fn=_persist_and_stream_log,
         vault_fn=_persist_and_stream_payload
     )
-    return json.dumps(results, indent=2)
+    return json.dumps(results, separators=(",", ":"))
 
 
 @proxsynth_tool(name="audit_csrf_indepth")
@@ -74,7 +74,7 @@ async def audit_csrf_indepth(
         persist_fn=_persist_and_stream_log,
         vault_fn=_persist_and_stream_payload
     )
-    return json.dumps(results, indent=2)
+    return json.dumps(results, separators=(",", ":"))
 
 
 @proxsynth_tool(name="audit_file_upload")
@@ -105,4 +105,4 @@ async def audit_file_upload(
         persist_fn=_persist_and_stream_log,
         vault_fn=_persist_and_stream_payload
     )
-    return json.dumps(results, indent=2)
+    return json.dumps(results, separators=(",", ":"))

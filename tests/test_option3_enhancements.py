@@ -65,8 +65,8 @@ class TestOption3Enhancements(unittest.TestCase):
         mcp = build_mcp()
         # FastMCP tools count
         registered_tool_names = list(mcp._tool_manager._tools.keys()) if hasattr(mcp, "_tool_manager") else []
-        self.assertLessEqual(len(registered_tool_names), 18, f"Hexagon mode should register <= 18 tools, got {len(registered_tool_names)}")
-        self.assertIn("proxsynth_init_target", registered_tool_names, "proxsynth_init_target must be registered in hexagon mode")
+        self.assertLessEqual(len(registered_tool_names), 8, f"Hexagon mode should register <= 8 tools, got {len(registered_tool_names)}")
+        self.assertIn("proxsynth_context", registered_tool_names, "proxsynth_context must be registered in hexagon mode")
         self.assertIn("proxsynth_recon", registered_tool_names)
         self.assertIn("proxsynth_traffic", registered_tool_names)
         self.assertIn("proxsynth_audit", registered_tool_names)

@@ -35,7 +35,7 @@ async def get_feature_graph_tool(
         result = build_feature_graph(project=target_project)
     else:
         result = get_feature_graph(project=target_project, host=host)
-    return json.dumps(result, indent=2)
+    return json.dumps(result, separators=(",", ":"))
 
 
 @proxsynth_tool(name="synthesize_chains")
@@ -57,7 +57,7 @@ async def synthesize_chains_tool(
     else:
         from backend.chain_engine import synthesize_chains_from_rules
         result = synthesize_chains_from_rules(project=target_project, min_confidence=min_confidence)
-    return json.dumps(result, indent=2)
+    return json.dumps(result, separators=(",", ":"))
 
 
 @proxsynth_tool(name="run_workflow_audit")
@@ -86,4 +86,4 @@ async def run_workflow_audit_tool(
             concurrency=concurrency
         )
         result["worker_swarm"] = swarm
-    return json.dumps(result, indent=2)
+    return json.dumps(result, separators=(",", ":"))

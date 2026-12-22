@@ -126,7 +126,7 @@ async def record_testing_hypothesis(
     return json.dumps({
         "status": "recorded",
         "hypothesis": res
-    }, indent=2)
+    }, separators=(",", ":"))
 
 
 # ==============================================================================
@@ -148,7 +148,7 @@ async def get_testing_agenda(
 
     target_project = _resolve_project(project, allow_all=True)
     agenda = fetch_agenda(project=target_project)
-    return json.dumps(agenda, indent=2)
+    return json.dumps(agenda, separators=(",", ":"))
 
 
 # ==============================================================================
@@ -196,7 +196,7 @@ async def update_hypothesis_status(
     return json.dumps({
         "status": "updated",
         "hypothesis": res
-    }, indent=2)
+    }, separators=(",", ":"))
 
 
 # ==============================================================================

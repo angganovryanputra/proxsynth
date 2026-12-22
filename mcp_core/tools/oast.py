@@ -97,7 +97,7 @@ async def generate_oast_token(
         vuln_type=vuln_type,
         provider=provider
     )
-    return json.dumps(oast_meta, indent=2)
+    return json.dumps(oast_meta, separators=(",", ":"))
 
 
 # ==============================================================================
@@ -129,7 +129,7 @@ async def poll_oast_events(
             "callbacks_count": 0,
             "events": [],
             "message": f"No callbacks received yet for token '{token}' after waiting {timeout_seconds}s."
-        }, indent=2)
+        }, separators=(",", ":"))
 
     return json.dumps({
         "status": "confirmed_interaction",
@@ -137,7 +137,7 @@ async def poll_oast_events(
         "callback_received": True,
         "callbacks_count": len(events),
         "events": events
-    }, indent=2)
+    }, separators=(",", ":"))
 
 
 # ==============================================================================
@@ -220,7 +220,7 @@ async def setup_public_tunnel(
     from backend.tunnel_manager import start_public_tunnel
     proj = _resolve_project(project, allow_all=False)
     res = await start_public_tunnel(provider=provider, local_port=local_port, project=proj)
-    return json.dumps(res, indent=2)
+    return json.dumps(res, separators=(",", ":"))
 
 @proxsynth_tool(name="get_tunnel_status")
 async def get_tunnel_status() -> str:
@@ -229,7 +229,7 @@ async def get_tunnel_status() -> str:
     for the active public ingress tunnel.
     """
     from backend.tunnel_manager import get_tunnel_status as get_status
-    return json.dumps(get_status(), indent=2)
+    return json.dumps(get_status(), separators=(",", ":"))
 
 @proxsynth_tool(name="close_public_tunnel")
 async def close_public_tunnel() -> str:
@@ -238,7 +238,7 @@ async def close_public_tunnel() -> str:
     """
     from backend.tunnel_manager import stop_public_tunnel
     res = await stop_public_tunnel()
-    return json.dumps(res, indent=2)
+    return json.dumps(res, separators=(",", ":"))
 
 
 @proxsynth_tool(name="configure_oast_webhook")
@@ -254,7 +254,7 @@ async def configure_oast_webhook(
     """
     from backend.oast_listener import set_oast_webhook_url
     res = set_oast_webhook_url(url=webhook_url, secret=secret, forward_all=forward_all)
-    return json.dumps({"status": "success", "config": res}, indent=2)
+    return json.dumps({"status": "success", "config": res}, separators=(",", ":"))
 
 
 @proxsynth_tool(name="simulate_oast_callback")
@@ -278,4 +278,4 @@ async def simulate_oast_callback(
         body=body,
         project=target_project
     )
-    return json.dumps({"status": "success", "event": res}, indent=2)
+    return json.dumps({"status": "success", "event": res}, separators=(",", ":"))

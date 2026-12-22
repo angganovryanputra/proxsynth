@@ -90,7 +90,7 @@ async def get_tool_harness_manifest() -> str:
         "status": "success",
         "total_tools": len(TOOL_HARNESS_METADATA),
         "manifest": TOOL_HARNESS_METADATA
-    }, indent=2)
+    }, separators=(",", ":"))
 
 @proxsynth_tool(name="get_campaign_status")
 async def get_campaign_status(campaign_id: str) -> str:
@@ -103,9 +103,9 @@ async def get_campaign_status(campaign_id: str) -> str:
     try:
         from backend.campaign_orchestrator import get_campaign_status as engine_get_campaign_status
         res = engine_get_campaign_status(campaign_id=campaign_id)
-        return json.dumps(res, indent=2)
+        return json.dumps(res, separators=(",", ":"))
     except Exception as ex:
-        return json.dumps({"status": "error", "message": f"get_campaign_status failed: {str(ex)}"}, indent=2)
+        return json.dumps({"status": "error", "message": f"get_campaign_status failed: {str(ex)}"}, separators=(",", ":"))
 
 @proxsynth_tool(name="list_campaigns")
 async def list_campaigns(project: Optional[str] = None) -> str:
@@ -117,9 +117,9 @@ async def list_campaigns(project: Optional[str] = None) -> str:
         from backend.campaign_orchestrator import list_campaigns as engine_list_campaigns
         proj = _resolve_project(project, allow_all=True)
         res = engine_list_campaigns(project=proj)
-        return json.dumps({"status": "success", "campaigns": res}, indent=2)
+        return json.dumps({"status": "success", "campaigns": res}, separators=(",", ":"))
     except Exception as ex:
-        return json.dumps({"status": "error", "message": f"list_campaigns failed: {str(ex)}"}, indent=2)
+        return json.dumps({"status": "error", "message": f"list_campaigns failed: {str(ex)}"}, separators=(",", ":"))
 
 @proxsynth_tool(name="run_autonomous_security_campaign")
 async def run_autonomous_security_campaign(
@@ -162,9 +162,9 @@ async def run_autonomous_security_campaign(
             wait_for_completion=wait_for_completion,
             consecutive_5xx_threshold=consecutive_5xx_threshold
         )
-        return json.dumps(res, indent=2)
+        return json.dumps(res, separators=(",", ":"))
     except Exception as ex:
-        return json.dumps({"status": "error", "message": f"run_autonomous_security_campaign failed: {str(ex)}"}, indent=2)
+        return json.dumps({"status": "error", "message": f"run_autonomous_security_campaign failed: {str(ex)}"}, separators=(",", ":"))
 
 @proxsynth_tool(name="get_autonomous_attack_guidance")
 async def get_autonomous_attack_guidance(
@@ -191,13 +191,13 @@ async def get_autonomous_attack_guidance(
                         "status": "error",
                         "error_code": "LOG_NOT_FOUND",
                         "message": f"HttpLog #{log_id} not found."
-                    }, indent=2)
+                    }, separators=(",", ":"))
                 if proj not in ("all", "*", "any") and entry.project != proj:
                     return json.dumps({
                         "status": "error",
                         "error_code": "PROJECT_MISMATCH",
                         "message": f"HttpLog #{log_id} belongs to project '{entry.project}', not '{proj}'."
-                    }, indent=2)
+                    }, separators=(",", ":"))
                 hdrs = {}
                 try:
                     hdrs = json.loads(entry.request_headers) if isinstance(entry.request_headers, str) else entry.request_headers
@@ -223,7 +223,7 @@ async def get_autonomous_attack_guidance(
                     "log_id": log_id,
                     "target_url": entry.url,
                     "recommended_actions": actions
-                }, indent=2)
+                }, separators=(",", ":"))
             finally:
                 db.close()
 
@@ -233,12 +233,12 @@ async def get_autonomous_attack_guidance(
                 "status": "success",
                 "target_url": target_url,
                 "recommended_actions": actions
-            }, indent=2)
+            }, separators=(",", ":"))
 
         res = get_project_attack_guidance(project=proj, limit=15)
-        return json.dumps(res, indent=2)
+        return json.dumps(res, separators=(",", ":"))
     except Exception as ex:
-        return json.dumps({"status": "error", "message": f"get_autonomous_attack_guidance failed: {str(ex)}"}, indent=2)
+        return json.dumps({"status": "error", "message": f"get_autonomous_attack_guidance failed: {str(ex)}"}, separators=(",", ":"))
 
 
 @proxsynth_tool(name="run_autonomous_autopilot")
@@ -267,9 +267,9 @@ async def run_autonomous_autopilot_tool(
             auto_exploit=auto_exploit
         )
         result = await pilot.run()
-        return json.dumps(result, indent=2)
+        return json.dumps(result, separators=(",", ":"))
     except Exception as ex:
-        return json.dumps({"status": "error", "message": f"run_autonomous_autopilot failed: {str(ex)}"}, indent=2)
+        return json.dumps({"status": "error", "message": f"run_autonomous_autopilot failed: {str(ex)}"}, separators=(",", ":"))
 
 
 
@@ -296,9 +296,9 @@ async def run_autopilot_swarm_tool(
             goal=goal,
             max_depth=max_depth
         )
-        return json.dumps(result, indent=2)
+        return json.dumps(result, separators=(",", ":"))
     except Exception as ex:
-        return json.dumps({"status": "error", "message": f"run_autopilot_swarm failed: {str(ex)}"}, indent=2)
+        return json.dumps({"status": "error", "message": f"run_autopilot_swarm failed: {str(ex)}"}, separators=(",", ":"))
 
 
 @proxsynth_tool(name="proxsynth_autonomous_audit")
@@ -485,7 +485,7 @@ async def proxsynth_batch_audit(
         "total_anomalies_confirmed": total_anomalies,
         "results": results,
         "next_action": f"For any confirmed anomalies, trigger deterministic verification oracles (OAST, BOLA matrix, or SQLi extractor) or export executive reports via proxsynth_verify_and_export(format=\"sarif\", project=\"{proj}\")."
-    }, indent=2)
+    }, separators=(",", ":"))
 
 
 @proxsynth_tool(name="proxsynth_init_target")
@@ -653,13 +653,13 @@ async def proxsynth_init_target(
                 f"2. Execute surface reconnaissance: proxsynth_recon(target='{probe_url}')",
                 f"3. Or run autonomous end-to-end campaign: proxsynth_autonomous_step(target='{probe_url}', run_to_completion=True)"
             ]
-        }, indent=2)
+        }, separators=(",", ":"))
     except Exception as ex:
         db.rollback()
         return json.dumps({
             "status": "error",
             "message": f"Failed to initialize target: {str(ex)}"
-        }, indent=2)
+        }, separators=(",", ":"))
     finally:
         db.close()
 

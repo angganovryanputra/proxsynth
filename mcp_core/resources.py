@@ -1,6 +1,7 @@
 """
 Proxsynth MCP - Native MCP Resources
-Exposes live runtime telemetry, findings, attack surface, and payload vault as read-only MCP resources.
+Exposes live runtime telemetry, findings, attack surface, payload vault, harness manifest,
+and operational playbooks as read-only MCP resources.
 """
 
 import json
@@ -9,6 +10,64 @@ from backend.database import SessionLocal, HttpLog, Finding, desc
 from backend.target_manager import get_attack_surface_graph
 from backend.payload_database import get_payload_vault_stats
 from mcp_core.gateway import _resolve_project
+
+COMPACT = (",", ":")
+
+HEXAGON_PLAYBOOK = """# Proxsynth Hexagon Playbook (8 tools)
+
+1. proxsynth_context(action="init_target", target_url="<URL>", project="<name>")
+   → sets scope, proxy env, fingerprints stack, clears prior state (clear_previous=true).
+2. proxsynth_recon(target="<URL>", mode="auto")
+   → fingerprints stack, crawls SPA routes, ingests OpenAPI, maps attack surface.
+3. proxsynth_traffic(action="send"|"diff"|"distill"|"search"|"vault", ...)
+   → single HTTP request/replay, semantic diff, response distillation, log search.
+4. proxsynth_audit(target_url="<URL>", vuln_focus="auto")
+   → intent-routed vuln audit. Use action="batch" with target_urls/endpoint_ids for
+   parallel contextual fuzzing, or action="autonomous" for the end-to-end engine.
+5. proxsynth_session(domain="<host>", action="set", role="user_b", token="...")
+   → multi-role identity vault, CSRF token cache, 401 auto-refresh.
+6. proxsynth_verify_and_export(finding_id=<id>, format="auto"|"nuclei"|"report_markdown"|"sarif"|"ci_report"|"verify")
+   → deterministic oracle verification and deliverables.
+7. proxsynth_execute(command="...", reasoning="...") or script_content="..."
+   → local CLI/script execution proxied through :8088 and recorded in AI Activity.
+8. proxsynth_autonomous_step(project="<name>", action="auto"|"campaign"|"autonomous_audit"|"autopilot"|"swarm"|"status"|"campaigns"|"guidance")
+   → single next-best-action step or full autonomous engagement.
+
+Context hub actions:
+proxsynth_context(action="get"|"set"|"proxy_env"|"manifest"|"init_target"|"harness_state"|"compress"|"coverage"|"system_update")
+
+Rules:
+- Always route outbound HTTP/CLI through http://127.0.0.1:8088.
+- Never register a finding without an observed log_id (anti-hallucination gate).
+- Follow next_action from each response.
+"""
+
+AUTONOMOUS_PENTEST_PLAYBOOK = """# Autonomous Pentest Playbook
+
+1. Onboard: proxsynth_context(action="init_target", target_url="<URL>", project="<name>").
+2. Map surface: proxsynth_recon(target="<URL>", mode="auto").
+3. Audit: proxsynth_audit(target_url="<URL>", vuln_focus="auto"); for many endpoints
+   use proxsynth_audit(action="batch", target_urls=[...], vuln_types=["SQLI","BOLA","SSTI","SSRF","AUTH_BYPASS"]).
+4. Verify: proxsynth_verify_and_export(finding_id=<id>, format="verify") and
+   format="nuclei"|"report_markdown"|"sarif"|"ci_report" as needed.
+5. Track state: proxsynth_context(action="harness_state", harness_action="summary")
+   and action="coverage" for the coverage matrix.
+6. Loop: proxsynth_autonomous_step(project="<name>") until next_action points to export,
+   or run proxsynth_autonomous_step(target="<URL>", run_to_completion=True).
+"""
+
+TRIAGE_PLAYBOOK = """# Finding Triage Playbook
+
+1. Inspect dossier: proxsynth_verify_and_export(finding_id=<id>, format="report_markdown").
+2. Reproduce: proxsynth_traffic(url="<URL>", action="send", ...) or log_id_a/log_id_b diff.
+3. Confirm deterministically: proxsynth_verify_and_export(finding_id=<id>, format="verify").
+4. Assess impact: CVSS v4.0 metrics, CWE, business impact, affected identities.
+5. Export: proxsynth_verify_and_export(format="sarif"|"nuclei"|"ci_report").
+"""
+
+
+def _compact_json(obj: Any) -> str:
+    return json.dumps(obj, separators=COMPACT, ensure_ascii=False, default=str)
 
 
 def register_resources(mcp):
@@ -31,7 +90,7 @@ def register_resources(mcp):
                     "project": l.project,
                     "timestamp": l.timestamp.isoformat() if l.timestamp else None
                 })
-            return json.dumps({"count": len(items), "logs": items}, indent=2)
+            return _compact_json({"count": len(items), "logs": items})
         finally:
             db.close()
 
@@ -58,7 +117,7 @@ def register_resources(mcp):
                     "remediation": f.remediation,
                     "linked_log_id": f.log_id
                 })
-            return json.dumps({"total_findings": len(items), "findings": items}, indent=2)
+            return _compact_json({"total_findings": len(items), "findings": items})
         finally:
             db.close()
 
@@ -66,9 +125,39 @@ def register_resources(mcp):
     def get_attack_surface_graph_resource() -> str:
         proj = _resolve_project(None, allow_all=True) or "all"
         graph = get_attack_surface_graph(project=proj)
-        return json.dumps(graph, indent=2)
+        return _compact_json(graph)
 
     @mcp.resource("resource://payloads/vault", description="Curated security payload vault statistics and categories (Swissky 266+ vectors)")
     def get_payload_vault_resource() -> str:
         stats = get_payload_vault_stats()
-        return json.dumps(stats, indent=2)
+        return _compact_json(stats)
+
+    @mcp.resource("resource://harness/manifest", description="Compact harness manifest for the active tool mode (permissions, categories, callable flags)")
+    def get_harness_manifest_resource() -> str:
+        from mcp_core.envelope import list_mode_tools, get_registered_mode, get_tool_functions
+        from mcp_core.tool_meta import TOOL_PERMS
+        mode = get_registered_mode()
+        available = get_tool_functions()
+        tools = []
+        for n in sorted(list_mode_tools(mode)):
+            m = TOOL_PERMS.get(n, {"read_only": False, "destructive": False, "category": "misc"})
+            entry = {"name": n, "category": m.get("category", "misc")}
+            if m.get("read_only"):
+                entry["read_only"] = True
+            if m.get("destructive"):
+                entry["destructive"] = True
+            entry["callable"] = n in available
+            tools.append(entry)
+        return _compact_json({"mode": mode, "total_tools": len(tools), "tools": tools})
+
+    @mcp.resource("resource://playbooks/hexagon", description="Hexagon surface operational playbook and decision rules")
+    def get_hexagon_playbook_resource() -> str:
+        return HEXAGON_PLAYBOOK
+
+    @mcp.resource("resource://playbooks/autonomous-pentest", description="End-to-end autonomous pentest workflow playbook")
+    def get_autonomous_playbook_resource() -> str:
+        return AUTONOMOUS_PENTEST_PLAYBOOK
+
+    @mcp.resource("resource://playbooks/finding-triage", description="Finding triage, verification, and export playbook")
+    def get_triage_playbook_resource() -> str:
+        return TRIAGE_PLAYBOOK

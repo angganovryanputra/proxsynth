@@ -23,6 +23,7 @@ import mcp_core.tools.hexagon
 import mcp_core.tools.harness_compression
 import mcp_core.tools.harness_state
 import mcp_core.tools.enhancements
+import mcp_core.tools.ultra
 
 __all__ = [
     "context",
@@ -44,5 +45,6 @@ __all__ = [
     "hexagon",
     "harness_compression",
     "harness_state",
-    "enhancements"
+    "enhancements",
+    "ultra"
 ]

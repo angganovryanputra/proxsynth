@@ -239,7 +239,7 @@ async def generate_exploit_poc(
     dossier = generate_finding_dossier(finding_id=finding_id)
     if not dossier:
         return f"[!] Finding #{finding_id} was not found."
-    return json.dumps(dossier, indent=2)
+    return json.dumps(dossier, separators=(",", ":"))
 
 
 # ==============================================================================
@@ -303,7 +303,7 @@ async def verify_vulnerability_candidate(
         vuln_type=vuln_type,
         project=proj
     )
-    return json.dumps(res, indent=2)
+    return json.dumps(res, separators=(",", ":"))
 
 @proxsynth_tool(name="generate_audit_ci_report")
 async def generate_audit_ci_report(
@@ -318,7 +318,7 @@ async def generate_audit_ci_report(
         proj = _resolve_project(project, allow_all=True)
         db = SessionLocal()
         try:
-            return json.dumps(generate_sarif_export(project_name=proj, db=db), indent=2)
+            return json.dumps(generate_sarif_export(project_name=proj, db=db), separators=(",", ":"))
         finally:
             db.close()
 
@@ -340,7 +340,7 @@ async def export_findings_sarif(project: Optional[str] = None) -> str:
     db = SessionLocal()
     try:
         sarif_data = generate_sarif_export(project_name=proj, db=db)
-        return json.dumps(sarif_data, indent=2)
+        return json.dumps(sarif_data, separators=(",", ":"))
     finally:
         db.close()
 
@@ -378,7 +378,7 @@ async def get_attack_surface(
             for ep in a.get("endpoints", [])[:10]:
                 lines.append(f"    [{ep.get('tested_status')}] {ep.get('method')} {ep.get('path')} (Params: {ep.get('parameters')})")
         return "\n".join(lines)
-    return json.dumps(graph_data, indent=2)
+    return json.dumps(graph_data, separators=(",", ":"))
 
 
 # ==============================================================================
@@ -426,7 +426,7 @@ async def record_target_asset(
         "status": "success",
         "action": "registered_asset",
         "asset": asset
-    }, indent=2)
+    }, separators=(",", ":"))
 
 
 # ==============================================================================
@@ -461,7 +461,7 @@ async def record_target_service(
         "status": "success",
         "action": "registered_service",
         "service": srv
-    }, indent=2)
+    }, separators=(",", ":"))
 
 
 # ==============================================================================
@@ -505,7 +505,7 @@ async def record_target_endpoint(
         "status": "success",
         "action": "registered_endpoint",
         "endpoint": ep
-    }, indent=2)
+    }, separators=(",", ":"))
 
 
 # ==============================================================================
@@ -524,7 +524,7 @@ async def get_attack_paths(
     from backend.attack_path import build_attack_path_graph
     target_project = _resolve_project(project, allow_all=True)
     res = build_attack_path_graph(project=target_project)
-    return json.dumps(res, indent=2)
+    return json.dumps(res, separators=(",", ":"))
 
 
 # ==============================================================================
@@ -565,7 +565,7 @@ async def delete_attack_surface_node(
             "node_type": ntype,
             "node_id": node_id,
             "project": target_project
-        }, indent=2)
+        }, separators=(",", ":"))
     else:
         return f"[!] Node #{node_id} of type '{node_type}' not found or could not be deleted in project '{target_project}'."
 
@@ -592,7 +592,7 @@ async def clear_attack_surface_graph(
         "status": "cleared",
         "deleted_assets": cleared_count,
         "project": target_project
-    }, indent=2)
+    }, separators=(",", ":"))
 
 
 # ==============================================================================
@@ -646,7 +646,7 @@ async def mine_javascript_assets(
         parse_sourcemaps=parse_sourcemaps,
         follow_bundles=follow_bundles
     )
-    return json.dumps(result, indent=2)
+    return json.dumps(result, separators=(",", ":"))
 
 
 # ==============================================================================
@@ -674,7 +674,7 @@ async def mine_cli_output(
         target=target,
         project=proj
     )
-    return json.dumps(res, indent=2)
+    return json.dumps(res, separators=(",", ":"))
 
 @proxsynth_tool(name="run_pentest_command")
 async def run_pentest_command(
@@ -908,7 +908,7 @@ async def run_pentest_command(
         }
         if mined_summary:
             res_obj["mined_knowledge"] = mined_summary
-        return json.dumps(res_obj, indent=2)
+        return json.dumps(res_obj, separators=(",", ":"))
 
     return (
         f"Project: [{target_project}] | Command ID: {cmd_id_str} | Agent: [{target_agent}] | Exit Code: {exit_code} | Duration: {duration_ms}ms | CWD: [{work_dir}] | Status: {status}\n"
@@ -981,7 +981,7 @@ async def execute_workflow_sequence(
         test_step_skipping=test_step_skipping,
         upstream_proxy=upstream_proxy or None
     )
-    return json.dumps(result, indent=2)
+    return json.dumps(result, separators=(",", ":"))
 
 
 # ==============================================================================
@@ -1000,7 +1000,7 @@ async def run_security_audit_suite(
     from backend.ci_auditor import run_security_audit_suite as run_audit
     proj = _resolve_project(project, allow_all=True)
     res = run_audit(project=proj, min_severity=min_severity)
-    return json.dumps(res, indent=2)
+    return json.dumps(res, separators=(",", ":"))
 
 @proxsynth_tool(name="update_proxsynth_system")
 async def update_proxsynth_system(
@@ -1037,7 +1037,7 @@ async def update_proxsynth_system(
 
     # Perform automated update
     res = await async_perform_system_update()
-    return json.dumps(res, indent=2)
+    return json.dumps(res, separators=(",", ":"))
 
 
 # ==============================================================================

@@ -13,23 +13,27 @@ def register_prompts(mcp):
     def autonomous_pentest_plan_prompt(target_url: str, scope: Optional[str] = "all") -> str:
         return f"""You are executing an autonomous web application security assessment against target: {target_url} (Scope: {scope}).
 
-Follow the prescriptive 4-phase ProxSynth protocol:
+Follow the prescriptive 4-phase ProxSynth protocol (Hexagon surface):
+0. ONBOARDING:
+   - Call `proxsynth_context(action="init_target", target_url="{target_url}", project="<name>")` to set scope, proxy env, and fingerprint the stack.
+   - Read `resource://playbooks/hexagon` and `resource://harness/manifest` when you need the tool/action map.
+
 1. RECONNAISSANCE & MAPPING:
    - Call `proxsynth_recon(target="{target_url}")` to fingerprint the technology stack, discover sub-routes, and map the attack surface.
-   - Inspect API endpoints using `proxsynth_recon(target="{target_url}", mode="openapi")` or passive crawler results.
+   - Use `proxsynth_recon(target="{target_url}", mode="openapi")` for schema ingestion.
 
 2. TARGETED VULNERABILITY AUDITING:
-   - For all identified endpoints, run `proxsynth_batch_audit(target_urls=["{target_url}"], vuln_types=["SQLI", "BOLA", "SSTI", "SSRF", "AUTH_BYPASS"])`.
-   - The engine will select contextual Swissky payloads matching the detected tech stack and fuzz each parameter with automatic WAF bypass and dialect extraction.
+   - Call `proxsynth_audit(target_url="{target_url}", vuln_focus="auto")` for intent-routed auditing.
+   - For multiple routes call `proxsynth_audit(action="batch", target_urls=["{target_url}"], vuln_types=["SQLI", "BOLA", "SSTI", "SSRF", "AUTH_BYPASS"])`.
+   - Track frontier and coverage with `proxsynth_context(action="harness_state", harness_action="summary")` and `proxsynth_context(action="coverage")`.
 
 3. DETERMINISTIC ORACLE VERIFICATION (Zero False-Positive Gate):
-   - For every flagged anomaly, trigger the corresponding verification oracle:
-     * OAST Oracle for blind SSRF / Out-of-band execution.
-     * BOLA Matrix Oracle for broken object-level authorization across identities.
-     * SQLi Extraction Oracle for confirmed database banner/version leakage.
+   - For every flagged anomaly call `proxsynth_verify_and_export(finding_id=<id>, format="verify")`.
+   - Cover OAST (blind SSRF), BOLA matrix, and SQLi extraction oracles through the intent routers.
 
 4. DELIVERABLES & REPORTING:
-   - Call `export_findings_sarif()` (or `proxsynth_verify_and_export(format="sarif")`) and `generate_audit_ci_report()` to generate compliant executive deliverables.
+   - Call `proxsynth_verify_and_export(format="sarif")`, `proxsynth_verify_and_export(format="nuclei")`, and `proxsynth_verify_and_export(format="ci_report")` to generate compliant deliverables.
+   - Use `proxsynth_autonomous_step(project="<name>")` (or `proxsynth_autonomous_step(target="{target_url}", run_to_completion=True)`) to advance until next_action points to export.
 """
 
     @mcp.prompt("triage_finding", description="Step-by-step triage and verification guide for a confirmed vulnerability finding")
@@ -38,7 +42,8 @@ Follow the prescriptive 4-phase ProxSynth protocol:
 
 Protocol:
 1. Retrieve finding dossier: Call `proxsynth_verify_and_export(finding_id={finding_id}, format="report_markdown")` to inspect the exact HTTP evidence, payload, status code, and oracle verification status.
-2. Replay & Validate: Use `proxsynth_traffic` to reproduce the exact HTTP request through the forward proxy.
-3. Assess Business Impact: Determine data exposure risk, authorization bypass level, and CVSS score.
-4. Remediation Guidance: Generate tailored, tech-stack-specific remediation code patches for developers.
+2. Replay & Validate: Use `proxsynth_traffic(url="<URL>", action="send", ...)` to reproduce the exact HTTP request through the forward proxy, or `proxsynth_traffic(action="diff", log_id_a=<id>, log_id_b=<id>)` for differential evidence.
+3. Confirm deterministically: Call `proxsynth_verify_and_export(finding_id={finding_id}, format="verify")`.
+4. Assess Business Impact: Determine data exposure risk, authorization bypass level, and CVSS score.
+5. Export: Call `proxsynth_verify_and_export(format="sarif")` or `proxsynth_verify_and_export(format="nuclei")`; see `resource://playbooks/finding-triage`.
 """

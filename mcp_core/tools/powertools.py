@@ -127,7 +127,7 @@ async def manage_pentest_execution(
             "lines_of_code": len(code.splitlines()),
             "payloads_vaulted_count": len(created_payload_dicts),
             "vaulted_payloads": created_payload_dicts[:10]
-        }, indent=2)
+        }, separators=(",", ":"))
 
     # --------------------------------------------------------------------------
     # ACTION: record_external
@@ -172,7 +172,7 @@ async def manage_pentest_execution(
             "project": target_project,
             "linked_log_id": linked_log_id,
             "message": f"External command #{cmd_id} successfully recorded and vaulted in Proxsynth."
-        }, indent=2)
+        }, separators=(",", ":"))
 
     # --------------------------------------------------------------------------
     # ACTION: replay
@@ -237,7 +237,7 @@ async def manage_pentest_execution(
             "status": "BLOCKED",
             "reason": block_reason,
             "message": "Blocked by Proxsynth Safe-Mode guardrail."
-        }, indent=2)
+        }, separators=(",", ":"))
 
     work_dir = CURRENT_DIR if not cwd or not os.path.isdir(cwd) else os.path.abspath(cwd)
 
@@ -360,7 +360,7 @@ async def manage_pentest_execution(
         "stdout": out_txt[:5000],
         "stderr": err_txt[:2000],
         "script_captured": bool(effective_script_content)
-    }, indent=2)
+    }, separators=(",", ":"))
 
 
 # ==============================================================================
@@ -400,11 +400,11 @@ async def manage_attack_surface(
 
     if action == "get_graph":
         res = get_attack_surface_graph(project=target_project)
-        return json.dumps(res, indent=2)
+        return json.dumps(res, separators=(",", ":"))
 
     elif action == "clear":
         res = clear_target_graph(project=target_project)
-        return json.dumps({"status": "SUCCESS", "message": f"Attack surface graph cleared for {target_project}"}, indent=2)
+        return json.dumps({"status": "SUCCESS", "message": f"Attack surface graph cleared for {target_project}"}, separators=(",", ":"))
 
     elif action == "delete":
         if not node_id:
@@ -415,7 +415,7 @@ async def manage_attack_surface(
             res = delete_target_service(node_id, project=target_project)
         else:
             res = delete_target_endpoint(node_id, project=target_project)
-        return json.dumps({"status": "SUCCESS", "deleted": res}, indent=2)
+        return json.dumps({"status": "SUCCESS", "deleted": res}, separators=(",", ":"))
 
     effective_host = (host or target or "").strip()
     effective_endpoint = (endpoint_url or target or "").strip()
@@ -424,19 +424,19 @@ async def manage_attack_surface(
         if not effective_host:
             return json.dumps({"status": "FAILED", "error": "host (or target) is required for add_asset/upsert_asset."})
         res = upsert_target_asset(project=target_project, host=effective_host, ip=ip_address or "", notes=notes)
-        return json.dumps({"status": "SUCCESS", "asset": res}, indent=2)
+        return json.dumps({"status": "SUCCESS", "asset": res}, separators=(",", ":"))
 
     elif action in ["add_service", "upsert_service"]:
         if not effective_host or not port:
             return json.dumps({"status": "FAILED", "error": "host (or target) and port are required for add_service/upsert_service."})
         res = add_or_update_service(project=target_project, host=effective_host, port=port, service_name=service_name or "http")
-        return json.dumps({"status": "SUCCESS", "service": res}, indent=2)
+        return json.dumps({"status": "SUCCESS", "service": res}, separators=(",", ":"))
 
     elif action in ["add_endpoint", "upsert_endpoint"]:
         if not effective_host or not effective_endpoint:
             return json.dumps({"status": "FAILED", "error": "host and endpoint_url (or target) are required for add_endpoint/upsert_endpoint."})
         res = add_or_update_endpoint(project=target_project, host=effective_host, url=effective_endpoint, method=method, notes=notes)
-        return json.dumps({"status": "SUCCESS", "endpoint": res}, indent=2)
+        return json.dumps({"status": "SUCCESS", "endpoint": res}, separators=(",", ":"))
 
     elif action == "batch_ingest":
         if not batch_items:
@@ -463,18 +463,18 @@ async def manage_attack_surface(
                 upsert_target_asset(project=target_project, host=h, ip=it.get("ip_address") or it.get("ip") or "", notes=n)
                 ingested += 1
 
-        return json.dumps({"status": "SUCCESS", "project": target_project, "ingested_count": ingested}, indent=2)
+        return json.dumps({"status": "SUCCESS", "project": target_project, "ingested_count": ingested}, separators=(",", ":"))
 
     elif action in ["scope_recon", "recon"]:
         from backend.scope_recon import auto_ingest_scope_targets
         target_domain = effective_host or target_project
         res = auto_ingest_scope_targets(domain=target_domain, project=target_project)
-        return json.dumps(res, indent=2)
+        return json.dumps(res, separators=(",", ":"))
 
     elif action in ["exploit_chains", "synthesize_chains"]:
         from backend.exploit_chainer import synthesize_exploit_chains
         res = synthesize_exploit_chains(project=target_project)
-        return json.dumps(res, indent=2)
+        return json.dumps(res, separators=(",", ":"))
 
     return json.dumps({"status": "FAILED", "error": f"Unknown action '{action}'"})
 
@@ -531,7 +531,7 @@ async def analyze_and_diff_traffic(
             "similarity_ratio": diff_res.get("similarity_ratio", 1.0),
             "meaningful_change_detected": diff_res.get("is_different", False),
             "diff_summary": diff_res.get("diff_summary", "")
-        }, indent=2)
+        }, separators=(",", ":"))
 
     elif effective_mode in ["distill_noise", "strip_noise"]:
         body_to_distill = text_a or ""
@@ -553,7 +553,7 @@ async def analyze_and_diff_traffic(
             "log_id": log_id_a,
             "distilled": distilled,
             "noise_stripped": noise_stripped
-        }, indent=2)
+        }, separators=(",", ":"))
 
     elif effective_mode == "cluster_patterns":
         db = SessionLocal()
@@ -566,7 +566,7 @@ async def analyze_and_diff_traffic(
             patterns = [{"id": r.id, "method": r.method, "path": r.path, "status": r.status_code} for r in rows]
         finally:
             db.close()
-        return json.dumps({"status": "SUCCESS", "mode": "cluster_patterns", "project": target_project, "patterns": patterns}, indent=2)
+        return json.dumps({"status": "SUCCESS", "mode": "cluster_patterns", "project": target_project, "patterns": patterns}, separators=(",", ":"))
 
     else:
         # raw_diff
@@ -575,7 +575,7 @@ async def analyze_and_diff_traffic(
         diff_res = compute_semantic_diff(resp_a, resp_b)
         if isinstance(diff_res, dict) and "status" not in diff_res:
             diff_res["status"] = "SUCCESS"
-        return json.dumps(diff_res, indent=2)
+        return json.dumps(diff_res, separators=(",", ":"))
 
 
 # ==============================================================================
@@ -609,7 +609,7 @@ async def manage_interception_rules(
 
     if action in ["list", "list_rules"]:
         rules = list_interception_rules(project=target_project)
-        return json.dumps({"status": "SUCCESS", "project": target_project, "rules": rules}, indent=2)
+        return json.dumps({"status": "SUCCESS", "project": target_project, "rules": rules}, separators=(",", ":"))
 
     elif action in ["add", "add_rule"]:
         if not name:
@@ -624,19 +624,19 @@ async def manage_interception_rules(
             action_target=action_target,
             action_value=action_value
         )
-        return json.dumps({"status": "SUCCESS", "rule": res}, indent=2)
+        return json.dumps({"status": "SUCCESS", "rule": res}, separators=(",", ":"))
 
     elif action in ["toggle", "toggle_rule"]:
         if not rule_id:
             return json.dumps({"status": "FAILED", "error": "rule_id is required to toggle."})
         res = toggle_interception_rule(rule_id=rule_id, enabled=enabled)
-        return json.dumps({"status": "SUCCESS", "rule": res}, indent=2)
+        return json.dumps({"status": "SUCCESS", "rule": res}, separators=(",", ":"))
 
     elif action in ["delete", "delete_rule"]:
         if not rule_id:
             return json.dumps({"status": "FAILED", "error": "rule_id is required to delete."})
         ok = delete_interception_rule(rule_id=rule_id)
-        return json.dumps({"status": "SUCCESS" if ok else "NOT_FOUND", "deleted_rule_id": rule_id}, indent=2)
+        return json.dumps({"status": "SUCCESS" if ok else "NOT_FOUND", "deleted_rule_id": rule_id}, separators=(",", ":"))
 
     return json.dumps({"status": "FAILED", "error": f"Unknown action '{action}'"})
 
@@ -669,21 +669,21 @@ async def manage_session_vault(
     if action in ["list_identities", "get_identities"]:
         from backend.bola_matrix import get_identities_for_project
         identities = get_identities_for_project(project=target_project, domain=domain)
-        return json.dumps({"status": "SUCCESS", "project": target_project, "identities": identities}, indent=2)
+        return json.dumps({"status": "SUCCESS", "project": target_project, "identities": identities}, separators=(",", ":"))
 
     elif action == "get_csrf":
         t_dict = get_tracked_csrf_tokens(domain=domain or "", project=target_project)
-        return json.dumps({"status": "SUCCESS", "project": target_project, "domain": domain or "*", "csrf_tokens": t_dict}, indent=2)
+        return json.dumps({"status": "SUCCESS", "project": target_project, "domain": domain or "*", "csrf_tokens": t_dict}, separators=(",", ":"))
 
     elif action == "set_csrf":
         if not token_name or not token_value or not domain:
             return json.dumps({"status": "FAILED", "error": "domain, token_name, and token_value required."})
         rec = set_manual_csrf_token(domain=domain, token_name=token_name, token_value=token_value, project=target_project)
-        return json.dumps({"status": "SUCCESS", "domain": domain, "token": token_name}, indent=2)
+        return json.dumps({"status": "SUCCESS", "domain": domain, "token": token_name}, separators=(",", ":"))
 
     elif action == "clear_csrf":
         clear_tracked_csrf_tokens(domain=domain or "", project=target_project)
-        return json.dumps({"status": "SUCCESS", "message": "CSRF tokens cleared."}, indent=2)
+        return json.dumps({"status": "SUCCESS", "message": "CSRF tokens cleared."}, separators=(",", ":"))
 
     elif action == "set_role_session":
         if not domain:
@@ -715,7 +715,7 @@ async def manage_session_vault(
             else:
                 sess.set_encrypted_state(state)
             db.commit()
-            return json.dumps({"status": "SUCCESS", "role": role, "domain": domain}, indent=2)
+            return json.dumps({"status": "SUCCESS", "role": role, "domain": domain}, separators=(",", ":"))
         finally:
             db.close()
 
@@ -774,7 +774,7 @@ async def manage_session_vault(
             test_unauthenticated=True,
             export_nuclei=True
         )
-        return json.dumps(res, indent=2)
+        return json.dumps(res, separators=(",", ":"))
 
     return json.dumps({"status": "FAILED", "error": f"Unknown action '{action}'"})
 
@@ -810,7 +810,7 @@ async def manage_oast_and_tunnels(
 
     if act == "generate_token":
         tok = generate_oast_token(project=target_project, vuln_type=vuln_type)
-        return json.dumps(tok, indent=2)
+        return json.dumps(tok, separators=(",", ":"))
 
     elif act == "spray_canaries":
         if not target_url:
@@ -820,18 +820,18 @@ async def manage_oast_and_tunnels(
 
     elif act == "poll_callbacks":
         events = await poll_oast_events(token=token or "", project=target_project)
-        return json.dumps({"project": target_project, "events_count": len(events), "events": events}, indent=2)
+        return json.dumps({"project": target_project, "events_count": len(events), "events": events}, separators=(",", ":"))
 
     elif act == "tunnel_setup":
         tun = await start_public_tunnel(provider=provider, local_port=8000, project=target_project)
-        return json.dumps(tun, indent=2)
+        return json.dumps(tun, separators=(",", ":"))
 
     elif act == "tunnel_status":
-        return json.dumps(get_tunnel_status(), indent=2)
+        return json.dumps(get_tunnel_status(), separators=(",", ":"))
 
     elif act == "tunnel_close":
         res = await stop_public_tunnel()
-        return json.dumps({"status": "SUCCESS" if res else "NOT_RUNNING"}, indent=2)
+        return json.dumps({"status": "SUCCESS" if res else "NOT_RUNNING"}, separators=(",", ":"))
 
     return json.dumps({"status": "FAILED", "error": f"Unknown action '{action}'"})
 
@@ -865,7 +865,7 @@ async def manage_testing_agenda(
             if target_project and target_project not in ("all", "*", "any", "global"):
                 q = q.filter(TestingHypothesis.project == target_project)
             items = [h.to_dict() for h in q.order_by(TestingHypothesis.id.desc()).all()]
-            return json.dumps({"project": target_project, "total_hypotheses": len(items), "hypotheses": items}, indent=2)
+            return json.dumps({"project": target_project, "total_hypotheses": len(items), "hypotheses": items}, separators=(",", ":"))
 
         elif action == "create_hypothesis":
             if not target or not hypothesis:
@@ -882,7 +882,7 @@ async def manage_testing_agenda(
             db.add(h_obj)
             db.commit()
             db.refresh(h_obj)
-            return json.dumps({"status": "SUCCESS", "hypothesis": h_obj.to_dict()}, indent=2)
+            return json.dumps({"status": "SUCCESS", "hypothesis": h_obj.to_dict()}, separators=(",", ":"))
 
         elif action == "update_status":
             if not hypothesis_id:
@@ -897,7 +897,7 @@ async def manage_testing_agenda(
             if linked_log_id:
                 h_obj.linked_log_id = linked_log_id
             db.commit()
-            return json.dumps({"status": "SUCCESS", "hypothesis": h_obj.to_dict()}, indent=2)
+            return json.dumps({"status": "SUCCESS", "hypothesis": h_obj.to_dict()}, separators=(",", ":"))
 
     finally:
         db.close()

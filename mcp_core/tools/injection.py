@@ -146,7 +146,7 @@ async def fuzz_endpoint(
         agent_id=agent_id,
         payload_type=(payload_type if not custom_payloads else None)
     )
-    return json.dumps(result, indent=2)
+    return json.dumps(result, separators=(",", ":"))
 
 
 # ==============================================================================
@@ -206,7 +206,7 @@ async def test_race_condition(
         project=target_project,
         agent_id=agent_id
     )
-    return json.dumps(result, indent=2)
+    return json.dumps(result, separators=(",", ":"))
 
 
 # ==============================================================================
@@ -234,7 +234,7 @@ async def audit_differential_injection(
         url=url, param_name=param_name, method=method, param_type=param_type,
         base_headers=headers, base_body=body, project=proj, log_id=log_id
     )
-    return json.dumps(res, indent=2)
+    return json.dumps(res, separators=(",", ":"))
 
 
 # ==============================================================================

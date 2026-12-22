@@ -1,6 +1,6 @@
 """
 Proxsynth MCP - Server Factory & Tool Loader
-Initializes FastMCP ("proxsynth") instance and registers all 83 modular tools.
+Initializes FastMCP ("proxsynth") instance and registers the active surface mode.
 """
 
 import sys
@@ -22,14 +22,17 @@ You are equipped with ProxSynth, an autonomous web application security testing 
 CORE OPERATIONAL RULES:
 1. ZERO-HUMAN AUTONOMOUS AUDITING:
    - When asked to audit, test, or pentest a target (e.g. "Uji target <URL>", "Audit this app"):
-     Call `proxsynth_autonomous_audit(target_url="<URL>")` for complete end-to-end execution. The engine orchestrates 100% attack surface mapping, exhaustive OWASP vulnerability testing (BOLA, BFLA, Injection, Mass Assignment, Logic, JWT), proves findings via deterministic oracles, and returns a clean deliverables bundle in a single call.
-   - For step-by-step auditing, start with `proxsynth_recon(target="<URL>")` and follow the prescriptive `next_action` recommendation returned in each response.
+     Call `proxsynth_autonomous_step(target="<URL>", run_to_completion=True)` for complete end-to-end execution. The engine orchestrates 100% attack surface mapping, exhaustive OWASP vulnerability testing (BOLA, BFLA, Injection, Mass Assignment, Logic, JWT), proves findings via deterministic oracles, and returns a clean deliverables bundle in a single call.
+     For a direct engine run use `proxsynth_audit(target_url="<URL>", action="autonomous")`.
+   - For step-by-step auditing, start with `proxsynth_context(action="init_target", target_url="<URL>")`, then `proxsynth_recon(target="<URL>")` and follow the prescriptive `next_action` recommendation returned in each response.
 2. ENGINE-DRIVEN DECISION MAKING:
    - Always trust and execute the `next_action` directive provided in tool responses. The engine evaluates SQLite ground-truth state and dictates the optimal next step.
 3. STRICT ANTI-HALLUCINATION GATE:
    - Never claim a vulnerability or register a finding without an observed `log_id` from real HTTP traffic. Ungrounded finding assertions will be rejected by the Anti-Hallucination Gate.
 4. TRAFFIC PROXYING:
-   - All outbound traffic and CLI commands (curl, python scripts) must route through the ProxSynth Forward Proxy at http://127.0.0.1:8088 so requests are logged, inspected, and reflected live on the dashboard (http://127.0.0.1:8000). Use `proxsynth_get_proxy_env()` to retrieve active proxy environment variables.
+   - All outbound traffic and CLI commands (curl, python scripts) must route through the ProxSynth Forward Proxy at http://127.0.0.1:8088 so requests are logged, inspected, and reflected live on the dashboard (http://127.0.0.1:8000). Use `proxsynth_context(action="proxy_env")` to retrieve active proxy environment variables.
+5. RESOURCES:
+   - `resource://traffic/latest`, `resource://findings/confirmed`, `resource://attack_surface/graph`, `resource://payloads/vault`, `resource://harness/manifest`, and `resource://playbooks/*` expose live telemetry and playbooks without polluting the tool schema.
 """
 
 try:

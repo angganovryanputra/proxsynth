@@ -300,7 +300,7 @@ async def verify_dom_execution(
         trigger_event=trigger_event,
         wait_timeout_ms=wait_timeout_ms
     )
-    return json.dumps(res, indent=2)
+    return json.dumps(res, separators=(",", ":"))
 
 
 # ==============================================================================
@@ -327,4 +327,4 @@ async def spider_and_crawl_target(
         max_pages=max_pages,
         project=proj
     )
-    return json.dumps(res, indent=2)
+    return json.dumps(res, separators=(",", ":"))

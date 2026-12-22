@@ -101,7 +101,7 @@ async def scan_network_ports(
         project=proj,
         audit_misconfigs=audit_misconfigs
     )
-    return json.dumps(res, indent=2)
+    return json.dumps(res, separators=(",", ":"))
 
 @proxsynth_tool(name="get_target_health")
 async def get_target_health(
@@ -123,4 +123,4 @@ async def get_target_health(
     from backend.target_health import probe_target_health
     target_project = _resolve_project(project, allow_all=True)
     res = await probe_target_health(url=url, timeout=timeout, project=target_project)
-    return json.dumps(res, indent=2)
+    return json.dumps(res, separators=(",", ":"))

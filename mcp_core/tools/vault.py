@@ -196,7 +196,7 @@ async def get_captured_payloads(
         finally:
             db.close()
 
-    return json.dumps(payload_results, indent=2)
+    return json.dumps(payload_results, separators=(",", ":"))
 
 
 # ==============================================================================
@@ -216,7 +216,7 @@ async def mutate_payload(
     """
     from backend.waf_mutator import mutate_payload as engine_mutate
     res = engine_mutate(raw_payload=raw_payload, vuln_type=vuln_type, strategy=strategy)
-    return json.dumps(res, indent=2)
+    return json.dumps(res, separators=(",", ":"))
 
 
 # ==============================================================================
@@ -235,7 +235,7 @@ async def analyze_waf_response(
     """
     from backend.waf_mutator import analyze_waf_response as engine_analyze_waf
     res = engine_analyze_waf(status_code=status_code, headers=headers, body=body)
-    return json.dumps(res, indent=2)
+    return json.dumps(res, separators=(",", ":"))
 
 
 # ==============================================================================
@@ -259,9 +259,9 @@ async def export_nuclei_template_tool(
     from backend.nuclei_exporter import export_finding_to_nuclei, export_payload_to_nuclei
     if finding_id:
         yaml_str = export_finding_to_nuclei(finding_id=finding_id, template_id=template_id, name=name, severity=severity)
-        return json.dumps({"status": "success", "finding_id": finding_id, "template_yaml": yaml_str}, indent=2)
+        return json.dumps({"status": "success", "finding_id": finding_id, "template_yaml": yaml_str}, separators=(",", ":"))
     elif payload_id:
         yaml_str = export_payload_to_nuclei(payload_id=payload_id)
-        return json.dumps({"status": "success", "payload_id": payload_id, "template_yaml": yaml_str}, indent=2)
+        return json.dumps({"status": "success", "payload_id": payload_id, "template_yaml": yaml_str}, separators=(",", ":"))
     else:
-        return json.dumps({"status": "error", "message": "Either finding_id or payload_id is required."}, indent=2)
+        return json.dumps({"status": "error", "message": "Either finding_id or payload_id is required."}, separators=(",", ":"))

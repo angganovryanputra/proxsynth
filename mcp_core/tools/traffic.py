@@ -188,7 +188,7 @@ async def send_http_request(
                 "url": url,
                 "project": target_project,
                 "message": f"Blocked by Proxynth Scope Guard: {block_reason}. Restrict testing to authorized domains."
-            }, indent=2)
+            }, separators=(",", ":"))
         return (
             f"[!] BLOCKED BY PROXSYNTH SCOPE GUARD:\n"
             f"The target '{url}' was blocked because: {block_reason}.\n"
@@ -246,7 +246,7 @@ async def send_http_request(
                     "status": "intercept_timeout",
                     "intercept_id": intercept_id,
                     "message": "Request paused for 180s without human response. Execution resumed."
-                }, indent=2)
+                }, separators=(",", ":"))
             return "[!] INTERCEPT TIMEOUT: Request paused for 180s without human response. Execution resumed."
 
         result_item = pop_intercept_result(intercept_id)
@@ -257,7 +257,7 @@ async def send_http_request(
                         "status": "dropped",
                         "intercept_id": intercept_id,
                         "message": "The request was dropped by the human operator in the Proxynth Intercept Console."
-                    }, indent=2)
+                    }, separators=(",", ":"))
                 return "[!] REQUEST DROPPED: The request was dropped by the human operator in the Proxynth Intercept Console."
             elif result_item.get("modified_data"):
                 # Apply modifications made by human operator
@@ -490,7 +490,7 @@ async def send_http_request(
         except Exception:
             diag.exc("traffic#6")
 
-        return json.dumps(res_dict, indent=2)
+        return json.dumps(res_dict, separators=(",", ":"))
 
     if fmt_choice == "compact":
         return json.dumps({
@@ -687,13 +687,13 @@ async def get_log_detail(
 
     req_hdrs = log_data.get("request_headers", {})
     if isinstance(req_hdrs, (dict, list)):
-        req_hdrs_str = json.dumps(req_hdrs, indent=2)
+        req_hdrs_str = json.dumps(req_hdrs, separators=(",", ":"))
     else:
         req_hdrs_str = str(req_hdrs)
 
     res_hdrs = log_data.get("response_headers", {})
     if isinstance(res_hdrs, (dict, list)):
-        res_hdrs_str = json.dumps(res_hdrs, indent=2)
+        res_hdrs_str = json.dumps(res_hdrs, separators=(",", ":"))
     else:
         res_hdrs_str = str(res_hdrs)
 
@@ -783,7 +783,7 @@ async def distill_http_response(
         max_length=max_length,
         reflected_query=reflected_query
     )
-    return json.dumps(res, indent=2)
+    return json.dumps(res, separators=(",", ":"))
 
 
 # ==============================================================================
@@ -821,7 +821,7 @@ async def search_traffic_advanced(
         project=proj,
         limit=limit
     )
-    return json.dumps(res, indent=2)
+    return json.dumps(res, separators=(",", ":"))
 
 @proxsynth_tool(name="analyze_traffic_patterns")
 async def analyze_traffic_patterns(project: Optional[str] = None) -> str:
@@ -832,7 +832,7 @@ async def analyze_traffic_patterns(project: Optional[str] = None) -> str:
     from backend.traffic_search import analyze_traffic_patterns as analyze_patterns
     proj = _resolve_project(project, allow_all=True)
     res = analyze_patterns(project=proj)
-    return json.dumps(res, indent=2)
+    return json.dumps(res, separators=(",", ":"))
 
 
 # ==============================================================================
@@ -893,7 +893,7 @@ async def compare_http_responses(
     res_b = _resolve_response(response_b)
 
     diff_result = compute_semantic_diff(res_a, res_b, max_diff_lines=max_diff_lines)
-    return json.dumps(diff_result, indent=2)
+    return json.dumps(diff_result, separators=(",", ":"))
 
 
 # ==============================================================================
@@ -919,7 +919,7 @@ async def semantic_diff_responses(log_id_a: int, log_id_b: int) -> str:
         resp_a = {"status_code": l_a.status_code, "body": l_a.response_body or "", "headers": headers_a}
         resp_b = {"status_code": l_b.status_code, "body": l_b.response_body or "", "headers": headers_b}
         diff = compute_semantic_diff(resp_a, resp_b)
-        return json.dumps(diff, indent=2)
+        return json.dumps(diff, separators=(",", ":"))
     finally:
         db.close()
 

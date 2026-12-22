@@ -112,7 +112,7 @@ async def add_interception_rule(
         priority=priority,
         enabled=True
     )
-    return json.dumps(rule, indent=2)
+    return json.dumps(rule, separators=(",", ":"))
 
 @proxsynth_tool(name="list_interception_rules")
 async def list_interception_rules(project: Optional[str] = None) -> str:
@@ -122,7 +122,7 @@ async def list_interception_rules(project: Optional[str] = None) -> str:
     from backend.interception_engine import list_interception_rules as list_rules
     proj = _resolve_project(project, allow_all=True)
     rules = list_rules(project=proj)
-    return json.dumps(rules, indent=2)
+    return json.dumps(rules, separators=(",", ":"))
 
 @proxsynth_tool(name="toggle_interception_rule")
 async def toggle_interception_rule(rule_id: int, enabled: Optional[bool] = None) -> str:
@@ -132,8 +132,8 @@ async def toggle_interception_rule(rule_id: int, enabled: Optional[bool] = None)
     from backend.interception_engine import toggle_interception_rule as toggle_rule
     res = toggle_rule(rule_id=rule_id, enabled=enabled)
     if not res:
-        return json.dumps({"status": "error", "message": f"Rule #{rule_id} not found"}, indent=2)
-    return json.dumps(res, indent=2)
+        return json.dumps({"status": "error", "message": f"Rule #{rule_id} not found"}, separators=(",", ":"))
+    return json.dumps(res, separators=(",", ":"))
 
 @proxsynth_tool(name="delete_interception_rule")
 async def delete_interception_rule(rule_id: int) -> str:
@@ -142,7 +142,7 @@ async def delete_interception_rule(rule_id: int) -> str:
     """
     from backend.interception_engine import delete_interception_rule as del_rule
     ok = del_rule(rule_id=rule_id)
-    return json.dumps({"status": "success" if ok else "not_found", "deleted_rule_id": rule_id}, indent=2)
+    return json.dumps({"status": "success" if ok else "not_found", "deleted_rule_id": rule_id}, separators=(",", ":"))
 
 
 # ==============================================================================
@@ -157,7 +157,7 @@ async def get_ca_certificate_details() -> str:
     from backend.ca_manager import get_ca_metadata, get_os_trust_scripts
     meta = get_ca_metadata()
     scripts = get_os_trust_scripts("proxsynth-ca.crt")
-    return json.dumps({"metadata": meta, "trust_scripts": scripts}, indent=2)
+    return json.dumps({"metadata": meta, "trust_scripts": scripts}, separators=(",", ":"))
 
 
 # ==============================================================================

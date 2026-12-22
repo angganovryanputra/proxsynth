@@ -105,7 +105,7 @@ async def set_identity_session(
         "status": "success",
         "message": f"Session identity [{identity_role}] registered for {domain}.",
         "identity": res
-    }, indent=2)
+    }, separators=(",", ":"))
 
 
 # ==============================================================================
@@ -140,7 +140,7 @@ async def register_auth_recipe(
         auth_header_format=auth_header_format,
         cookie_names=cookie_names
     )
-    return json.dumps(res, indent=2)
+    return json.dumps(res, separators=(",", ":"))
 
 @proxsynth_tool(name="execute_reauthentication")
 async def execute_reauthentication(project: Optional[str] = None) -> str:
@@ -151,7 +151,7 @@ async def execute_reauthentication(project: Optional[str] = None) -> str:
     from backend.auth_macro import execute_reauth
     proj = _resolve_project(project, allow_all=False)
     res = await execute_reauth(proj)
-    return json.dumps(res, indent=2)
+    return json.dumps(res, separators=(",", ":"))
 
 @proxsynth_tool(name="get_csrf_tokens")
 async def get_csrf_tokens(domain: Optional[str] = None, project: Optional[str] = None) -> str:
@@ -161,7 +161,7 @@ async def get_csrf_tokens(domain: Optional[str] = None, project: Optional[str] =
     from backend.session_tracker import get_tracked_csrf_tokens
     proj = _resolve_project(project, allow_all=True)
     tokens = get_tracked_csrf_tokens(domain=domain, project=proj)
-    return json.dumps(tokens, indent=2)
+    return json.dumps(tokens, separators=(",", ":"))
 
 @proxsynth_tool(name="set_csrf_token")
 async def set_csrf_token(
@@ -177,7 +177,7 @@ async def set_csrf_token(
     from backend.session_tracker import set_manual_csrf_token
     proj = _resolve_project(project, allow_all=False)
     rec = set_manual_csrf_token(domain=domain, token_name=token_name, token_value=token_value, project=proj)
-    return json.dumps(rec, indent=2)
+    return json.dumps(rec, separators=(",", ":"))
 
 @proxsynth_tool(name="clear_csrf_tokens")
 async def clear_csrf_tokens(domain: Optional[str] = None, project: Optional[str] = None) -> str:
@@ -187,7 +187,7 @@ async def clear_csrf_tokens(domain: Optional[str] = None, project: Optional[str]
     from backend.session_tracker import clear_tracked_csrf_tokens
     proj = _resolve_project(project, allow_all=True)
     cleared = clear_tracked_csrf_tokens(domain=domain, project=proj)
-    return json.dumps({"status": "success", "cleared_count": cleared}, indent=2)
+    return json.dumps({"status": "success", "cleared_count": cleared}, separators=(",", ":"))
 
 
 # ==============================================================================
@@ -230,7 +230,7 @@ async def configure_session_refresher_tool(
         expiry_indicators=expiry_indicators,
         project=proj
     )
-    return json.dumps({"status": "success", "config": res}, indent=2)
+    return json.dumps({"status": "success", "config": res}, separators=(",", ":"))
 
 
 @proxsynth_tool(name="test_session_refresh")
@@ -244,4 +244,4 @@ async def test_session_refresh_tool(
     from backend.session_refresher import execute_session_refresh
     proj = _resolve_project(project, allow_all=False)
     res = await execute_session_refresh(domain=domain, project=proj)
-    return json.dumps(res, indent=2)
+    return json.dumps(res, separators=(",", ":"))

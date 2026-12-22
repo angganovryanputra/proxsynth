@@ -3,7 +3,7 @@
 
 > **Release Version**: `v0.3.2` (Cognitive Powerhouse Release)  
 > **Protocol**: Model Context Protocol (FastMCP 2.0+)  
-> **Registered Tools**: **113 Active FastMCP Security Tools (Full Mode) | 19 Consolidated Meta-Tools (Power Mode ~80%) | 9 Super-Tools (Cognitive Pentest Hexagon ~90% Token Reduction, measured ~3,000 vs ~30,000 tokens)**  
+> **Registered Tools**: **106 Active FastMCP Security Tools (Full Mode) | 12 Consolidated Meta-Tools (Power Mode) | 8 Super-Tools (Cognitive Pentest Hexagon, default) | 1 Dispatcher (Ultra Mode)** — measured schema cost: 88,296 chars (full) → 15,023 (power) → 10,182 (hexagon) → 715 (ultra).  
 > **Default Ports**: FastAPI Dashboard & API `:8000` | Forward Interception Proxy `:8088` | DNS OAST `:5353` | LDAP OAST `:1390`  
 
 This operational document specifies how autonomous AI agents interface with the **Proxsynth Security Testing Gateway**, navigate attack surfaces across Web, REST/GraphQL APIs, and Microservices, leverage curated Swissky attack vectors, make deterministic testing decisions, and execute zero-human-intervention security campaigns.
@@ -139,28 +139,47 @@ You are connected to the Proxynth Security Testing Gateway & Interception Platfo
 
 ## 2.5 Operational Tiers & The Cognitive Pentest Hexagon (`PROXSYNTH_TOOL_MODE=hexagon`)
 
-Proxsynth offers three runtime tool-exposure modes configurable via the environment variable `PROXSYNTH_TOOL_MODE`:
+Proxsynth offers four runtime tool-exposure modes configurable via the environment variable `PROXSYNTH_TOOL_MODE` (measured schema sizes, serialized including input schemas and descriptions):
+
+| Mode | Tools | Schema chars | ≈ Tokens |
+| :--- | ---: | ---: | ---: |
+| `ultra` / `compact` | 1 | 715 | 179 |
+| `hexagon` (default) | 8 | 10,182 | 2,546 |
+| `power` | 12 | 15,023 | 3,756 |
+| `full` | 106 | 88,296 | 22,074 |
 
 ```text
 ┌────────────────────────────────────────────────────────────────────────────────────────┐
-│                      PROXSYNTH COGNITIVE PENTEST HEXAGON (9 SUPER-TOOLS)               │
-│              Prompt Token Reduction: ~90% vs Full Mode (9 vs 113 Tools)                │
+│                      PROXSYNTH COGNITIVE PENTEST HEXAGON (8 SUPER-TOOLS)               │
+│           Schema Reduction: ~88% vs Full Mode (10,182 vs 88,296 chars)                 │
 └────────────────────────────────────────────────────────────────────────────────────────┘
 
- 1. proxsynth_recon(target="...", mode="auto")
+ 1. proxsynth_context(action="get"|"set"|"proxy_env"|"manifest"|"init_target"|"harness_state"|"compress"|"coverage"|"system_update")
+    └─► WORKSPACE HUB:
+        - init_target   ──► scope resolution, workspace creation, stack fingerprint, prior-state reset
+        - set/get        ──► project read scope vs write scope (writes never target "all")
+        - proxy_env      ──► HTTP_PROXY / REQUESTS_CA_BUNDLE exports for :8088
+        - manifest       ──► active-mode tool manifest (name, category, flags, callable)
+        - harness_state  ──► tested-endpoint frontier (summary | record_tested | workflow_state)
+        - compress       ──► 90–97% semantic distillation of bulky HTML/JSON
+        - coverage       ──► attack-surface coverage matrix
+        - system_update  ──► in-place self-update (git pull + pip sync, check_only first)
+
+ 2. proxsynth_recon(target="...", mode="auto")
     └─► AUTO DECISION:
         - Target is IP/CIDR           ──► Autonomous Port Scanner & Service Fingerprinter
         - Target is Root Domain       ──► Asset Knowledge Graph & Health Diagnostic
         - Target is Web URL           ──► Headless Chromium SPA Spider & Route Harvester
         - Target is OpenAPI/Swagger   ──► Automatic Schema Parser & Endpoint Importer
 
- 2. proxsynth_traffic(url="...", action="auto", payload="...")
+ 3. proxsynth_traffic(url="...", action="auto"|"send"|"diff"|"distill"|"search"|"vault", payload="...")
     └─► AUTO DECISION:
         - Given two Log IDs           ──► Semantic Differential Analysis & Soft-Error Heuristics
         - Response Body > 50KB        ──► LLM Semantic Distillation (85-95% context reduction)
         - Given Target URL            ──► Dispatches via MITM with WAF Auto-Heal & follow-up attack suggestions
+        - Given a query string        ──► Captured-log search (action="search")
 
- 3. proxsynth_audit(target_url="...", vuln_focus="auto", params="...")
+ 4. proxsynth_audit(target_url="...", vuln_focus="auto", action="auto"|"batch"|"autonomous")
     └─► AUTO DECISION (DETERMINISTIC HEURISTIC ROUTER):
         - Contextual Fuzzing          ──► Swissky PayloadsAllTheThings Vault (266+ vectors)
         - Object-level / numeric paths──► BOLA Neighbor Permutation (id + 1, id - 1, 1) & BAC Matrix
@@ -169,37 +188,31 @@ Proxsynth offers three runtime tool-exposure modes configurable via the environm
         - SSRF/callback/webhook params──► In-House OAST Canary Sprayer & Real-time Event Correlation
         - Reflected HTML / script tags──► Playwright Headless Chromium DOM Execution Oracle
         - GraphQL endpoint path/query ──► Schema Introspection & Query Depth Auditor
+        - action="batch" with target_urls/endpoint_ids ──► parallel contextual fuzzing
+        - action="autonomous"          ──► full end-to-end engine (recon → audit → verify → export)
 
- 4. proxsynth_session(domain="...", action="auto", role="...", token="...")
+ 5. proxsynth_session(domain="...", action="auto", role="...", token="...")
     └─► AUTO DECISION:
         - Provided token + role       ──► Upserts persona into project multi-role identity vault
         - Provided domain             ──► Retrieves active tokens and cached anti-CSRF tokens
         - 401 Unauthorized received   ──► Replays re-auth recipe and refreshes session automatically
 
- 5. proxsynth_verify_and_export(finding_id="...", format="auto")
+ 6. proxsynth_verify_and_export(finding_id="...", format="auto")
     └─► AUTO DECISION:
         - Evaluates vulnerability through deterministic verification gate (eliminates false positives)
         - Stamped with VERIFIED_BY_ORACLE and permanent oracle_name
         - Synthesizes reproducible Multi-Step ProjectDiscovery Nuclei v2/v3 YAML template
         - Compiles publication-grade CVSS v4.0 / CWE vulnerability dossier and OASIS SARIF v2.1.0
 
- 6. proxsynth_autonomous_step(project="...")
+ 7. proxsynth_autonomous_step(project="...", action="auto"|"campaign"|"autonomous_audit"|"autopilot"|"swarm"|"status"|"campaigns"|"guidance")
     └─► COGNITIVE OVERSEER:
-        - Evaluates Attack Surface Knowledge Graph and recent HTTP traffic
-        - Automatically executes the single highest-leverage offensive testing action
-        - Progresses the autonomous pentest lifecycle with zero human prompt loops
+        - action="auto"       ──► evaluates Knowledge Graph + traffic, executes the single highest-leverage action
+        - action="campaign"   ──► multi-step closed-loop campaign (or target=... + run_to_completion=True)
+        - action="autopilot"  ──► single-target full autopilot with auto-exploit
+        - action="swarm"      ──► concurrent multi-target autopilot swarm
+        - action="status"/"campaigns"/"guidance" ──► campaign status, campaign list, attack guidance
 
- 7. proxsynth_compress_context(content="...", content_type="...", max_tokens=1000)
-    └─► TOKEN ECONOMY OPTIMIZER:
-        - Distills bulky HTML/JSON responses into semantic skeletons
-        - Clamps context consumption, saving 90-97% prompt tokens
-
- 8. proxsynth_harness_state(project="...", action="summary")
-    └─► STATEFUL PENTEST FRONTIER:
-        - Compact ~120-token working memory of tested endpoints and remaining vectors
-        - Prevents looping, amnesia, and redundant testing cycles
-
- 9. proxsynth_execute(command="..." | script_content="...", project="...")
+ 8. proxsynth_execute(command="..." | script_content="...", project="...")
     └─► SCRIPT / CLI RUNNER ──► AI ACTIVITY:
         - Runs an external tool (nmap/sqlmap/ffuf/nuclei) or a custom script LOCALLY
         - Proxied through the MITM engine (:8088), so HTTP it emits is captured & correlated
@@ -208,6 +221,10 @@ Proxsynth offers three runtime tool-exposure modes configurable via the environm
     DECISION RULE ─ pick your lane by what you are doing:
         - ONE HTTP request / replay / diff        ──► proxsynth_traffic  (→ Proxy Traffic)
         - External tool OR custom/multi-step script──► proxsynth_execute  (→ AI Activity)
+
+    ULTRA MODE (`PROXSYNTH_TOOL_MODE=ultra`) exposes only:
+        proxsynth_dispatch(action="list"|"schema"|"call", tool="<name>", arguments={...})
+        ──► invoke any of the 107 Proxsynth callables with flat schema cost (715 chars)
 ```
 
 To configure Hexagon Mode for your agent client, set:
@@ -218,6 +235,8 @@ To configure Hexagon Mode for your agent client, set:
   "PROXSYNTH_PROJECT": "client-alpha"
 }
 ```
+
+Set `PROXSYNTH_TOOL_MODE=ultra` for the smallest possible schema, or `full` when you need all 106 granular tools. Retired duplicates (`render_webpage`, `proxsynth_init_target`, `proxsynth_batch_audit`, `proxsynth_autonomous_audit`, `proxsynth_compress_context`, `proxsynth_harness_state`, `set_active_project`, `get_active_project`, `proxsynth_get_proxy_env`, `get_tool_harness_manifest`, `get_attack_surface_coverage_matrix`, `proxsynth_system_update`, `update_proxsynth_system`, `generate_nuclei_template`, `export_nuclei_template`) stay importable in Python and reachable through `proxsynth_dispatch`, but no longer appear in `tools/list`.
 
 ---
 
@@ -349,7 +368,7 @@ If executing independently, the agent must evaluate the following deterministic 
 
 ---
 
-## 5. Complete 98 FastMCP Tools Reference Specification (Full Mode)
+## 5. Complete 106 FastMCP Tools Reference Specification (Full Mode)
 
 | # | Tool Name | Subsystem | Key Arguments | Description |
 | :---: | :--- | :--- | :--- | :--- |
