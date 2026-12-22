@@ -3527,7 +3527,7 @@ def _live_collect_ad(project: str, target: str, inputs: Dict[str, Any]) -> Dict[
                 fx["asrep_output"] = np.get("stdout")[:20000]
         cap = ensure_cap("ad.kerberoast", project=project)
         if cap.get("status") in ("ready", "installed"):
-            out_dir = EVIDENCE_ROOT / "_worker_out" / f"ad_{abs(hash((domain, user))) % 100000}"
+            out_dir = EVIDENCE_ROOT / "_worker_out" / f"ad_kerb_{os.urandom(4).hex()}"
             out_dir.mkdir(parents=True, exist_ok=True)
             wdir = worker_exec.to_worker_path(str(out_dir)) or "/work/evidence"
             kpath = f"{wdir}/kerberoast.txt"
@@ -3554,7 +3554,7 @@ def _live_collect_ad(project: str, target: str, inputs: Dict[str, Any]) -> Dict[
             cap = ensure_cap(cap_id, project=project)
             if cap.get("status") not in ("ready", "installed"):
                 continue
-            out_dir = EVIDENCE_ROOT / "_worker_out" / f"ad_{binary_label}_{abs(hash((domain, user))) % 100000}"
+            out_dir = EVIDENCE_ROOT / "_worker_out" / f"ad_{binary_label}_{os.urandom(4).hex()}"
             out_dir.mkdir(parents=True, exist_ok=True)
             wdir = worker_exec.to_worker_path(str(out_dir)) or "/work/evidence"
             if binary_label == "bloodhound":

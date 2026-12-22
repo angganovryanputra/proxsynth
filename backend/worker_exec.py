@@ -107,8 +107,18 @@ def stage_file(host_path: str, *, staging_root: Optional[Path] = None) -> Dict[s
     dest_dir.mkdir(parents=True, exist_ok=True)
     safe_name = "".join(c if (c.isalnum() or c in "._-") else "_" for c in src.name) or "artifact.bin"
     dest = dest_dir / safe_name
-    if not dest.exists() or dest.stat().st_size != src.stat().st_size:
-        shutil.copyfile(src, dest)
+    needs_copy = not dest.exists() or dest.stat().st_size != src.stat().st_size
+    if needs_copy:
+        tmp = dest_dir / f".{safe_name}.{os.getpid()}.{os.urandom(4).hex()}.tmp"
+        try:
+            shutil.copyfile(src, tmp)
+            os.replace(tmp, dest)
+        finally:
+            try:
+                if tmp.exists():
+                    tmp.unlink()
+            except Exception:
+                pass
     worker = to_worker_path(str(dest)) or f"{worker_evidence_root()}/_worker_stage/{sha[:12]}/{safe_name}"
     return {"ok": True, "host_path": str(dest), "worker_path": worker, "staged": True, "sha256": sha}
 
@@ -143,6 +153,7 @@ def run(
         return {"ok": True, "returncode": 0, "stdout": "", "stderr": "",
                 "provider": "mock", "argv": argv, "duration_ms": 0}
 
+    proc_env: Optional[Dict[str, str]] = None
     if prov == "docker":
         cname = container or container_name()
         cmd: List[str] = ["docker", "exec", "-i"]
@@ -155,12 +166,20 @@ def run(
             val = os.getenv(key)
             if val:
                 eff_env[key] = val
-        eff_env.update(env or {})
-        for k, v in eff_env.items():
-            cmd += ["-e", f"{k}={v}"]
+        eff_env.update({str(k): str(v) for k, v in (env or {}).items() if v is not None})
+        # Pass env NAMES only through docker exec (values travel in the docker CLI
+        # process environment), so secrets never appear in argv/process lists.
+        for k in eff_env:
+            cmd += ["-e", k]
         cmd += [cname] + argv
+        if eff_env:
+            proc_env = os.environ.copy()
+            proc_env.update(eff_env)
     else:
         cmd = list(argv)
+        if env:
+            proc_env = os.environ.copy()
+            proc_env.update({str(k): str(v) for k, v in env.items() if v is not None})
 
     try:
         res = subprocess.run(
@@ -169,6 +188,7 @@ def run(
             capture_output=True,
             text=(input_text is None),
             timeout=max(1, int(timeout)),
+            env=proc_env,
         )
         return {
             "ok": res.returncode == 0,

@@ -14,7 +14,7 @@ from backend.evidence_store import EVIDENCE_ROOT, store_blob
 class TestWorkerExec(unittest.TestCase):
     def setUp(self):
         self._env = {k: os.environ.get(k) for k in (
-            "PROXSYNTH_TOOL_PROVIDER", "PROXSYNTH_KALI_CONTAINER", "PROXSYNTH_WORKER_EVIDENCE")}
+            "PROXSYNTH_TOOL_PROVIDER", "PROXSYNTH_KALI_CONTAINER", "PROXSYNTH_WORKER_EVIDENCE", "FOO")}
         os.environ["PROXSYNTH_KALI_CONTAINER"] = "proxsynth-kali-worker"
         os.environ.pop("PROXSYNTH_WORKER_EVIDENCE", None)
         self._projects = []
@@ -90,7 +90,10 @@ class TestWorkerExec(unittest.TestCase):
         cmd = captured["cmd"]
         self.assertEqual(cmd[:2], ["docker", "exec"])
         self.assertIn("proxsynth-kali-worker", cmd)
-        self.assertIn("FOO=bar", " ".join(cmd))
+        # env var NAME is passed via -e; its VALUE travels in the subprocess env (not argv)
+        self.assertIn("FOO", cmd)
+        self.assertNotIn("FOO=bar", " ".join(cmd))
+        self.assertEqual((captured.get("kwargs", {}).get("env") or {}).get("FOO"), "bar")
         self.assertIn("-w", cmd)
         self.assertIn("/work", cmd)
         self.assertEqual(cmd[-6:], ["ldapsearch", "-x", "-H", "ldap://dc.corp.lab", "-s", "base"])

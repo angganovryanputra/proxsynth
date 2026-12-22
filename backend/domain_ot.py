@@ -117,13 +117,19 @@ def _run_python_in_worker(
     script: str,
     payload: Dict[str, Any],
     timeout: int = 20,
+    module: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Runs a small Python probe script inside the docker worker with a JSON payload file.
+
+    When ``module`` is given, the interpreter is chosen from the system python or
+    any pipx venv (``/root/.local/share/pipx/venvs/*/bin/python``) that can import
+    that module — so pipx-installed packages (asyncua, pymodbus, ...) work.
 
     Returns {"ok": bool, "result": dict|None, "error": str, "provider": str}.
     Never raises; falls back to a disabled result when the worker is not available.
     """
     payload_path = None
+    script_path = None
     try:
         from backend import worker_exec
         provider = worker_exec.resolve_provider()
@@ -132,20 +138,37 @@ def _run_python_in_worker(
                     "provider": provider}
         out_dir = Path(EVIDENCE_ROOT) / "_worker_out"
         out_dir.mkdir(parents=True, exist_ok=True)
-        payload_path = out_dir / f"ot_payload_{uuid.uuid4().hex[:12]}.json"
+        token = uuid.uuid4().hex[:12]
+        payload_path = out_dir / f"ot_payload_{token}.json"
+        script_path = out_dir / f"ot_script_{token}.py"
         payload_path.write_text(json.dumps(payload, default=str), encoding="utf-8")
+        script_path.write_text(script, encoding="utf-8")
         worker_path = worker_exec.to_worker_path(str(payload_path))
-        if not worker_path:
-            staged = worker_exec.stage_file(str(payload_path))
-            worker_path = staged.get("worker_path") if staged.get("ok") else None
-        if not worker_path:
+        worker_script = worker_exec.to_worker_path(str(script_path))
+        if not worker_path or not worker_script:
             return {"ok": False, "result": None, "error": "PAYLOAD_STAGE_FAILED",
                     "provider": provider}
-        res = worker_exec.run(
-            ["python3", "-c", script, worker_path],
-            timeout=max(3, int(timeout)),
-            provider="docker",
-        )
+        workdir = worker_exec.workdir()
+        if module and re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", module):
+            sh_cmd = (
+                f"PY=python3; "
+                f"for p in /usr/bin/python3 /usr/local/bin/python3 "
+                f"/root/.local/share/pipx/venvs/*/bin/python /root/.local/pipx/venvs/*/bin/python; do "
+                f"[ -x \"$p\" ] || continue; "
+                f"if \"$p\" -c \"import {module}\" >/dev/null 2>&1; then PY=\"$p\"; break; fi; done; "
+                f"exec \"$PY\" \"{worker_script}\" \"{worker_path}\""
+            )
+            res = worker_exec.run(
+                ["sh", "-lc", sh_cmd],
+                timeout=max(3, int(timeout)),
+                provider="docker",
+            )
+        else:
+            res = worker_exec.run(
+                ["python3", worker_script, worker_path],
+                timeout=max(3, int(timeout)),
+                provider="docker",
+            )
         if not res.get("ok"):
             return {"ok": False, "result": None,
                     "error": (res.get("stderr") or res.get("stdout") or "WORKER_RUN_FAILED")[:240],
@@ -171,11 +194,12 @@ def _run_python_in_worker(
     except Exception as ex:
         return {"ok": False, "result": None, "error": str(ex)[:240], "provider": "none"}
     finally:
-        if payload_path is not None:
-            try:
-                payload_path.unlink(missing_ok=True)
-            except Exception:
-                pass
+        for _p in (payload_path, script_path):
+            if _p is not None:
+                try:
+                    _p.unlink(missing_ok=True)
+                except Exception:
+                    pass
 
 
 def _mark_vulnerable_cells(proj: str, campaign_id: str, target: str,
@@ -755,9 +779,15 @@ def discover_modbus(
         except Exception:
             prov = "local"
         if prov == "docker":
-            wr = _modbus_live_worker(host, port=port, unit_id=unit_id, timeout=0.5)
-            if wr.get("ok"):
-                live = wr
+            try:
+                from backend.tool_provisioner import ensure as _ensure_modbus
+                _cap = _ensure_modbus("ot.modbus", project=proj)
+            except Exception:
+                _cap = {}
+            if (_cap or {}).get("status") in ("ready", "installed"):
+                wr = _modbus_live_worker(host, port=port, unit_id=unit_id, timeout=0.5)
+                if wr.get("ok"):
+                    live = wr
         if live is None:
             live = modbus_raw_fallback(host, port=port, unit_id=unit_id, function_code=3,
                                        address=0, count=1, timeout=0.5)
@@ -2107,13 +2137,20 @@ def probe_opcua(
         except Exception:
             prov = "local"
         if prov == "docker":
-            wr = _run_python_in_worker(
-                _OPCUA_WORKER_SCRIPT,
-                {"url": url, "timeout": float(timeout)},
-                timeout=max(8, int(timeout) + 12),
-            )
-            if wr.get("ok") and isinstance(wr.get("result"), dict):
-                worker_res = wr["result"]
+            try:
+                from backend.tool_provisioner import ensure as _ensure_opcua
+                _cap = _ensure_opcua("ot.opcua", project=proj)
+            except Exception:
+                _cap = {}
+            if (_cap or {}).get("status") in ("ready", "installed"):
+                wr = _run_python_in_worker(
+                    _OPCUA_WORKER_SCRIPT,
+                    {"url": url, "timeout": float(timeout)},
+                    timeout=max(8, int(timeout) + 12),
+                    module="asyncua",
+                )
+                if wr.get("ok") and isinstance(wr.get("result"), dict):
+                    worker_res = wr["result"]
         if worker_res:
             live_source = "worker_asyncua"
             fixture = {

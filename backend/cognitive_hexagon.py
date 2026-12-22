@@ -1757,6 +1757,101 @@ async def session_intent_router(
 # ==============================================================================
 # 5. VERIFY & EXPORT INTENT ROUTER
 # ==============================================================================
+def _domain_verify_export(db, proj: str, finding: "Finding", clean_format: str) -> Dict[str, Any]:
+    """Verify/export a non-HTTP (evidence-backed) domain finding via the oracle registry."""
+    from backend.database import EvidenceRecord
+    from backend.oracles.registry import verify_finding as verify_domain_finding
+    from backend.domain_report import build_sarif_multidomain, build_markdown_multidomain
+
+    ev_id = getattr(finding, "evidence_id", "") or ""
+    ev = db.query(EvidenceRecord).filter(EvidenceRecord.evidence_id == ev_id).first() if ev_id else None
+    if ev is None:
+        return {
+            "status": "rejected",
+            "error_code": "ANTI_HALLUCINATION_GATE_REJECTED",
+            "message": f"Finding #{finding.id} references evidence '{ev_id}' which does not exist.",
+        }
+    if proj not in ("all", "*", "any", "global") and ev.project != proj:
+        return {
+            "status": "rejected",
+            "error_code": "ANTI_HALLUCINATION_GATE_REJECTED",
+            "message": f"Evidence '{ev_id}' belongs to project '{ev.project}', not '{proj}'.",
+        }
+    platform = (finding.platform or "NETWORK").upper()
+    if clean_format == "nuclei":
+        return {
+            "status": "error",
+            "format": "nuclei",
+            "message": "Nuclei HTTP templates apply only to HTTP findings; use domain evidence reports "
+                       "(proxsynth_verify_and_export format='report_markdown'|'sarif' or /api/domains/sarif).",
+        }
+    if clean_format == "sarif" and not finding.id:
+        return {"status": "success", "format": "sarif", "project": proj,
+                "sarif": build_sarif_multidomain(proj if proj not in ("all", "*", "any", "global") else "all")}
+    res = verify_domain_finding(finding_id=finding.id, db=db)
+    verdict = str(res.get("verdict") or "INCONCLUSIVE").upper()
+    is_confirmed = verdict.startswith("VERIFIED")
+    status_map = {
+        "VERIFIED": "VERIFIED_BY_ORACLE",
+        "REFUTED": "FALSE_POSITIVE",
+        "INCONCLUSIVE": "MANUAL_REVIEW_REQUIRED",
+    }
+    verification_status = status_map.get(verdict, "MANUAL_REVIEW_REQUIRED")
+    cvss_meta = get_cvss_v4_rating(finding.category or "GENERAL")
+    summary = {}
+    try:
+        summary = json.loads(ev.summary_json or "{}")
+    except Exception:
+        summary = {}
+    dossier = f"""# VULNERABILITY DOSSIER: {finding.title}
+**Platform**: {platform} | **Severity**: {finding.severity}
+**Category**: {finding.category} | **Control**: {finding.control_ref or '-'} | **MITRE**: {finding.mitre_attack_id or '-'} | **IEC 62443**: {finding.iec62443_ref or '-'}
+**CVSS v4.0 Score**: {cvss_meta.get('score')} | **CWE**: {cvss_meta.get('cwe')}
+**Verification Verdict**: `{verdict}` (oracle: `{res.get('oracle_name', '-')}`)
+
+## Evidence
+- evidence_id: `{ev.evidence_id}` (kind={ev.kind}, sha256=`{ev.sha256}`)
+- target_ref: `{ev.target_ref}` | tool: `{ev.tool or '-'} {ev.tool_version or ''}`
+- artifact: `{ev.path}`
+- summary: `{json.dumps(summary, default=str)[:1500]}`
+
+## Details
+{finding.description or finding.evidence or ''}
+
+## Remediation
+{finding.remediation or ''}
+"""
+    if clean_format == "report_markdown":
+        return {"status": "success", "format": "markdown", "report_markdown": dossier}
+    if clean_format == "sarif":
+        return {"status": "success", "format": "sarif", "project": proj,
+                "sarif": build_sarif_multidomain(proj if proj not in ("all", "*", "any", "global") else "all")}
+    if clean_format == "ci_report":
+        md = build_markdown_multidomain(proj if proj not in ("all", "*", "any", "global") else "all")
+        return {"status": "success", "format": "ci_report", "ci_report": md}
+    if clean_format == "verify":
+        return {"status": "success", "format": "verification", "verification": res}
+    return {
+        "status": "success",
+        "facet": "verify_and_export",
+        "finding_id": finding.id,
+        "platform": platform,
+        "log_id": None,
+        "evidence_id": ev.evidence_id,
+        "verification_verdict": verdict,
+        "verification_status": verification_status,
+        "is_confirmed": is_confirmed,
+        "verification_confidence": 1.0 if is_confirmed else 0.5,
+        "verification_evidence": json.dumps(res.get("meta") or {}, default=str)[:1500],
+        "oracle_name": res.get("oracle_name"),
+        "oracle_engine": "DOMAIN_ORACLE_REGISTRY",
+        "oracle_meta": res.get("meta") or {},
+        "cvss_v4": cvss_meta,
+        "nuclei_yaml": "",
+        "report_markdown": dossier,
+    }
+
+
 async def verify_export_intent_router(
     finding_id: Optional[int] = None,
     log_id: Optional[int] = None,
@@ -1831,6 +1926,10 @@ async def verify_export_intent_router(
                 "message": f"Anti-Hallucination Gate: HttpLog #{log_record.id} belongs to project '{log_record.project}', which does not match active project '{proj}'.",
                 "guidance": "Switch active project or reference a log from the current project."
             }
+
+        # Non-HTTP / evidence-backed domain finding -> dedicated oracle registry path.
+        if finding is not None and not finding.log_id and getattr(finding, "evidence_id", None):
+            return _domain_verify_export(db, proj, finding, clean_format)
 
         # 1. Deterministic Verification Gate
         from backend.verification_gate import verify_vulnerability_candidate

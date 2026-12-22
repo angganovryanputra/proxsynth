@@ -38,7 +38,12 @@ HEXAGON_PLAYBOOK = """# Proxsynth Hexagon Playbook (8 tools)
    action="complete_task" (task_id, result).
 
 Context hub actions:
-proxsynth_context(action="get"|"set"|"proxy_env"|"manifest"|"init_target"|"harness_state"|"compress"|"coverage"|"system_update"|"features"|"behavior")
+proxsynth_context(action="get"|"set"|"proxy_env"|"manifest"|"init_target"|"harness_state"|"compress"|"coverage"|"system_update"|"features"|"behavior"|"capabilities", platform="auto"|"web"|"network"|"ad"|"mobile"|"firmware"|"ot")
+
+Multi-domain:
+- Tools: proxsynth_autonomous_step(action="capabilities"|"provision", platform="<domain>") and proxsynth_context(action="capabilities", platform="<domain>").
+- Engagement: proxsynth_autonomous_step(action="engage", target="<CIDR|ad://domain|app.apk|firmware://path|ot://host|cap.pcap>", platform="<domain>").
+- Evidences: non-HTTP findings require hash-verified evidence_id; oracle verdicts are deterministic.
 
 Rules:
 - Always route outbound HTTP/CLI through http://127.0.0.1:8088.
@@ -124,7 +129,12 @@ def register_resources(mcp):
                     "verification_status": f.verification_status,
                     "oracle_name": f.oracle_name,
                     "remediation": f.remediation,
-                    "linked_log_id": f.log_id
+                    "linked_log_id": f.log_id,
+                    "evidence_id": f.evidence_id,
+                    "platform": f.platform or "WEB",
+                    "control_ref": f.control_ref or "",
+                    "mitre_attack_id": f.mitre_attack_id or "",
+                    "iec62443_ref": f.iec62443_ref or "",
                 })
             return _compact_json({"total_findings": len(items), "findings": items})
         finally:

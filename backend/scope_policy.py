@@ -193,12 +193,19 @@ def check(
     allowed_domains = [str(d).lower() for d in (scope.get("allowed_domains") or [])]
     allowed_ports = [int(p) for p in (scope.get("allowed_ports") or []) if str(p).isdigit()]
 
-    if allowed_cidrs and host and _looks_like_ip(host):
-        if not _ip_in(host, allowed_cidrs):
-            return {"allowed": False, "reason": "OUT_OF_SCOPE: cidr_not_allowlisted", "project": proj}
-    elif allowed_domains and host and not _looks_like_ip(host):
-        if not any(host == d or host.endswith("." + d) or d in host for d in allowed_domains):
-            return {"allowed": False, "reason": "OUT_OF_SCOPE: domain_not_allowlisted", "project": proj}
+    if allowed_cidrs or allowed_domains:
+        if host:
+            if _looks_like_ip(host):
+                if allowed_cidrs and not _ip_in(host, allowed_cidrs):
+                    return {"allowed": False, "reason": "OUT_OF_SCOPE: cidr_not_allowlisted", "project": proj}
+                if not allowed_cidrs and allowed_domains:
+                    return {"allowed": False, "reason": "OUT_OF_SCOPE: ip_not_allowed_when_only_domains_allowlisted", "project": proj}
+            else:
+                if allowed_domains:
+                    if not any(host == d or host.endswith("." + d) for d in allowed_domains):
+                        return {"allowed": False, "reason": "OUT_OF_SCOPE: domain_not_allowlisted", "project": proj}
+                elif allowed_cidrs:
+                    return {"allowed": False, "reason": "OUT_OF_SCOPE: hostname_not_allowed_when_only_cidrs_allowlisted", "project": proj}
 
     if allowed_ports and port is not None and int(port) not in allowed_ports:
         return {"allowed": False, "reason": "OUT_OF_SCOPE: port_not_allowlisted", "project": proj}

@@ -77,6 +77,7 @@ def _worker_to_host(worker_path: str) -> Path:
 
 class TestMobileFirmwareLive(unittest.TestCase):
     def setUp(self):
+        self._saved_env = {k: os.environ.get(k) for k in ("PROXSYNTH_LIVE", "PROXSYNTH_TOOL_PROVIDER")}
         os.environ["PROXSYNTH_LIVE"] = "1"
         os.environ["PROXSYNTH_TOOL_PROVIDER"] = "docker"
         reset_cache()
@@ -88,9 +89,17 @@ class TestMobileFirmwareLive(unittest.TestCase):
         self._cleanup()
 
     def tearDown(self):
-        self._cleanup()
-        self.db.close()
-        shutil.rmtree(self.tmpdir, ignore_errors=True)
+        try:
+            self._cleanup()
+            self.db.close()
+            shutil.rmtree(self.tmpdir, ignore_errors=True)
+        finally:
+            for k, v in getattr(self, "_saved_env", {}).items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+            reset_cache()
 
     def _cleanup(self):
         proj = self.project

@@ -38,7 +38,7 @@
 - [🚀 Quick Start (3 Minutes)](#-quick-start-3-minutes)
 - [🔌 MCP Client Integrations (Claude Code, Cursor, Windsurf, OpenCode, Hermes, Antigravity)](#-mcp-client-integrations)
 - [🛠️ Complete FastMCP Tools Reference](#️-complete-fastmcp-tools-reference)
-- [🧪 Rigorous Testing & Verification (283 Tests Passing)](#-rigorous-testing--verification-283-tests-passing)
+- [🧪 Rigorous Testing & Verification (290 Tests Passing)](#-rigorous-testing--verification-290-tests-passing)
 - [🤖 GitHub Actions CI/CD Pipeline](#-github-actions-cicd-pipeline)
 - [⚖️ License & Ethics](#️-license--ethics)
 
@@ -452,7 +452,7 @@ Exposes granular fine-grained tools across 15 distinct functional modules (`traf
 
 ---
 
-## 🧪 Rigorous Testing & Verification (283 Tests Passing)
+## 🧪 Rigorous Testing & Verification (290 Tests Passing)
 
 ProxSynth enforces a zero-regression, zero-bug quality policy. Every release is verified through comprehensive test suites:
 
@@ -461,7 +461,7 @@ ProxSynth enforces a zero-regression, zero-bug quality policy. Every release is 
 .\venv\Scripts\python.exe -m unittest discover -s tests
 
 ----------------------------------------------------------------------
-Ran 283 tests in ~145s: OK (skipped=3 live worker tests; run with PROXSYNTH_LIVE=1 + worker container)
+Ran 290 tests in ~139s: OK (skipped=3 live worker tests; run with PROXSYNTH_LIVE=1 + worker container)
 
 ✓ tests/test_cognitive_powerhouse_v3.py (Swissky Vault, BOLA Offset, Match & Replace, OAST Correlation)
 ✓ tests/test_autonomous_engine.py (Full 7-phase Zero-Human-Interaction campaign validation)
@@ -488,7 +488,7 @@ ProxSynth features automated continuous integration via `.github/workflows/ci.ym
 * **Pipeline Gates**:
   1. Automated dependency installation and Playwright Chromium provisioning.
   2. Bytecode syntax compilation gate (`py_compile`).
-  3. Full 283 unit tests execution (offline/mock provider).
+  3. Full 290 unit tests execution (offline/mock provider).
   4. Acceptance gate self-test (`self_test.py`).
   5. Cognitive Pentest Hexagon verification (`test_cognitive_hexagon.py`).
   6. Git hygiene and secret leak check (ensures clean repo, zero untracked runtime artifacts).

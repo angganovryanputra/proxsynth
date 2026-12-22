@@ -60,6 +60,7 @@ def prune_evidence(
     max_total_mb: Optional[float] = None,
     dry_run: bool = False,
     now: Optional[datetime] = None,
+    keep_referenced: bool = True,
 ) -> Dict[str, Any]:
     """Prunes EvidenceRecord rows (and their files) by age and/or total size."""
     if max_age_days is None:
@@ -139,6 +140,24 @@ def prune_evidence(
 
         candidate_ids = {id(i) for i in candidates}
         remaining_infos = [i for i in infos if id(i) not in candidate_ids]
+
+        if keep_referenced and candidates:
+            try:
+                from backend.database import Finding
+                cand_ev = [i["row"].evidence_id for i in candidates if getattr(i["row"], "evidence_id", None)]
+                referenced = set()
+                if cand_ev:
+                    referenced = {
+                        r[0] for r in db.query(Finding.evidence_id)
+                        .filter(Finding.evidence_id.in_(cand_ev)).all()
+                        if r[0]
+                    }
+                if referenced:
+                    kept = [i for i in candidates if i["row"].evidence_id in referenced]
+                    candidates = [i for i in candidates if i["row"].evidence_id not in referenced]
+                    remaining_infos.extend(kept)
+            except Exception:
+                pass
 
         deleted_records = 0
         deleted_files = 0

@@ -215,11 +215,14 @@ def next_untested_domain_cells(project: str, domain: Optional[str] = None, limit
 
 def domain_coverage_score(project: str, domain: Optional[str] = None, db=None) -> Dict[str, Any]:
     proj = _norm_project(project)
+    all_mode = (project or "").strip().lower() in ("all", "*", "any", "global")
     close_db = db is None
     if db is None:
         db = SessionLocal()
     try:
-        q = db.query(DomainCoverageCell).filter(DomainCoverageCell.project == proj)
+        q = db.query(DomainCoverageCell)
+        if not all_mode:
+            q = q.filter(DomainCoverageCell.project == proj)
         if domain:
             q = q.filter(DomainCoverageCell.domain == (domain or "").upper())
         rows = q.all()
@@ -243,7 +246,7 @@ def domain_coverage_score(project: str, domain: Optional[str] = None, db=None) -
         total = sum(d["total"] for d in by_domain.values())
         tested = sum(d["tested"] for d in by_domain.values())
         return {
-            "project": proj,
+            "project": (project or "default").strip().lower() if all_mode else proj,
             "total_cells": total,
             "tested_cells": tested,
             "coverage_percentage": round((tested / total * 100.0), 2) if total else 0.0,

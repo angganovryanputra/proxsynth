@@ -191,9 +191,9 @@ def _frida_live(
 def _live_collect(project: str, package: str, deeplink: Optional[str], serial: Optional[str]) -> Dict[str, Any]:
     """Best-effort live adb collection. Returns a fixture-like dict."""
     from backend.tool_provisioner import ensure
-    res = ensure("mob.adb", project=project)
-    if res.get("status") != "ready":
-        return {"_skipped": "SKIPPED_NO_TOOL", "_detail": res.get("status", "missing")}
+    cap = ensure("mob.adb", project=project)
+    if cap.get("status") not in ("ready", "installed"):
+        return {"_skipped": "SKIPPED_NO_TOOL", "_detail": cap.get("status", "missing")}
     out: Dict[str, Any] = {"live": True}
     try:
         dev = _adb(["devices"], serial=None, timeout=5)

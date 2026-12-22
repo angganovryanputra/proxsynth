@@ -21,6 +21,25 @@ def _emit(res: Any) -> str:
     return json.dumps(res, separators=(",", ":"), ensure_ascii=False)
 
 
+def _auto_domain_platform(target: str) -> str:
+    """Detects explicit domain targets when platform='auto' (schemes / artifact extensions).
+
+    Plain URLs, domains, IPs and CIDRs intentionally stay on the legacy web/network
+    routing so existing recon/audit flows behave unchanged.
+    """
+    try:
+        from backend.target_classifier import classify_target
+        c = classify_target(target or "", platform="auto")
+        if c.get("reason") in (
+            "ad_scheme", "mobile_scheme", "firmware_scheme", "ot_scheme",
+            "mobile_extension", "firmware_extension", "pcap_extension",
+        ):
+            return str(c.get("platform") or "")
+    except Exception:
+        pass
+    return ""
+
+
 from backend.cognitive_hexagon import (
     recon_intent_router,
     traffic_intent_router,
@@ -47,6 +66,8 @@ async def proxsynth_recon(
     """Recon super-tool: auto-routes IP→ports, URL→SPA spider, spec→OpenAPI, host→domain/health; platform selects a domain pack."""
     try:
         clean_platform = (platform or "auto").strip().lower()
+        if clean_platform == "auto":
+            clean_platform = _auto_domain_platform(target) or "auto"
         if clean_platform not in ("auto", "web"):
             from backend.domain_intake import recon_for_platform
             res = recon_for_platform(clean_platform, target, project or "default")
@@ -130,6 +151,8 @@ async def proxsynth_audit(
     try:
         clean_action = (action or "auto").strip().lower()
         clean_platform = (platform or "auto").strip().lower()
+        if clean_platform == "auto" and target_url:
+            clean_platform = _auto_domain_platform(target_url) or "auto"
         if clean_platform not in ("auto", "web") and clean_action in ("auto", "audit"):
             from backend.domain_intake import run_domain_audit
             if not target_url:

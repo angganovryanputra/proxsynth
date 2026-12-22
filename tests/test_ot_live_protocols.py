@@ -83,6 +83,8 @@ def _enip_identity_bytes() -> bytes:
 
 class TestOTLiveProtocols(unittest.TestCase):
     def setUp(self):
+        self._saved_env = {k: os.environ.get(k) for k in (
+            "PROXSYNTH_TOOL_PROVIDER", "PROXSYNTH_OT_LIVE", "PROXSYNTH_LIVE", "PROXSYNTH_EVIDENCE_DIR")}
         init_db()
         self.db = SessionLocal()
         self.project = f"test_ot_live_{self._testMethodName}_{uuid.uuid4().hex[:6]}".lower()
@@ -96,6 +98,12 @@ class TestOTLiveProtocols(unittest.TestCase):
 
     def tearDown(self):
         self.db.expire_all()
+        for k, v in getattr(self, "_saved_env", {}).items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        reset_cache()
         try:
             for proj in set(self._projects):
                 ev_ids = [r.evidence_id for r in self.db.query(EvidenceRecord).filter(

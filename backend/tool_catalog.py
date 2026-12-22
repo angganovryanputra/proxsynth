@@ -111,22 +111,28 @@ CAPABILITIES: Dict[str, Dict[str, Any]] = {
                 "fallback_py": "backend.ot_pcap.pcap_parse_fallback", "platforms": ["linux"]},
     "ot.modbus": {"domain": "OT", "binary": "python3", "apt_pkg": "python3-pymodbus", "pipx_pkg": "pymodbus",
                   "version_cmd": ["python3", "-c", "import pymodbus; print(pymodbus.__version__)"],
+                  "python_module": "pymodbus",
                   "min_version": "", "output_mode": "json",
                   "fallback_py": "backend.domain_ot.modbus_raw_fallback", "platforms": ["linux"]},
     "ot.s7": {"domain": "OT", "binary": "python3", "apt_pkg": "python3-snap7", "pipx_pkg": "python-snap7",
-              "version_cmd": ["python3", "-c", "import snap7; print('ok')"], "min_version": "",
+              "version_cmd": ["python3", "-c", "import snap7; print('ok')"], "python_module": "snap7",
+              "min_version": "",
               "output_mode": "json", "fallback_py": "", "platforms": ["linux"]},
     "ot.dnp3": {"domain": "OT", "binary": "python3", "apt_pkg": "", "pipx_pkg": "pydnp3",
-                "version_cmd": ["python3", "-c", "import pydnp3"], "min_version": "", "output_mode": "json",
+                "version_cmd": ["python3", "-c", "import pydnp3"], "python_module": "pydnp3",
+                "min_version": "", "output_mode": "json",
                 "fallback_py": "", "platforms": ["linux"]},
     "ot.bacnet": {"domain": "OT", "binary": "python3", "apt_pkg": "", "pipx_pkg": "bacpypes3",
-                  "version_cmd": ["python3", "-c", "import bacpypes3"], "min_version": "", "output_mode": "json",
+                  "version_cmd": ["python3", "-c", "import bacpypes3"], "python_module": "bacpypes3",
+                  "min_version": "", "output_mode": "json",
                   "fallback_py": "", "platforms": ["linux"]},
     "ot.enip": {"domain": "OT", "binary": "python3", "apt_pkg": "", "pipx_pkg": "pycomm3",
-                "version_cmd": ["python3", "-c", "import pycomm3"], "min_version": "", "output_mode": "json",
+                "version_cmd": ["python3", "-c", "import pycomm3"], "python_module": "pycomm3",
+                "min_version": "", "output_mode": "json",
                 "fallback_py": "", "platforms": ["linux"]},
-    "ot.opcua": {"domain": "OT", "binary": "python3", "apt_pkg": "python3-opcua", "pipx_pkg": "asyncua",
-                 "version_cmd": ["python3", "-c", "import asyncua"], "min_version": "", "output_mode": "json",
+    "ot.opcua": {"domain": "OT", "binary": "python3", "apt_pkg": "", "pipx_pkg": "asyncua",
+                 "version_cmd": ["python3", "-c", "import asyncua"], "python_module": "asyncua",
+                 "min_version": "", "output_mode": "json",
                  "fallback_py": "", "platforms": ["linux"]},
 }
 
@@ -150,8 +156,12 @@ def get_capability(capability_id: str) -> Optional[Dict[str, Any]]:
 
 def list_capabilities(domain: Optional[str] = None) -> List[Dict[str, Any]]:
     items = []
+    dom = None
+    if domain:
+        raw = str(domain).strip().lower()
+        dom = _PLATFORM_TO_DOMAIN.get(raw, raw.upper())
     for cid, spec in CAPABILITIES.items():
-        if domain and spec.get("domain") != (domain or "").upper():
+        if dom and spec.get("domain") != dom:
             continue
         d = dict(spec)
         d["capability_id"] = cid

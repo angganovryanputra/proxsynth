@@ -1805,7 +1805,12 @@ async def execute_role(
                         from backend import worker_exec
                         cap = ensure_cap("net.port_scan", project=proj)
                         if cap.get("status") in ("ready", "installed"):
-                            nmap_args = inputs.get("nmap_args") or ["-oX", "-", "-Pn", "-sV", "--top-ports", "100", target]
+                            if inputs.get("nmap_args"):
+                                nmap_args = [str(a) for a in inputs.get("nmap_args") or []]
+                                if target not in nmap_args:
+                                    nmap_args.append(target)
+                            else:
+                                nmap_args = ["-oX", "-", "-Pn", "-sV", "--top-ports", "100", target]
                             nres = worker_exec.run(["nmap"] + [str(a) for a in nmap_args], timeout=int(inputs.get("timeout", 120)))
                             if nres.get("ok") and (nres.get("stdout") or "").strip():
                                 xml_text = nres.get("stdout")

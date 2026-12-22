@@ -20,6 +20,17 @@ _DOMAIN_MODULES = {
 }
 
 
+def _is_all_projects(project: Optional[str]) -> bool:
+    return (project or "").strip().lower() in ("all", "*", "any", "global", "")
+
+
+def _pq(db, model, project: str):
+    q = db.query(model)
+    if not _is_all_projects(project):
+        q = q.filter(model.project == project)
+    return q
+
+
 def resolve_platform(target: str, platform: Optional[str] = None) -> Dict[str, Any]:
     return classify_target(target or "", platform=platform)
 
@@ -112,10 +123,10 @@ def surface_for_platform(platform: str, project: str) -> Dict[str, Any]:
         from backend.database import SessionLocal, EvidenceRecord
         db = SessionLocal()
         try:
-            ev = db.query(EvidenceRecord).filter(
-                EvidenceRecord.project == project,
-                EvidenceRecord.platform == p.upper(),
-            ).order_by(EvidenceRecord.id.desc()).limit(20).all()
+            q_ev = db.query(EvidenceRecord)
+            if not _is_all_projects(project):
+                q_ev = q_ev.filter(EvidenceRecord.project == project)
+            ev = q_ev.filter(EvidenceRecord.platform == p.upper()).order_by(EvidenceRecord.id.desc()).limit(20).all()
             out["recent_evidence"] = [
                 {"evidence_id": e.evidence_id, "kind": e.kind, "target_ref": e.target_ref,
                  "sha256": e.sha256, "tool": e.tool}
@@ -133,43 +144,51 @@ def surface_for_platform(platform: str, project: str) -> Dict[str, Any]:
             if p == "ad":
                 from backend.database import ADObject, ADEdge, ADCertificateTemplate
                 out["ad"] = {
-                    "objects": db.query(ADObject).filter(ADObject.project == project).count(),
-                    "edges": db.query(ADEdge).filter(ADEdge.project == project).count(),
-                    "templates": db.query(ADCertificateTemplate).filter(ADCertificateTemplate.project == project).count(),
+                    "objects": _pq(db, ADObject, project).count(),
+                    "edges": _pq(db, ADEdge, project).count(),
+                    "templates": _pq(db, ADCertificateTemplate, project).count(),
                 }
                 try:
                     adg = importlib.import_module("backend.ad_graph")
-                    out["ad"]["shortest_path_to_da"] = adg.shortest_path_to_da(project, db=db)
+                    if not _is_all_projects(project):
+                        out["ad"]["shortest_path_to_da"] = adg.shortest_path_to_da(project, db=db)
                 except Exception:
                     pass
             elif p == "mobile":
                 from backend.database import MobileApp, MobileComponent
-                apps = db.query(MobileApp).filter(MobileApp.project == project).all()
+                apps = _pq(db, MobileApp, project).all()
                 out["mobile"] = {
                     "apps": [a.to_dict() for a in apps],
-                    "components": db.query(MobileComponent).filter(MobileComponent.project == project).count(),
+                    "components": _pq(db, MobileComponent, project).count(),
                 }
             elif p == "firmware":
                 from backend.database import FirmwareImage, FirmwareComponent, FirmwareSecret, FirmwareVulnerability
                 out["firmware"] = {
-                    "images": [i.to_dict() for i in db.query(FirmwareImage).filter(FirmwareImage.project == project).limit(10).all()],
-                    "components": db.query(FirmwareComponent).filter(FirmwareComponent.project == project).count(),
-                    "secrets": db.query(FirmwareSecret).filter(FirmwareSecret.project == project).count(),
-                    "vulnerabilities": db.query(FirmwareVulnerability).filter(FirmwareVulnerability.project == project).count(),
+                    "images": [i.to_dict() for i in _pq(db, FirmwareImage, project).limit(10).all()],
+                    "components": _pq(db, FirmwareComponent, project).count(),
+                    "secrets": _pq(db, FirmwareSecret, project).count(),
+                    "vulnerabilities": _pq(db, FirmwareVulnerability, project).count(),
                 }
             elif p == "ot":
                 from backend.database import OTDevice, OTFlow, OTEndpoint
                 out["ot"] = {
-                    "devices": [d.to_dict() for d in db.query(OTDevice).filter(OTDevice.project == project).limit(30).all()],
-                    "endpoints": db.query(OTEndpoint).filter(OTEndpoint.project == project).count(),
-                    "flows": [f.to_dict() for f in db.query(OTFlow).filter(OTFlow.project == project).limit(30).all()],
+                    "devices": [d.to_dict() for d in _pq(db, OTDevice, project).limit(30).all()],
+                    "endpoints": _pq(db, OTEndpoint, project).count(),
+                    "flows": [f.to_dict() for f in _pq(db, OTFlow, project).limit(30).all()],
                 }
             elif p == "network":
                 from backend.database import TargetAsset, TargetService
-                out["network"] = {
-                    "assets": db.query(TargetAsset).filter(TargetAsset.project == project).count(),
-                    "services": db.query(TargetService).count(),
-                }
+                if _is_all_projects(project):
+                    out["network"] = {
+                        "assets": db.query(TargetAsset).count(),
+                        "services": db.query(TargetService).count(),
+                    }
+                else:
+                    asset_ids = [a.id for a in db.query(TargetAsset.id).filter(TargetAsset.project == project).all()]
+                    out["network"] = {
+                        "assets": len(asset_ids),
+                        "services": db.query(TargetService).filter(TargetService.asset_id.in_(asset_ids)).count() if asset_ids else 0,
+                    }
         finally:
             db.close()
     except Exception as ex:

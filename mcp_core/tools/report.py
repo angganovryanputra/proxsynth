@@ -729,6 +729,9 @@ def _find_cli_targets(cmd: str) -> List[Dict[str, Any]]:
             parsed = urllib.parse.urlparse(raw)
             host = (parsed.hostname or "").strip().lower()
             port = int(parsed.port) if parsed.port else None
+            if port is None:
+                scheme = (parsed.scheme or "").lower()
+                port = 443 if scheme == "https" else (80 if scheme == "http" else None)
         except Exception:
             continue
         if host:
@@ -988,10 +991,33 @@ async def run_pentest_command(
             try:
                 from backend import worker_exec
                 if worker_exec.resolve_provider() == "docker":
-                    use_worker = True
-                    worker_name = worker_exec.container_name()
-                    if vw != "force":
-                        pass
+                    if vw == "force":
+                        use_worker = True
+                    else:
+                        # Auto: worker only for known Kali-tool commands; local scripts,
+                        # Windows builtins (dir, powershell, ...) stay on the host.
+                        first_tok = (cmd_clean.strip().split() or [""])[0].strip("'\"").lower()
+                        first_tok = os.path.basename(first_tok).replace(".exe", "")
+                        if first_tok in ("sudo", "env"):
+                            parts = cmd_clean.strip().split()
+                            first_tok = os.path.basename(parts[1].strip("'\"")) if len(parts) > 1 else first_tok
+                        if first_tok in ("nxc", "netexec"):
+                            first_tok = "nxc"
+                        from backend.tool_catalog import CAPABILITIES
+                        known = {str(s.get("binary") or "").lower() for s in CAPABILITIES.values() if s.get("binary")}
+                        known |= {
+                            "smbclient", "smbmap", "enum4linux-ng", "showmount", "dig", "testssl.sh",
+                            "masscan", "ffuf", "gobuster", "nuclei", "sqlmap", "curl", "wget",
+                            "impacket-getnpusers", "impacket-getuserspns", "impacket-finddelegation",
+                            "impacket-secretsdump", "impacket-psexec", "certipy", "bloodhound-python",
+                            "apktool", "jadx", "aapt", "aapt2", "adb", "frida", "unsquashfs",
+                            "ubireader_extract_files", "binwalk", "checksec", "cve-bin-tool", "tshark",
+                            "tcpdump", "ldapsearch", "ldapmodify", "openssl",
+                        }
+                        known.discard("python3")
+                        use_worker = first_tok in known
+                    if use_worker:
+                        worker_name = worker_exec.container_name()
             except Exception:
                 use_worker = False
         if use_worker:

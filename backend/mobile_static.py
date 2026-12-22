@@ -1365,7 +1365,7 @@ def analyze_ipa(
         try:
             from backend.tool_provisioner import ensure
             res = ensure("mob.ios_plist", project=proj)
-            if res.get("status") == "ready":
+            if res.get("status") in ("ready", "installed"):
                 tool = "mob.ios_plist"
         except Exception:
             pass

@@ -26,10 +26,18 @@ _PLATFORM_STANDARDS = {
 }
 
 
+def _is_all_projects(project: Optional[str]) -> bool:
+    return (project or "").strip().lower() in ("all", "*", "any", "global", "")
+
+
 def _project_findings(db, project: str, platform: Optional[str] = None) -> List[Finding]:
     from sqlalchemy import or_
-    ev_ids = [r[0] for r in db.query(EvidenceRecord.evidence_id).filter(EvidenceRecord.project == project).all()]
-    log_ids = [r[0] for r in db.query(HttpLog.id).filter(HttpLog.project == project).all()]
+    if _is_all_projects(project):
+        ev_ids = [r[0] for r in db.query(EvidenceRecord.evidence_id).all()]
+        log_ids = [r[0] for r in db.query(HttpLog.id).all()]
+    else:
+        ev_ids = [r[0] for r in db.query(EvidenceRecord.evidence_id).filter(EvidenceRecord.project == project).all()]
+        log_ids = [r[0] for r in db.query(HttpLog.id).filter(HttpLog.project == project).all()]
     conds = []
     if ev_ids:
         conds.append(Finding.evidence_id.in_(ev_ids))
@@ -45,6 +53,16 @@ def _project_findings(db, project: str, platform: Optional[str] = None) -> List[
 
 def build_domain_report(project: str = "default", campaign_id: Optional[str] = None) -> Dict[str, Any]:
     proj = (project or "default").strip().lower() or "default"
+    all_proj = _is_all_projects(proj)
+
+    def _q(model, *criteria):
+        q = db.query(model)
+        if not all_proj:
+            q = q.filter(model.project == proj)
+        if criteria:
+            q = q.filter(*criteria)
+        return q
+
     db = SessionLocal()
     try:
         findings = _project_findings(db, proj)
@@ -80,9 +98,9 @@ def build_domain_report(project: str = "default", campaign_id: Optional[str] = N
             "coverage": cov,
         }
         # Platform-specific summaries
-        ad_objects = db.query(ADObject).filter(ADObject.project == proj).all()
-        ad_edges = db.query(ADEdge).filter(ADEdge.project == proj).all()
-        templates = db.query(ADCertificateTemplate).filter(ADCertificateTemplate.project == proj).all()
+        ad_objects = _q(ADObject).all()
+        ad_edges = _q(ADEdge).all()
+        templates = _q(ADCertificateTemplate).all()
         if ad_objects or ad_edges:
             out["ad"] = {
                 "objects": len(ad_objects),
@@ -96,27 +114,27 @@ def build_domain_report(project: str = "default", campaign_id: Optional[str] = N
                 )][:100],
                 "mitre_mapping": _PLATFORM_STANDARDS["AD"],
             }
-        apps = db.query(MobileApp).filter(MobileApp.project == proj).all()
+        apps = _q(MobileApp).all()
         if apps:
             out["mobile"] = {
                 "apps": [a.to_dict() for a in apps],
-                "components": db.query(MobileComponent).filter(MobileComponent.project == proj).count(),
+                "components": _q(MobileComponent).count(),
                 "masvs_mapping": _PLATFORM_STANDARDS["MOBILE"],
             }
-        images = db.query(FirmwareImage).filter(FirmwareImage.project == proj).all()
+        images = _q(FirmwareImage).all()
         if images:
             out["firmware"] = {
                 "images": [i.to_dict() for i in images],
-                "components": db.query(FirmwareComponent).filter(FirmwareComponent.project == proj).count(),
+                "components": _q(FirmwareComponent).count(),
                 "vulnerabilities": [
-                    v.to_dict() for v in db.query(FirmwareVulnerability).filter(FirmwareVulnerability.project == proj).limit(500).all()
+                    v.to_dict() for v in _q(FirmwareVulnerability).limit(500).all()
                 ],
-                "secrets": db.query(FirmwareSecret).filter(FirmwareSecret.project == proj).count(),
+                "secrets": _q(FirmwareSecret).count(),
                 "cyclonedx": _cyclonedx_for_project(db, proj, images),
             }
-        ot_devices = db.query(OTDevice).filter(OTDevice.project == proj).all()
+        ot_devices = _q(OTDevice).all()
         if ot_devices:
-            flows = db.query(OTFlow).filter(OTFlow.project == proj).all()
+            flows = _q(OTFlow).limit(200).all()
             out["ot"] = {
                 "devices": [d.to_dict() for d in ot_devices],
                 "purdue": {
@@ -126,7 +144,10 @@ def build_domain_report(project: str = "default", campaign_id: Optional[str] = N
                 "flows": [f.to_dict() for f in flows[:200]],
                 "iec62443_mapping": _PLATFORM_STANDARDS["OT"],
             }
-        services = db.query(TargetService).join(TargetAsset).filter(TargetAsset.project == proj).all()
+        _svc_q = db.query(TargetService).join(TargetAsset)
+        if not all_proj:
+            _svc_q = _svc_q.filter(TargetAsset.project == proj)
+        services = _svc_q.all()
         if services:
             out["network"] = {
                 "services": [s.to_dict() for s in services[:500]],
@@ -140,10 +161,12 @@ def build_domain_report(project: str = "default", campaign_id: Optional[str] = N
 def _cyclonedx_for_project(db, project: str, images) -> Dict[str, Any]:
     components = []
     seen = set()
+    all_mode = _is_all_projects(project)
     for img in images:
+        img_proj = (img.project or "default") if all_mode else project
         try:
             mod = __import__("backend.firmware_pipeline", fromlist=["to_cyclonedx"])
-            cx = mod.to_cyclonedx(project, img.id, db=db)
+            cx = mod.to_cyclonedx(img_proj, img.id, db=db)
             for c in cx.get("components", []):
                 key = (c.get("name"), c.get("version"))
                 if key in seen:
@@ -152,7 +175,7 @@ def _cyclonedx_for_project(db, project: str, images) -> Dict[str, Any]:
                 components.append(c)
         except Exception:
             for comp in db.query(FirmwareComponent).filter(
-                    FirmwareComponent.project == project, FirmwareComponent.image_id == img.id).all():
+                    FirmwareComponent.project == img_proj, FirmwareComponent.image_id == img.id).all():
                 key = (comp.name, comp.version)
                 if key in seen:
                     continue

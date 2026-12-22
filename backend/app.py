@@ -1376,16 +1376,29 @@ def get_stats(project: Optional[str] = None, db: Session = Depends(get_db)):
         if now - cache_time < 1.0:  # 1-second TTL to avoid 5 SQL count queries on rapid polling
             return cached_data
 
+    from backend.database import EvidenceRecord
     log_query = db.query(HttpLog)
-    finding_query = db.query(Finding).join(HttpLog)
+    finding_query = db.query(Finding).outerjoin(HttpLog, HttpLog.id == Finding.log_id)
 
+    ev_q = db.query(EvidenceRecord.evidence_id)
     if project and project.upper() != "ALL":
         log_query = log_query.filter(HttpLog.project == project.lower())
         finding_query = finding_query.filter(HttpLog.project == project.lower())
+        ev_ids = [r[0] for r in ev_q.filter(EvidenceRecord.project == project.lower()).all()]
+    else:
+        ev_ids = [r[0] for r in ev_q.all()]
 
     total_requests = log_query.with_entities(func.count(HttpLog.id)).scalar() or 0
     confirmed_findings = finding_query.filter(Finding.severity.in_(["HIGH", "CRITICAL"])).with_entities(func.count(Finding.id)).scalar() or 0
     potential_findings = finding_query.filter(Finding.severity.in_(["LOW", "MEDIUM", "INFO"])).with_entities(func.count(Finding.id)).scalar() or 0
+    # Domain findings (evidence-backed, no HttpLog) are counted as well.
+    domain_confirmed = domain_potential = 0
+    if ev_ids:
+        dq = db.query(Finding).filter(Finding.evidence_id.in_(ev_ids), Finding.log_id.is_(None))
+        domain_confirmed = dq.filter(Finding.severity.in_(["HIGH", "CRITICAL"])).count()
+        domain_potential = dq.filter(Finding.severity.in_(["LOW", "MEDIUM", "INFO"])).count()
+        confirmed_findings += domain_confirmed
+        potential_findings += domain_potential
     clean_logs = log_query.filter(HttpLog.flag_status == "CLEAN").with_entities(func.count(HttpLog.id)).scalar() or 0
     
     sess_query = db.query(ActiveSession)
@@ -1404,6 +1417,7 @@ def get_stats(project: Optional[str] = None, db: Session = Depends(get_db)):
         "total_requests": total_requests,
         "confirmed_findings": confirmed_findings,
         "potential_findings": potential_findings,
+        "domain_findings": domain_confirmed + domain_potential,
         "clean_logs": clean_logs,
         "active_sessions": active_sessions,
         "total_commands": total_commands,
@@ -1501,11 +1515,18 @@ def export_findings_sarif_endpoint(project: str = "default", db: Session = Depen
 
 @app.get("/api/findings")
 def list_findings(project: Optional[str] = None, db: Session = Depends(get_db)):
-    query = db.query(Finding).join(HttpLog)
+    from backend.database import EvidenceRecord
+    query = db.query(Finding).outerjoin(HttpLog, HttpLog.id == Finding.log_id)
     if project and project.upper() != "ALL":
-        query = query.filter(HttpLog.project == project.lower())
+        proj = project.lower()
+        ev_ids = [r[0] for r in db.query(EvidenceRecord.evidence_id).filter(EvidenceRecord.project == proj).all()]
+        conds = [HttpLog.project == proj]
+        if ev_ids:
+            conds.append(Finding.evidence_id.in_(ev_ids))
+        query = query.filter(or_(*conds))
 
     findings = query.order_by(desc(Finding.id)).all()
+    ev_cache = {}
     results = []
     for f in findings:
         item = f.to_dict()
@@ -1517,6 +1538,15 @@ def list_findings(project: Optional[str] = None, db: Session = Depends(get_db)):
                 "status_code": f.log.status_code,
                 "timestamp": f.log.timestamp.isoformat() if f.log.timestamp else ""
             }
+        elif f.evidence_id:
+            if f.evidence_id not in ev_cache:
+                ev_cache[f.evidence_id] = db.query(EvidenceRecord).filter(
+                    EvidenceRecord.evidence_id == f.evidence_id).first()
+            ev = ev_cache[f.evidence_id]
+            if ev is not None:
+                item["project"] = ev.project
+                item["evidence_kind"] = ev.kind
+                item["evidence_tool"] = ev.tool
         results.append(item)
     return {"findings": results}
 
@@ -3895,7 +3925,13 @@ def get_finding_nuclei_template(id: int, db: Session = Depends(get_db)):
     finding = db.query(Finding).filter(Finding.id == id).first()
     if not finding:
         raise HTTPException(status_code=404, detail="Finding not found")
-    log = db.query(HttpLog).filter(HttpLog.id == finding.log_id).first()
+    log = db.query(HttpLog).filter(HttpLog.id == finding.log_id).first() if finding.log_id else None
+    if log is None:
+        raise HTTPException(
+            status_code=400,
+            detail="Nuclei HTTP template generation requires an HTTP finding with a valid log_id; "
+                   "domain findings are exported via /api/domains/sarif and domain evidence reports.",
+        )
     return generate_nuclei_yaml_from_finding(finding, log)
 
 
@@ -4642,16 +4678,23 @@ async def upload_engagement_artifact(
     from backend.scope_policy import check as scope_check
 
     tclass = classify_target(filename, platform=platform)
-    scope_res = scope_check(project, filename, "firmware" if tclass["platform"] == "firmware" else "package",
-                            package=filename, firmware_hash=__import__("hashlib").sha256(body).hexdigest())
+    if tclass["platform"] == "firmware":
+        scope_res = scope_check(project, filename, "firmware",
+                                firmware_hash=__import__("hashlib").sha256(body).hexdigest())
+    else:
+        # Artifact upload itself is not execution; package/hash scope is enforced when analyzing.
+        scope_res = scope_check(project, filename, "package", package=None)
     if not scope_res.get("allowed"):
         raise HTTPException(status_code=403, detail=scope_res.get("reason"))
-    ev = store_blob(
-        project=project, kind="FILE_ARTIFACT", content=body, filename=filename,
-        campaign_id=campaign_id or "upload", platform=tclass["platform"].upper(),
-        target_ref=filename, summary={"uploaded": True, "classification": tclass},
-        created_by="upload",
-    )
+    try:
+        ev = store_blob(
+            project=project, kind="FILE_ARTIFACT", content=body, filename=filename,
+            campaign_id=campaign_id or "upload", platform=tclass["platform"].upper(),
+            target_ref=filename, summary={"uploaded": True, "classification": tclass},
+            created_by="upload",
+        )
+    except ValueError as ex:
+        raise HTTPException(status_code=413, detail=str(ex))
     db = SessionLocal()
     try:
         row = EngagementInput(
@@ -4713,7 +4756,7 @@ def get_tools_capabilities(project: str = Query("default"), platform: str = Quer
                          "version": r.get("version"), "source": r.get("source")}
     out = {"platform": platform, "total": len(ids), "statuses": statuses,
            "worker": worker_exec.status(),
-           "catalog": list_capabilities(platform if platform != "all" else None)}
+           "catalog": list_capabilities(None if platform in ("all", "auto", "") else platform)}
     try:
         from backend.version_lock import version_report, evaluate_installed_capabilities
         out["version_lock"] = version_report()
@@ -4750,10 +4793,10 @@ def get_domains_sarif(project: str = Query("default")):
 
 @app.post("/api/evidence/prune")
 def prune_evidence_endpoint(
-    project: Optional[str] = Query(None),
-    max_age_days: Optional[float] = Query(None),
-    max_total_mb: Optional[float] = Query(None),
-    dry_run: bool = Query(True),
+    project: Optional[str] = None,
+    max_age_days: Optional[float] = None,
+    max_total_mb: Optional[float] = None,
+    dry_run: bool = True,
 ):
     """Prunes evidence artifacts by age/size (see backend.evidence_retention)."""
     try:
@@ -4768,8 +4811,10 @@ def prune_evidence_endpoint(
 def get_tool_versions(project: str = Query("default")):
     """Version-lock status against docker/versions.lock baselines."""
     try:
-        from backend.version_lock import version_report, evaluate_installed_capabilities
-        return {"lock": version_report(), "installed": evaluate_installed_capabilities(project=project)}
+        from backend.version_lock import version_report
+        from backend.database import SessionLocal
+        all_mode = (project or "").strip().lower() in ("all", "*", "any", "global")
+        return version_report(project=None if all_mode else project)
     except Exception as ex:
         raise HTTPException(status_code=501, detail=f"Version lock unavailable: {ex}")
 

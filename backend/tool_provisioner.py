@@ -23,6 +23,14 @@ from backend.tool_catalog import CAPABILITIES, capabilities_for_platform, get_ca
 _DEFAULT_CONTAINER = os.getenv("PROXSYNTH_KALI_CONTAINER", "proxsynth-kali-worker")
 _INSTALL_TIMEOUT = int(os.getenv("PROXSYNTH_TOOL_INSTALL_TIMEOUT", "300") or 300)
 
+
+def _container() -> str:
+    try:
+        from backend.worker_exec import container_name
+        return container_name()
+    except Exception:
+        return (os.getenv("PROXSYNTH_KALI_CONTAINER", _DEFAULT_CONTAINER) or _DEFAULT_CONTAINER).strip()
+
 # In-process memo of mock overrides for tests: {capability_id: status}
 _MOCK_STATUS: Dict[str, str] = {}
 _PROBE_CACHE: Dict[str, Dict[str, Any]] = {}
@@ -99,7 +107,49 @@ def _docker_exec(container: str, argv: List[str], timeout: int = 30) -> Dict[str
     return _run(["docker", "exec", container] + argv, timeout=timeout)
 
 
+def _python_modules(spec: Dict[str, Any]) -> List[str]:
+    raw = spec.get("python_module") or ""
+    if not raw:
+        return []
+    return [m.strip() for m in str(raw).replace("|", ",").split(",") if m.strip()]
+
+
+def _probe_local_python(spec: Dict[str, Any]) -> Dict[str, Any]:
+    import sys
+    mods = _python_modules(spec)
+    py = sys.executable or "python3"
+    for mod in mods:
+        res = _run([py, "-c", f"import {mod}"], timeout=10)
+        if res.get("returncode") == 0:
+            vres = _run([py, "-c", f"import {mod}; print(getattr({mod}, '__version__', 'ok'))"], timeout=10)
+            ver = (vres.get("stdout") or "").strip().splitlines()
+            return {"found": True, "binary": "python3", "version": (ver[0][:96] if ver else "ok"), "path": py}
+    return {"found": False, "binary": "python3", "version": "", "path": ""}
+
+
+def _probe_docker_python(container: str, spec: Dict[str, Any]) -> Dict[str, Any]:
+    mods = _python_modules(spec)
+    quoted_mods = " ".join(mods)
+    script = (
+        f"for py in /usr/bin/python3 /usr/local/bin/python3 /root/.local/share/pipx/venvs/*/bin/python /root/.local/pipx/venvs/*/bin/python; do "
+        f"[ -x \"$py\" ] || continue; "
+        f"for m in {quoted_mods}; do "
+        f"if \"$py\" -c \"import $m\" >/dev/null 2>&1; then echo \"$py\"; echo \"$m\"; exit 0; fi; "
+        f"done; done; exit 1"
+    )
+    res = _docker_exec(container, ["sh", "-lc", script], timeout=15)
+    lines = [ln.strip() for ln in (res.get("stdout") or "").splitlines() if ln.strip()]
+    if res.get("returncode") != 0 or len(lines) < 2:
+        return {"found": False, "binary": "python3", "version": "", "path": ""}
+    path, mod = lines[0], lines[1]
+    vres = _docker_exec(container, [path, "-c", f"import {mod}; print(getattr({mod}, '__version__', 'ok'))"], timeout=10)
+    vlines = [ln.strip() for ln in (vres.get("stdout") or "").splitlines() if ln.strip()]
+    return {"found": True, "binary": "python3", "version": (vlines[0][:96] if vlines else "ok"), "path": path}
+
+
 def _probe_local(spec: Dict[str, Any]) -> Dict[str, Any]:
+    if _python_modules(spec):
+        return _probe_local_python(spec)
     binary = spec.get("binary") or ""
     if not binary:
         return {"found": False, "binary": "", "version": "", "path": ""}
@@ -121,6 +171,8 @@ def _probe_local(spec: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _probe_docker(container: str, spec: Dict[str, Any]) -> Dict[str, Any]:
+    if _python_modules(spec):
+        return _probe_docker_python(container, spec)
     binary = spec.get("binary") or ""
     if not binary:
         return {"found": False, "binary": "", "version": "", "path": ""}
@@ -187,7 +239,7 @@ def probe(capability_id: str, *, project: str = "default", provider: Optional[st
         return {"capability_id": capability_id, "status": "missing", "binary": spec.get("binary", ""),
                 "version": "", "path": "", "source": ""}
     if prov == "docker":
-        info = _probe_docker(_DEFAULT_CONTAINER, spec)
+        info = _probe_docker(_container(), spec)
     else:
         info = _probe_local(spec)
     if info.get("found"):
@@ -255,15 +307,16 @@ def ensure(
     offline = os.getenv("PROXSYNTH_TOOL_OFFLINE", "0").strip().lower() in ("1", "true", "yes", "on")
 
     if prov == "docker" and allow_install and not offline:
-        _bootstrap_container(_DEFAULT_CONTAINER)
+        cname = _container()
+        _bootstrap_container(cname)
         installed = False
         source = ""
         if spec.get("apt_pkg"):
-            ires = _install_apt(_DEFAULT_CONTAINER, spec["apt_pkg"])
+            ires = _install_apt(cname, spec["apt_pkg"])
             installed = ires.get("returncode") == 0
             source = "apt"
         if not installed and spec.get("pipx_pkg"):
-            ires = _install_pipx(_DEFAULT_CONTAINER, spec["pipx_pkg"])
+            ires = _install_pipx(cname, spec["pipx_pkg"])
             installed = ires.get("returncode") == 0
             source = "pipx"
         if installed:

@@ -354,23 +354,42 @@ async def _execute_task(task: Dict[str, Any], project: str) -> Dict[str, Any]:
         return {"status": "DONE", "chains": res}
 
     if role == "report":
-        from backend.coverage_matrix import coverage_score
-        cov = coverage_score(clean_proj)
-        db = SessionLocal()
-        try:
-            findings_n = (
-                db.query(Finding)
-                .join(HttpLog)
-                .filter(HttpLog.project == clean_proj)
-                .count()
-            )
-        finally:
-            db.close()
-        summary = {
-            "coverage": cov,
-            "findings_recorded": findings_n,
-            "generated_at": _now_iso(),
-        }
+        platform = str(inputs.get("platform") or "").strip().upper()
+        if platform in ("NETWORK", "AD", "MOBILE", "FIRMWARE", "OT"):
+            from backend.domain_coverage import domain_coverage_score
+            from backend.database import EvidenceRecord
+            db = SessionLocal()
+            try:
+                ev_ids = [r[0] for r in db.query(EvidenceRecord.evidence_id).filter(
+                    EvidenceRecord.project == clean_proj).all()]
+                findings_n = db.query(Finding).filter(Finding.evidence_id.in_(ev_ids)).count() if ev_ids else 0
+                cov = domain_coverage_score(clean_proj, domain=platform)
+            finally:
+                db.close()
+            summary = {
+                "platform": platform,
+                "coverage": cov,
+                "findings_recorded": findings_n,
+                "generated_at": _now_iso(),
+            }
+        else:
+            from backend.coverage_matrix import coverage_score
+            cov = coverage_score(clean_proj)
+            db = SessionLocal()
+            try:
+                findings_n = (
+                    db.query(Finding)
+                    .join(HttpLog)
+                    .filter(HttpLog.project == clean_proj)
+                    .count()
+                )
+            finally:
+                db.close()
+            summary = {
+                "coverage": cov,
+                "findings_recorded": findings_n,
+                "generated_at": _now_iso(),
+            }
         add_artifact(
             campaign_id=task["campaign_id"],
             kind="engagement_report",
@@ -429,7 +448,14 @@ async def _worker_loop(
                 "worker": worker_id,
             })
             result = await _execute_task(task, project)
-            complete_task(task["task_id"], result=result, status="DONE")
+            if str((result or {}).get("status", "")).upper() in ("FAILED", "ERROR"):
+                failed += 1
+                fail_task(
+                    task["task_id"],
+                    error=str((result or {}).get("error") or (result or {}).get("reason") or "task returned FAILED"),
+                )
+            else:
+                complete_task(task["task_id"], result=result, status="DONE")
             await _broadcast({
                 "event": "task_done",
                 "campaign_id": campaign_id,
@@ -1039,6 +1065,14 @@ async def run_engagement(
     report = ENGAGEMENT_REGISTRY.get(cid) or _report_skeleton(cid, target, clean_proj, goal)
     report["status"] = "RUNNING"
     report["target_input"] = target or report.get("target_input", "")
+    if (platform or "auto").strip().lower() != "auto" or not report.get("platform"):
+        try:
+            from backend.target_classifier import classify_target
+            pc = classify_target(target or "", platform=platform)
+            report["platform"] = pc.get("platform", report.get("platform", "web"))
+            report["platform_classification"] = pc
+        except Exception:
+            report.setdefault("platform", "web")
     ENGAGEMENT_REGISTRY[cid] = report
     _persist(report)
 
@@ -1210,6 +1244,7 @@ async def resume_engagement(
         return {"status": "ALREADY_RUNNING", "campaign_id": cid}
 
     report = ENGAGEMENT_REGISTRY.get(cid)
+    resumed_platform = "auto"
     if report is None:
         status = get_engagement_status(cid)
         if status.get("status") == "not_found":
@@ -1220,7 +1255,13 @@ async def resume_engagement(
         )
         report["status"] = status.get("status", "RUNNING")
         report["phases_executed"] = status.get("phases_executed", [])
+        if status.get("platform"):
+            report["platform"] = status.get("platform")
+            report["platform_classification"] = status.get("platform_classification", {})
+        if status.get("capability_plan"):
+            report["capability_plan"] = status.get("capability_plan", {})
         ENGAGEMENT_REGISTRY[cid] = report
+    resumed_platform = (report.get("platform") or "auto") or "auto"
 
     # Reset stale RUNNING leases from a dead process and retry non-terminal failed tasks.
     requeue_expired(0)
@@ -1238,6 +1279,7 @@ async def resume_engagement(
         budget_tasks=budget_tasks,
         auto_verify=True,
         max_steps=20,
+        platform=resumed_platform,
     )
     if wait_for_completion:
         return await coro

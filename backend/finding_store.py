@@ -38,6 +38,10 @@ def record_finding(
             ev = db.query(EvidenceRecord).filter(EvidenceRecord.evidence_id == evidence_id).first()
             if not ev:
                 return {"status": "rejected", "error_code": "EVIDENCE_NOT_FOUND", "evidence_id": evidence_id}
+            ev_proj = (ev.project or "default").strip().lower()
+            if proj not in ("all", "*", "any", "global") and ev_proj not in ("all", "*", "any", "global") and ev_proj != proj:
+                return {"status": "rejected", "error_code": "EVIDENCE_PROJECT_MISMATCH",
+                        "evidence_id": evidence_id, "evidence_project": ev_proj, "project": proj}
         elif not log_id and (platform or "WEB").upper() != "WEB":
             return {"status": "rejected", "error_code": "ANTI_HALLUCINATION_GATE_REJECTED",
                     "message": "Non-HTTP findings require a verified evidence_id."}
