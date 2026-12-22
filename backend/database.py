@@ -180,7 +180,12 @@ class Finding(Base):
     __tablename__ = "findings"
 
     id = Column(Integer, primary_key=True, autoincrement=True, index=True)
-    log_id = Column(Integer, ForeignKey("http_logs.id", ondelete="CASCADE"), nullable=False, index=True)
+    log_id = Column(Integer, ForeignKey("http_logs.id", ondelete="CASCADE"), nullable=True, index=True)
+    evidence_id = Column(String(64), nullable=True, index=True)
+    platform = Column(String(24), default="WEB", index=True)
+    control_ref = Column(String(128), default="")
+    mitre_attack_id = Column(String(32), default="")
+    iec62443_ref = Column(String(64), default="")
     title = Column(String(255), nullable=False)
     severity = Column(String(32), nullable=False, index=True)  # INFO, LOW, MEDIUM, HIGH, CRITICAL
     category = Column(String(255), nullable=False, index=True)
@@ -211,6 +216,11 @@ class Finding(Base):
         return {
             "id": self.id,
             "log_id": self.log_id,
+            "evidence_id": self.evidence_id,
+            "platform": self.platform or "WEB",
+            "control_ref": self.control_ref or "",
+            "mitre_attack_id": self.mitre_attack_id or "",
+            "iec62443_ref": self.iec62443_ref or "",
             "title": self.title,
             "severity": self.severity,
             "category": self.category,
@@ -401,6 +411,8 @@ class TargetAsset(Base):
     ip = Column(String(64), nullable=True)
     os_info = Column(String(128), default="")
     tags = Column(String(255), default="")
+    asset_type = Column(String(32), default="")
+    platform = Column(String(24), default="WEB")
     notes = Column(Text, default="")
     created_at = Column(DateTime, default=datetime.now)
     updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
@@ -416,6 +428,8 @@ class TargetAsset(Base):
             "ip": self.ip or "",
             "os_info": self.os_info or "",
             "tags": [t.strip() for t in self.tags.split(",") if t.strip()] if self.tags else [],
+            "asset_type": self.asset_type or "",
+            "platform": self.platform or "WEB",
             "notes": self.notes or "",
             "created_at": self.created_at.isoformat() if self.created_at else "",
             "updated_at": self.updated_at.isoformat() if self.updated_at else "",
@@ -437,6 +451,11 @@ class TargetService(Base):
     service_name = Column(String(64), default="unknown")
     banner = Column(Text, default="")
     state = Column(String(32), default="open")  # open, closed, filtered
+    transport = Column(String(16), default="tcp")
+    tls = Column(Boolean, default=False)
+    product = Column(String(128), default="")
+    version = Column(String(64), default="")
+    metadata_json = Column(Text, default="{}")
     created_at = Column(DateTime, default=datetime.now)
 
     asset = relationship("TargetAsset", back_populates="services")
@@ -450,6 +469,11 @@ class TargetService(Base):
             "service_name": self.service_name or "unknown",
             "banner": self.banner or "",
             "state": self.state or "open",
+            "transport": self.transport or "tcp",
+            "tls": bool(self.tls),
+            "product": self.product or "",
+            "version": self.version or "",
+            "metadata": _loads(self.metadata_json, {}),
             "created_at": self.created_at.isoformat() if self.created_at else ""
         }
 
@@ -962,6 +986,637 @@ class AgentArtifact(Base):
         }
 
 
+# ---------------------------------------------------------------------------
+# Cross-domain foundation (multi-domain expansion)
+# ---------------------------------------------------------------------------
+
+import uuid as _uuid
+
+
+def _uuid4() -> str:
+    return str(_uuid.uuid4())
+
+
+def _row_to_dict(row) -> dict:
+    out = {}
+    for col in row.__table__.columns:
+        val = getattr(row, col.name)
+        if isinstance(val, datetime):
+            out[col.name] = val.isoformat()
+        else:
+            out[col.name] = val
+    return out
+
+
+def _loads(raw, fallback):
+    if raw is None:
+        return fallback
+    if isinstance(raw, (dict, list)):
+        return raw
+    try:
+        return json.loads(raw)
+    except Exception:
+        return fallback
+
+
+class EvidenceRecord(Base):
+    """Hash-verified proof for any domain (HTTP, network, AD, mobile, firmware, OT)."""
+    __tablename__ = "evidence_records"
+    __table_args__ = (
+        Index("ix_evidence_proj_campaign", "project", "campaign_id"),
+        Index("ix_evidence_sha_project", "project", "sha256"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True, index=True)
+    evidence_id = Column(String(64), unique=True, index=True, default=_uuid4, nullable=False)
+    project = Column(String(100), default="default", index=True)
+    campaign_id = Column(String(64), default="", index=True)
+    kind = Column(String(48), default="TOOL_OUTPUT", index=True)
+    platform = Column(String(24), default="WEB", index=True)
+    target_ref = Column(Text, default="")
+    sha256 = Column(String(64), default="", index=True)
+    path = Column(Text, default="")
+    size_bytes = Column(Integer, default=0)
+    mime = Column(String(96), default="text/plain")
+    summary_json = Column(Text, default="{}")
+    raw_excerpt = Column(Text, default="")
+    tool = Column(String(96), default="")
+    tool_version = Column(String(96), default="")
+    created_by = Column(String(96), default="")
+    created_at = Column(DateTime, default=datetime.now)
+
+    def to_dict(self, include_excerpt: bool = False) -> dict:
+        out = {
+            "id": self.id,
+            "evidence_id": self.evidence_id,
+            "project": self.project,
+            "campaign_id": self.campaign_id,
+            "kind": self.kind,
+            "platform": self.platform,
+            "target_ref": self.target_ref,
+            "sha256": self.sha256,
+            "path": self.path,
+            "size_bytes": self.size_bytes,
+            "mime": self.mime,
+            "summary": _loads(self.summary_json, {}),
+            "tool": self.tool,
+            "tool_version": self.tool_version,
+            "created_by": self.created_by,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+        }
+        if include_excerpt:
+            out["raw_excerpt"] = (self.raw_excerpt or "")[:2000]
+        return out
+
+
+class ProtocolExchange(Base):
+    """Raw request/response exchange for non-HTTP protocols (SMB, LDAP, Modbus, ...)."""
+    __tablename__ = "protocol_exchanges"
+    __table_args__ = (Index("ix_protocol_exchanges_proj", "project", "id"),)
+
+    id = Column(Integer, primary_key=True, autoincrement=True, index=True)
+    exchange_id = Column(String(64), unique=True, index=True, default=_uuid4, nullable=False)
+    project = Column(String(100), default="default", index=True)
+    campaign_id = Column(String(64), default="", index=True)
+    evidence_id = Column(String(64), default="", index=True)
+    src = Column(String(128), default="")
+    dst = Column(String(128), default="", index=True)
+    src_port = Column(Integer, nullable=True)
+    dst_port = Column(Integer, nullable=True)
+    protocol = Column(String(32), default="")
+    transport = Column(String(16), default="tcp")
+    request_b64 = Column(Text, default="")
+    response_b64 = Column(Text, default="")
+    parsed_json = Column(Text, default="{}")
+    status = Column(String(48), default="")
+    duration_ms = Column(Integer, default=0)
+    tool = Column(String(96), default="")
+    tool_version = Column(String(64), default="")
+    created_at = Column(DateTime, default=datetime.now)
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "exchange_id": self.exchange_id,
+            "project": self.project,
+            "campaign_id": self.campaign_id,
+            "evidence_id": self.evidence_id,
+            "src": self.src,
+            "dst": self.dst,
+            "src_port": self.src_port,
+            "dst_port": self.dst_port,
+            "protocol": self.protocol,
+            "transport": self.transport,
+            "parsed": _loads(self.parsed_json, {}),
+            "status": self.status,
+            "duration_ms": self.duration_ms,
+            "tool": self.tool,
+            "tool_version": self.tool_version,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+        }
+
+
+class EngagementScope(Base):
+    __tablename__ = "engagement_scopes"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    project = Column(String(100), unique=True, index=True, nullable=False)
+    allowed_cidrs = Column(Text, default="[]")
+    denied_cidrs = Column(Text, default="[]")
+    allowed_ports = Column(Text, default="[]")
+    allowed_domains = Column(Text, default="[]")
+    allowed_sid_prefixes = Column(Text, default="[]")
+    allowed_packages = Column(Text, default="[]")
+    allowed_package_cert_hashes = Column(Text, default="[]")
+    allowed_firmware_hashes = Column(Text, default="[]")
+    allowed_ot_endpoints = Column(Text, default="[]")
+    ot_write_policy = Column(String(24), default="read_only")
+    ot_register_ranges = Column(Text, default="[]")
+    device_serials = Column(Text, default="[]")
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
+
+    def to_dict(self) -> dict:
+        return {
+            "project": self.project,
+            "allowed_cidrs": _loads(self.allowed_cidrs, []),
+            "denied_cidrs": _loads(self.denied_cidrs, []),
+            "allowed_ports": _loads(self.allowed_ports, []),
+            "allowed_domains": _loads(self.allowed_domains, []),
+            "allowed_sid_prefixes": _loads(self.allowed_sid_prefixes, []),
+            "allowed_packages": _loads(self.allowed_packages, []),
+            "allowed_package_cert_hashes": _loads(self.allowed_package_cert_hashes, []),
+            "allowed_firmware_hashes": _loads(self.allowed_firmware_hashes, []),
+            "allowed_ot_endpoints": _loads(self.allowed_ot_endpoints, []),
+            "ot_write_policy": self.ot_write_policy or "read_only",
+            "ot_register_ranges": _loads(self.ot_register_ranges, []),
+            "device_serials": _loads(self.device_serials, []),
+        }
+
+
+class EngagementInput(Base):
+    __tablename__ = "engagement_inputs"
+    __table_args__ = (Index("ix_engagement_inputs_proj", "project", "campaign_id"),)
+
+    id = Column(Integer, primary_key=True, autoincrement=True, index=True)
+    project = Column(String(100), default="default", index=True)
+    campaign_id = Column(String(64), default="", index=True)
+    input_type = Column(String(32), default="")  # apk, ipa, firmware, pcap, uri, host
+    path_or_uri = Column(Text, default="")
+    sha256 = Column(String(64), default="", index=True)
+    size_bytes = Column(Integer, default=0)
+    metadata_json = Column(Text, default="{}")
+    scope_checked = Column(Boolean, default=False)
+    created_at = Column(DateTime, default=datetime.now)
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "project": self.project,
+            "campaign_id": self.campaign_id,
+            "input_type": self.input_type,
+            "path_or_uri": self.path_or_uri,
+            "sha256": self.sha256,
+            "size_bytes": self.size_bytes,
+            "metadata": _loads(self.metadata_json, {}),
+            "scope_checked": bool(self.scope_checked),
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+        }
+
+
+class DomainCoverageCell(Base):
+    __tablename__ = "domain_coverage_cells"
+    __table_args__ = (
+        Index("ix_domain_cov_proj_domain", "project", "domain", "status"),
+        Index("ix_domain_cov_key", "project", "domain", "target_kind", "target_id", "category"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True, index=True)
+    project = Column(String(100), default="default", index=True)
+    campaign_id = Column(String(64), default="", index=True)
+    domain = Column(String(24), default="NETWORK", index=True)
+    target_id = Column(String(128), default="", index=True)
+    target_kind = Column(String(32), default="")
+    category = Column(String(64), default="", index=True)
+    std_control = Column(String(128), default="")
+    status = Column(String(32), default="UNTESTED", index=True)
+    claimed_by = Column(String(96), default="")
+    claimed_at = Column(String(64), default="")
+    lease_expires_at = Column(String(64), default="")
+    attempts = Column(Integer, default=0)
+    evidence_id = Column(String(64), default="")
+    notes = Column(Text, default="")
+    created_at = Column(DateTime, default=datetime.now)
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "project": self.project,
+            "campaign_id": self.campaign_id,
+            "domain": self.domain,
+            "target_id": self.target_id,
+            "target_kind": self.target_kind,
+            "category": self.category,
+            "std_control": self.std_control,
+            "status": self.status,
+            "claimed_by": self.claimed_by,
+            "claimed_at": self.claimed_at,
+            "lease_expires_at": self.lease_expires_at,
+            "attempts": self.attempts or 0,
+            "evidence_id": self.evidence_id,
+            "notes": self.notes or "",
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+            "updated_at": self.updated_at.isoformat() if self.updated_at else None,
+        }
+
+
+class ToolCapability(Base):
+    __tablename__ = "tool_capabilities"
+    __table_args__ = (Index("ix_tool_capabilities_bin_proj", "binary", "project"),)
+
+    id = Column(Integer, primary_key=True, autoincrement=True, index=True)
+    tool = Column(String(96), default="", index=True)
+    binary = Column(String(96), default="", index=True)
+    version = Column(String(96), default="")
+    path = Column(Text, default="")
+    source = Column(String(32), default="")  # apt|pipx|preinstalled|fallback
+    status = Column(String(32), default="")  # ready|installed|fallback|missing|unavailable
+    project = Column(String(100), default="default", index=True)
+    installed_at = Column(DateTime, default=datetime.now)
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "tool": self.tool,
+            "binary": self.binary,
+            "version": self.version,
+            "path": self.path,
+            "source": self.source,
+            "status": self.status,
+            "project": self.project,
+            "installed_at": self.installed_at.isoformat() if self.installed_at else None,
+        }
+
+
+class CveRecord(Base):
+    __tablename__ = "cve_records"
+
+    id = Column(Integer, primary_key=True, autoincrement=True, index=True)
+    cve_id = Column(String(32), default="", index=True)
+    cpe = Column(String(255), default="", index=True)
+    vendor = Column(String(128), default="", index=True)
+    product = Column(String(128), default="", index=True)
+    version_start = Column(String(64), default="")
+    version_end = Column(String(64), default="")
+    severity = Column(String(32), default="MEDIUM")
+    cvss = Column(String(16), default="")
+    summary = Column(Text, default="")
+    source = Column(String(64), default="local")
+
+    def to_dict(self) -> dict:
+        return _row_to_dict(self)
+
+
+class ADObject(Base):
+    __tablename__ = "ad_objects"
+    __table_args__ = (Index("ix_ad_objects_proj_domain", "project", "domain"),)
+
+    id = Column(Integer, primary_key=True, autoincrement=True, index=True)
+    project = Column(String(100), default="default", index=True)
+    campaign_id = Column(String(64), default="", index=True)
+    domain = Column(String(255), default="", index=True)
+    object_type = Column(String(32), default="user", index=True)
+    name = Column(String(255), default="")
+    samaccountname = Column(String(255), default="", index=True)
+    dn = Column(Text, default="")
+    sid = Column(String(128), default="", index=True)
+    spn = Column(Text, default="")
+    flags_json = Column(Text, default="{}")
+    description = Column(Text, default="")
+
+    def to_dict(self) -> dict:
+        out = _row_to_dict(self)
+        out["flags"] = _loads(self.flags_json, {})
+        out.pop("flags_json", None)
+        return out
+
+
+class ADEdge(Base):
+    __tablename__ = "ad_edges"
+    __table_args__ = (Index("ix_ad_edges_proj", "project", "relation"),)
+
+    id = Column(Integer, primary_key=True, autoincrement=True, index=True)
+    project = Column(String(100), default="default", index=True)
+    campaign_id = Column(String(64), default="", index=True)
+    src = Column(String(512), default="", index=True)
+    dst = Column(String(512), default="", index=True)
+    relation = Column(String(64), default="", index=True)
+    metadata_json = Column(Text, default="{}")
+
+    def to_dict(self) -> dict:
+        out = _row_to_dict(self)
+        out["metadata"] = _loads(self.metadata_json, {})
+        out.pop("metadata_json", None)
+        return out
+
+
+class ADCertificateTemplate(Base):
+    __tablename__ = "ad_certificate_templates"
+
+    id = Column(Integer, primary_key=True, autoincrement=True, index=True)
+    project = Column(String(100), default="default", index=True)
+    campaign_id = Column(String(64), default="", index=True)
+    name = Column(String(255), default="", index=True)
+    esc_flags = Column(Text, default="[]")
+    enrollment_rights = Column(Text, default="[]")
+    raw_json = Column(Text, default="{}")
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "name": self.name,
+            "esc_flags": _loads(self.esc_flags, []),
+            "enrollment_rights": _loads(self.enrollment_rights, []),
+        }
+
+
+class ADDomainInfo(Base):
+    __tablename__ = "ad_domain_info"
+
+    id = Column(Integer, primary_key=True, autoincrement=True, index=True)
+    project = Column(String(100), default="default", index=True)
+    campaign_id = Column(String(64), default="", index=True)
+    domain = Column(String(255), default="", index=True)
+    functional_level = Column(String(64), default="")
+    password_policy_json = Column(Text, default="{}")
+    signing = Column(String(64), default="")
+    trusts_json = Column(Text, default="[]")
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "domain": self.domain,
+            "functional_level": self.functional_level,
+            "password_policy": _loads(self.password_policy_json, {}),
+            "signing": self.signing,
+            "trusts": _loads(self.trusts_json, []),
+        }
+
+
+class MobileApp(Base):
+    __tablename__ = "mobile_apps"
+
+    id = Column(Integer, primary_key=True, autoincrement=True, index=True)
+    project = Column(String(100), default="default", index=True)
+    campaign_id = Column(String(64), default="", index=True)
+    package = Column(String(255), default="", index=True)
+    platform = Column(String(24), default="android")
+    version = Column(String(64), default="")
+    app_label = Column(String(255), default="")
+    path = Column(Text, default="")
+    sha256 = Column(String(64), default="")
+    debuggable = Column(Boolean, default=False)
+    allow_backup = Column(Boolean, default=False)
+    uses_cleartext = Column(Boolean, default=False)
+    min_sdk = Column(String(16), default="")
+    target_sdk = Column(String(16), default="")
+
+    def to_dict(self) -> dict:
+        return _row_to_dict(self)
+
+
+class MobileComponent(Base):
+    __tablename__ = "mobile_components"
+    __table_args__ = (Index("ix_mobile_comp_app", "app_id", "type"),)
+
+    id = Column(Integer, primary_key=True, autoincrement=True, index=True)
+    project = Column(String(100), default="default", index=True)
+    app_id = Column(Integer, default=0, index=True)
+    type = Column(String(32), default="activity")
+    name = Column(String(512), default="")
+    exported = Column(Boolean, default=False)
+    intent_filters_json = Column(Text, default="[]")
+    deep_links_json = Column(Text, default="[]")
+    permission = Column(String(255), default="")
+    evidence_id = Column(String(64), default="")
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "app_id": self.app_id,
+            "type": self.type,
+            "name": self.name,
+            "exported": bool(self.exported),
+            "intent_filters": _loads(self.intent_filters_json, []),
+            "deep_links": _loads(self.deep_links_json, []),
+            "permission": self.permission,
+            "evidence_id": self.evidence_id,
+        }
+
+
+class MobilePermission(Base):
+    __tablename__ = "mobile_permissions"
+
+    id = Column(Integer, primary_key=True, autoincrement=True, index=True)
+    project = Column(String(100), default="default", index=True)
+    app_id = Column(Integer, default=0, index=True)
+    name = Column(String(255), default="")
+    protection_level = Column(String(64), default="")
+
+    def to_dict(self) -> dict:
+        return _row_to_dict(self)
+
+
+class MobileSession(Base):
+    __tablename__ = "mobile_sessions"
+
+    id = Column(Integer, primary_key=True, autoincrement=True, index=True)
+    project = Column(String(100), default="default", index=True)
+    app_id = Column(Integer, default=0, index=True)
+    device_serial = Column(String(128), default="")
+    device_mode = Column(String(32), default="emulator")
+    frida_script = Column(Text, default="")
+    logcat_path = Column(Text, default="")
+    screenshot_path = Column(Text, default="")
+    evidence_id = Column(String(64), default="")
+
+    def to_dict(self) -> dict:
+        return _row_to_dict(self)
+
+
+class FirmwareImage(Base):
+    __tablename__ = "firmware_images"
+
+    id = Column(Integer, primary_key=True, autoincrement=True, index=True)
+    project = Column(String(100), default="default", index=True)
+    campaign_id = Column(String(64), default="", index=True)
+    path = Column(Text, default="")
+    filename = Column(String(255), default="")
+    sha256 = Column(String(64), default="", index=True)
+    vendor = Column(String(128), default="")
+    model = Column(String(128), default="")
+    version = Column(String(64), default="")
+    format = Column(String(64), default="")
+    extraction_status = Column(String(32), default="pending")
+    rootfs_path = Column(Text, default="")
+    evidence_id = Column(String(64), default="")
+
+    def to_dict(self) -> dict:
+        return _row_to_dict(self)
+
+
+class FirmwareComponent(Base):
+    __tablename__ = "firmware_components"
+    __table_args__ = (Index("ix_fw_comp_image", "image_id", "name"),)
+
+    id = Column(Integer, primary_key=True, autoincrement=True, index=True)
+    project = Column(String(100), default="default", index=True)
+    image_id = Column(Integer, default=0, index=True)
+    type = Column(String(32), default="binary")
+    name = Column(String(255), default="")
+    version = Column(String(64), default="")
+    path = Column(Text, default="")
+    arch = Column(String(32), default="")
+    checksec_json = Column(Text, default="{}")
+    cpe = Column(String(255), default="")
+
+    def to_dict(self) -> dict:
+        out = _row_to_dict(self)
+        out["checksec"] = _loads(self.checksec_json, {})
+        out.pop("checksec_json", None)
+        return out
+
+
+class FirmwareVulnerability(Base):
+    __tablename__ = "firmware_vulnerabilities"
+
+    id = Column(Integer, primary_key=True, autoincrement=True, index=True)
+    project = Column(String(100), default="default", index=True)
+    image_id = Column(Integer, default=0, index=True)
+    component_id = Column(Integer, default=0, index=True)
+    component_name = Column(String(255), default="")
+    cve_id = Column(String(32), default="", index=True)
+    source = Column(String(32), default="sbom")
+    severity = Column(String(32), default="MEDIUM")
+    cpe = Column(String(255), default="")
+
+    def to_dict(self) -> dict:
+        return _row_to_dict(self)
+
+
+class FirmwareSecret(Base):
+    __tablename__ = "firmware_secrets"
+
+    id = Column(Integer, primary_key=True, autoincrement=True, index=True)
+    project = Column(String(100), default="default", index=True)
+    image_id = Column(Integer, default=0, index=True)
+    kind = Column(String(48), default="password")
+    location = Column(Text, default="")
+    value_hash = Column(String(64), default="")
+    redacted_value = Column(String(128), default="")
+    evidence_id = Column(String(64), default="")
+
+    def to_dict(self) -> dict:
+        return _row_to_dict(self)
+
+
+class FirmwareUpdate(Base):
+    __tablename__ = "firmware_updates"
+
+    id = Column(Integer, primary_key=True, autoincrement=True, index=True)
+    project = Column(String(100), default="default", index=True)
+    image_id = Column(Integer, default=0, index=True)
+    url = Column(Text, default="")
+    transport = Column(String(16), default="")
+    signature_verified = Column(Boolean, nullable=True)
+    mechanism = Column(Text, default="")
+
+    def to_dict(self) -> dict:
+        return _row_to_dict(self)
+
+
+class OTDevice(Base):
+    __tablename__ = "ot_devices"
+    __table_args__ = (Index("ix_ot_devices_proj_ip", "project", "ip"),)
+
+    id = Column(Integer, primary_key=True, autoincrement=True, index=True)
+    project = Column(String(100), default="default", index=True)
+    ip = Column(String(64), default="", index=True)
+    mac = Column(String(32), default="")
+    vendor = Column(String(128), default="")
+    model = Column(String(128), default="")
+    firmware_version = Column(String(64), default="")
+    protocols = Column(Text, default="[]")
+    purdue_level = Column(String(16), default="")
+    services_json = Column(Text, default="[]")
+    evidence_id = Column(String(64), default="")
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "ip": self.ip,
+            "mac": self.mac,
+            "vendor": self.vendor,
+            "model": self.model,
+            "firmware_version": self.firmware_version,
+            "protocols": _loads(self.protocols, []),
+            "purdue_level": self.purdue_level,
+            "services": _loads(self.services_json, []),
+            "evidence_id": self.evidence_id,
+        }
+
+
+class OTEndpoint(Base):
+    __tablename__ = "ot_endpoints"
+
+    id = Column(Integer, primary_key=True, autoincrement=True, index=True)
+    project = Column(String(100), default="default", index=True)
+    device_id = Column(Integer, default=0, index=True)
+    ip = Column(String(64), default="")
+    port = Column(Integer, default=0)
+    protocol = Column(String(32), default="")
+
+    def to_dict(self) -> dict:
+        return _row_to_dict(self)
+
+
+class OTPointMap(Base):
+    __tablename__ = "ot_point_maps"
+
+    id = Column(Integer, primary_key=True, autoincrement=True, index=True)
+    project = Column(String(100), default="default", index=True)
+    device_id = Column(Integer, default=0, index=True)
+    function = Column(String(32), default="holding_register")
+    address_start = Column(Integer, default=0)
+    address_end = Column(Integer, default=0)
+    access = Column(String(16), default="r")
+    observed_value = Column(Text, default="")
+    scope_allowed = Column(Boolean, default=False)
+
+    def to_dict(self) -> dict:
+        return _row_to_dict(self)
+
+
+class OTFlow(Base):
+    __tablename__ = "ot_flows"
+    __table_args__ = (Index("ix_ot_flows_proj", "project", "dst"),)
+
+    id = Column(Integer, primary_key=True, autoincrement=True, index=True)
+    project = Column(String(100), default="default", index=True)
+    src = Column(String(64), default="")
+    dst = Column(String(64), default="")
+    protocol = Column(String(32), default="")
+    function_codes = Column(Text, default="[]")
+    packet_count = Column(Integer, default=0)
+    pcap_ref = Column(String(64), default="")
+    anomaly = Column(String(128), default="")
+
+    def to_dict(self) -> dict:
+        out = _row_to_dict(self)
+        out["function_codes"] = _loads(self.function_codes, [])
+        return out
+
+
 def _run_migrations():
     """Safely adds newly introduced columns and high-performance indexes to existing SQLite tables."""
     import sqlite3
@@ -1020,6 +1675,87 @@ def _run_migrations():
             cur.execute("ALTER TABLE findings ADD COLUMN oracle_verdict VARCHAR(64) DEFAULT NULL")
         if "verified_at" not in finding_cols:
             cur.execute("ALTER TABLE findings ADD COLUMN verified_at DATETIME DEFAULT NULL")
+        if "evidence_id" not in finding_cols:
+            cur.execute("ALTER TABLE findings ADD COLUMN evidence_id VARCHAR(64) DEFAULT NULL")
+        if "platform" not in finding_cols:
+            cur.execute("ALTER TABLE findings ADD COLUMN platform VARCHAR(24) DEFAULT 'WEB'")
+        if "control_ref" not in finding_cols:
+            cur.execute("ALTER TABLE findings ADD COLUMN control_ref VARCHAR(128) DEFAULT ''")
+        if "mitre_attack_id" not in finding_cols:
+            cur.execute("ALTER TABLE findings ADD COLUMN mitre_attack_id VARCHAR(32) DEFAULT ''")
+        if "iec62443_ref" not in finding_cols:
+            cur.execute("ALTER TABLE findings ADD COLUMN iec62443_ref VARCHAR(64) DEFAULT ''")
+
+        # Make findings.log_id nullable (SQLite requires table rebuild)
+        try:
+            cur.execute("PRAGMA table_info(findings)")
+            f_info = cur.fetchall()
+            log_col = [r for r in f_info if r[1] == "log_id"]
+            if log_col and int(log_col[0][3] or 0) == 1:
+                cur.execute("PRAGMA foreign_keys=OFF")
+                cur.execute("""
+                    CREATE TABLE IF NOT EXISTS findings_new (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        log_id INTEGER,
+                        evidence_id VARCHAR(64),
+                        platform VARCHAR(24) DEFAULT 'WEB',
+                        control_ref VARCHAR(128) DEFAULT '',
+                        mitre_attack_id VARCHAR(32) DEFAULT '',
+                        iec62443_ref VARCHAR(64) DEFAULT '',
+                        title VARCHAR(255) NOT NULL,
+                        severity VARCHAR(32) NOT NULL,
+                        category VARCHAR(255) NOT NULL,
+                        evidence TEXT,
+                        description TEXT,
+                        remediation TEXT,
+                        verification_status VARCHAR(64) DEFAULT 'UNVERIFIED',
+                        oracle_name VARCHAR(128) DEFAULT 'NONE',
+                        parameter VARCHAR(255),
+                        payload TEXT,
+                        request_snapshot TEXT,
+                        oracle_meta TEXT,
+                        oracle_verdict VARCHAR(64),
+                        verified_at DATETIME,
+                        FOREIGN KEY(log_id) REFERENCES http_logs (id) ON DELETE CASCADE
+                    )
+                """)
+                old_cols = [r[1] for r in f_info]
+                common = [c for c in (
+                    "id", "log_id", "evidence_id", "platform", "control_ref", "mitre_attack_id",
+                    "iec62443_ref", "title", "severity", "category", "evidence", "description",
+                    "remediation", "verification_status", "oracle_name", "parameter", "payload",
+                    "request_snapshot", "oracle_meta", "oracle_verdict", "verified_at",
+                ) if c in old_cols]
+                cur.execute(
+                    f"INSERT INTO findings_new ({','.join(common)}) SELECT {','.join(common)} FROM findings"
+                )
+                cur.execute("DROP TABLE findings")
+                cur.execute("ALTER TABLE findings_new RENAME TO findings")
+                cur.execute("CREATE INDEX IF NOT EXISTS ix_findings_log_id ON findings(log_id)")
+                cur.execute("CREATE INDEX IF NOT EXISTS ix_findings_evidence_id ON findings(evidence_id)")
+                cur.execute("CREATE INDEX IF NOT EXISTS ix_findings_platform ON findings(platform)")
+        except Exception:
+            pass
+
+        cur.execute("PRAGMA table_info(target_assets)")
+        asset_cols = [row[1] for row in cur.fetchall()]
+        if "asset_type" not in asset_cols:
+            cur.execute("ALTER TABLE target_assets ADD COLUMN asset_type VARCHAR(32) DEFAULT ''")
+        if "platform" not in asset_cols:
+            cur.execute("ALTER TABLE target_assets ADD COLUMN platform VARCHAR(24) DEFAULT 'WEB'")
+
+        cur.execute("PRAGMA table_info(target_services)")
+        svc_cols = [row[1] for row in cur.fetchall()]
+        if "transport" not in svc_cols:
+            cur.execute("ALTER TABLE target_services ADD COLUMN transport VARCHAR(16) DEFAULT 'tcp'")
+        if "tls" not in svc_cols:
+            cur.execute("ALTER TABLE target_services ADD COLUMN tls BOOLEAN DEFAULT 0")
+        if "product" not in svc_cols:
+            cur.execute("ALTER TABLE target_services ADD COLUMN product VARCHAR(128) DEFAULT ''")
+        if "version" not in svc_cols:
+            cur.execute("ALTER TABLE target_services ADD COLUMN version VARCHAR(64) DEFAULT ''")
+        if "metadata_json" not in svc_cols:
+            cur.execute("ALTER TABLE target_services ADD COLUMN metadata_json TEXT DEFAULT '{}'")
 
         cur.execute("PRAGMA table_info(campaign_records)")
         camp_cols = [row[1] for row in cur.fetchall()]
@@ -1070,6 +1806,11 @@ def _run_migrations():
         cur.execute("CREATE INDEX IF NOT EXISTS ix_agent_tasks_campaign_status ON agent_tasks(campaign_id, status, priority)")
         cur.execute("CREATE INDEX IF NOT EXISTS ix_agent_tasks_project_role ON agent_tasks(project, role, status)")
         cur.execute("CREATE INDEX IF NOT EXISTS ix_agent_artifacts_campaign_kind ON agent_artifacts(campaign_id, kind)")
+        cur.execute("CREATE INDEX IF NOT EXISTS ix_evidence_proj_campaign ON evidence_records(project, campaign_id)")
+        cur.execute("CREATE INDEX IF NOT EXISTS ix_evidence_sha_project ON evidence_records(project, sha256)")
+        cur.execute("CREATE INDEX IF NOT EXISTS ix_protocol_exchanges_proj ON protocol_exchanges(project, id)")
+        cur.execute("CREATE INDEX IF NOT EXISTS ix_domain_cov_proj_domain ON domain_coverage_cells(project, domain, status)")
+        cur.execute("CREATE INDEX IF NOT EXISTS ix_domain_cov_key ON domain_coverage_cells(project, domain, target_kind, target_id, category)")
         con.commit()
     except Exception:
         pass

@@ -94,3 +94,12 @@ venv/Scripts/python.exe -m unittest tests/test_context_fuzzer.py
 Runtime config is environment-driven (see `.env`, loaded by the runners). Common vars: `PROXSYNTH_TOOL_MODE` (`hexagon` | `power` | `full`), `PROXSYNTH_BACKEND_URL`, `PROXSYNTH_PROJECT`, `PROXSYNTH_API_KEY`, `PROXSYNTH_ALLOWED_ORIGINS`, `PROXSYNTH_ALLOW_REMOTE`, `PROXSYNTH_MAX_BODY_SIZE`, `PROXSYNTH_PROXY_PORT`, `PROXSYNTH_DISABLE_AUTO_PROXY`.
 
 `AGENT_INSTRUCTIONS.md` and `README.md` are the authoritative functional specs — consult them for tool-level behavior.
+
+## Multi-Domain Expansion (Network, AD, Mobile, Firmware, OT) — tool-first
+
+- MCP stays 8 hexagon tools; `proxsynth_recon`, `proxsynth_audit`, `proxsynth_autonomous_step`, `proxsynth_context` accept `platform: auto|web|network|ad|mobile|firmware|ot`. Actions: `proxsynth_autonomous_step(action="capabilities"|"provision")`, `proxsynth_context(action="capabilities")`. Resources: `resource://surface/{network,ad,mobile,firmware,ot}`, `resource://tools/catalog`, `resource://campaigns/{cid}/capability-gaps`.
+- Foundation: `backend/evidence_store.py`, `backend/scope_policy.py`, `backend/oracles/` (registry + per-domain oracles), `backend/domain_coverage.py` + `backend/coverage_taxonomy.py` (63 categories), `backend/target_classifier.py`, `backend/finding_store.py`, `backend/domain_intake.py`.
+- Tool layer: `backend/tool_catalog.py`, `backend/tool_provisioner.py` (`PROXSYNTH_TOOL_PROVIDER=docker|local|mock|auto`, `PROXSYNTH_TOOL_AUTOPROVISION`, `PROXSYNTH_KALI_CONTAINER`, `PROXSYNTH_TOOL_OFFLINE`), `docker/kali-worker.Dockerfile`, `docker/docker-compose.yml`, `docker/versions.lock`.
+- Domain packs: `backend/domain_network.py`, `backend/ad_graph.py`, `backend/mobile_static.py` + `backend/mobile_dynamic.py`, `backend/firmware_pipeline.py` + `backend/cve_correlator.py`, `backend/ot_pcap.py` + `backend/domain_ot.py`; oracles in `backend/oracles/<domain>_oracle.py`.
+- Orchestrator: `TARGET_CLASSIFICATION → CAPABILITY_PREFLIGHT → (domain) PLANNING → WORKER_POOL → VERIFICATION → REPORTING`; `_execute_task` dispatches `net:`, `ad:`, `mobile:`, `fw:`, `ot:` roles; `plan_tasks(platform=..., target=...)`.
+- Reporting/API: `backend/domain_report.py`; `POST /api/engagements/upload`, `GET /api/engagements/{cid}/domain-summary`, `GET /api/evidence/{id}`, `GET /api/tools/capabilities`, `GET /api/engagements/{cid}/report/sarif|markdown`; `frontend/js/domains.js`.

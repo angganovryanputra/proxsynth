@@ -234,6 +234,26 @@ async def _execute_task(task: Dict[str, Any], project: str) -> Dict[str, Any]:
     clean_proj = _clean_project(task.get("project") or project)
     task_id = task["task_id"]
 
+    # Domain pack executors (network / ad / mobile / fw / ot)
+    if ":" in role:
+        _prefix = role.split(":", 1)[0]
+        _dom_mods = {
+            "net": "backend.domain_network",
+            "ad": "backend.ad_graph",
+            "mobile": "backend.mobile_static",
+            "mobile_dyn": "backend.mobile_dynamic",
+            "fw": "backend.firmware_pipeline",
+            "ot": "backend.domain_ot",
+        }
+        if _prefix in _dom_mods:
+            try:
+                import importlib
+                mod = importlib.import_module(_dom_mods[_prefix])
+                res = await mod.execute_role(role=role, inputs=inputs, project=clean_proj, campaign_id=task.get("campaign_id", ""))
+                return res if isinstance(res, dict) else {"status": "DONE", "result": res}
+            except Exception as ex:
+                return {"status": "FAILED", "role": role, "error": str(ex)}
+
     # Per-domain adaptive rate limiting for network-touching tasks
     domain = inputs.get("url") or inputs.get("host") or ""
     if domain:
@@ -496,6 +516,143 @@ async def _verify_unverified_findings(campaign_id: str, project: str, limit: int
 # ---------------------------------------------------------------------------
 # Main 8-phase pipeline
 # ---------------------------------------------------------------------------
+async def _finish_domain_engagement(
+    report: Dict[str, Any],
+    campaign_id: str,
+    target: str,
+    clean_proj: str,
+    eng_platform: str,
+    goal: str,
+    concurrency: int,
+    budget_tasks: int,
+    auto_verify: bool,
+    start: float,
+    campaign_target: str = "",
+) -> Dict[str, Any]:
+    """Planning -> worker pool -> verification -> reporting for non-web platforms."""
+    # ---------------- PLANNING ----------------
+    _set_phase(report, "PLANNING")
+    db = SessionLocal()
+    try:
+        plan = plan_tasks(
+            campaign_id=campaign_id,
+            project=clean_proj,
+            goal=goal,
+            max_tasks=budget_tasks,
+            db=db,
+            platform=eng_platform,
+            target=target,
+        )
+    except Exception as ex:
+        plan = {"platform": eng_platform, "planned": 0, "created": 0, "total_tasks": 0, "error": str(ex)}
+    finally:
+        db.close()
+    report["metrics"]["tasks_planned"] = plan.get("total_tasks", 0)
+    report["plan_summary"] = plan
+    add_artifact(campaign_id, "plan", plan, project=clean_proj)
+    await _broadcast({"event": "phase", "campaign_id": campaign_id, "phase": "PLANNING",
+                      "tasks": plan.get("total_tasks", 0)})
+
+    # ---------------- WORKER POOL ----------------
+    _set_phase(report, "WORKER_POOL")
+    pool_res = await _run_worker_pool(
+        campaign_id=campaign_id, project=clean_proj,
+        concurrency=concurrency, budget_tasks=budget_tasks,
+    )
+    report["worker_pool"] = pool_res
+    _record_decision(
+        report, "WORKER_POOL",
+        f"{pool_res.get('workers', 0)} worker(s) processed {pool_res.get('processed', 0)} task(s), "
+        f"{pool_res.get('failed', 0)} failed.",
+    )
+
+    # ---------------- VERIFICATION ----------------
+    _set_phase(report, "VERIFICATION")
+    vres = {"candidates": 0, "verified": 0, "inconclusive": 0}
+    if auto_verify:
+        try:
+            from backend.oracles.registry import verify_finding
+            from sqlalchemy import or_ as _or
+            from backend.database import EvidenceRecord
+            db = SessionLocal()
+            try:
+                ev_ids = [r[0] for r in db.query(EvidenceRecord.evidence_id).filter(EvidenceRecord.project == clean_proj).all()]
+                if ev_ids:
+                    cands = (
+                        db.query(Finding)
+                        .filter(Finding.evidence_id.in_(ev_ids))
+                        .filter(Finding.verification_status != "VERIFIED_BY_ORACLE")
+                        .order_by(Finding.id.desc())
+                        .limit(100)
+                        .all()
+                    )
+                    for f in cands:
+                        vres["candidates"] += 1
+                        r = verify_finding(finding_id=f.id, db=db)
+                        if str(r.get("verdict", "")).upper().startswith("VERIFIED"):
+                            vres["verified"] += 1
+                        else:
+                            vres["inconclusive"] += 1
+            finally:
+                db.close()
+        except Exception as ex:
+            vres["error"] = str(ex)
+    report["verification"] = vres
+    _record_decision(report, "VERIFICATION",
+                     f"Verified {vres.get('verified', 0)} of {vres.get('candidates', 0)} domain finding(s).")
+
+    # ---------------- REPORTING ----------------
+    _set_phase(report, "REPORTING")
+    findings_list: List[Dict[str, Any]] = []
+    try:
+        from sqlalchemy import or_ as _or
+        from backend.database import EvidenceRecord
+        from backend.domain_coverage import domain_coverage_score
+        db = SessionLocal()
+        try:
+            ev_ids = [r[0] for r in db.query(EvidenceRecord.evidence_id).filter(EvidenceRecord.project == clean_proj).all()]
+            log_ids = [r[0] for r in db.query(HttpLog.id).filter(HttpLog.project == clean_proj).all()]
+            conds = []
+            if ev_ids:
+                conds.append(Finding.evidence_id.in_(ev_ids))
+            if log_ids:
+                conds.append(Finding.log_id.in_(log_ids))
+            fq = db.query(Finding).filter(_or(*conds)).order_by(Finding.id.desc()).limit(100).all() if conds else []
+            findings_list = [f.to_dict() for f in fq]
+            dom_cov = domain_coverage_score(clean_proj, domain=eng_platform.upper())
+        finally:
+            db.close()
+    except Exception as ex:
+        dom_cov = {"error": str(ex)}
+    verified_count = sum(1 for f in findings_list if f.get("verification_status") == "VERIFIED_BY_ORACLE")
+    counts = task_counts(campaign_id)
+    report["metrics"]["tasks_done"] = counts.get("by_status", {}).get("DONE", 0)
+    report["metrics"]["tasks_failed"] = counts.get("by_status", {}).get("FAILED", 0)
+    report["metrics"]["findings_recorded"] = len(findings_list)
+    report["metrics"]["findings_oracle_verified"] = verified_count
+    report["task_counts"] = counts
+    report["findings"] = findings_list[:50]
+    report["domain_coverage"] = dom_cov
+    report["coverage"] = dom_cov
+    report["residual_gaps"] = []
+    report["report_summary"] = (
+        f"{eng_platform.upper()} engagement on {target or clean_proj}: "
+        f"{counts.get('total', 0)} task(s) ({counts.get('by_status', {}).get('DONE', 0)} done, "
+        f"{counts.get('by_status', {}).get('FAILED', 0)} failed); {len(findings_list)} finding(s) "
+        f"({verified_count} oracle-verified); coverage {dom_cov.get('coverage_percentage', 0)}% "
+        f"({dom_cov.get('tested_cells', 0)}/{dom_cov.get('total_cells', 0)} cells)."
+    )
+    report["status"] = "COMPLETED"
+    report["current_phase"] = "COMPLETED"
+    report["completed_at"] = _now_iso()
+    report["elapsed_seconds"] = round(time.time() - start, 2)
+    _record_decision(report, "COMPLETED", report["report_summary"])
+    _persist(report)
+    await _broadcast({"event": "engagement_completed", "campaign_id": campaign_id,
+                      "status": "COMPLETED", "metrics": report["metrics"]})
+    return report
+
+
 async def _execute_engagement(
     campaign_id: str,
     target: str,
@@ -508,6 +665,7 @@ async def _execute_engagement(
     budget_tasks: int,
     auto_verify: bool,
     max_steps: int,
+    platform: str = "auto",
 ) -> Dict[str, Any]:
     start = time.time()
     report = ENGAGEMENT_REGISTRY.get(campaign_id) or _report_skeleton(campaign_id, target, project, goal)
@@ -523,16 +681,80 @@ async def _execute_engagement(
             tinfo = classify_target_input(target) if target else {"category": "UNKNOWN"}
         except Exception as ex:
             tinfo = {"category": "UNKNOWN", "error": str(ex)}
+        try:
+            from backend.target_classifier import classify_target
+            pclass = classify_target(target or "", platform=platform)
+        except Exception:
+            pclass = {"platform": "web", "mode": "web", "normalized": target or "", "reason": "fallback"}
+        report["platform"] = pclass.get("platform", "web")
+        report["platform_classification"] = pclass
         report["target_classification"] = tinfo
         _record_decision(
             report, "TARGET_CLASSIFICATION",
-            f"Classified as {tinfo.get('category', 'UNKNOWN')}; strategy "
+            f"Classified as {tinfo.get('category', 'UNKNOWN')} / platform {report['platform']}; strategy "
             f"{(tinfo.get('autonomous_strategy') or {}).get('decision_reason', 'default')}",
         )
         await _broadcast({"event": "phase", "campaign_id": campaign_id, "phase": "TARGET_CLASSIFICATION"})
 
+        eng_platform = (report.get("platform") or "web").lower()
+        is_domain_platform = eng_platform in ("network", "ad", "mobile", "firmware", "ot")
+
+        # ---------------- Phase 0.5: capability preflight ----------------
+        if is_domain_platform:
+            _set_phase(report, "CAPABILITY_PREFLIGHT")
+            try:
+                from backend.tool_provisioner import ensure_capabilities
+                cap_res = ensure_capabilities(eng_platform, project=clean_proj, campaign_id=campaign_id)
+            except Exception as ex:
+                cap_res = {"platform": eng_platform, "error": str(ex), "gaps": []}
+            report["capability_plan"] = {
+                "platform": cap_res.get("platform"),
+                "total": cap_res.get("total", 0),
+                "ready": cap_res.get("ready", 0),
+                "gaps": cap_res.get("gaps", []),
+                "fallback": cap_res.get("fallback", []),
+            }
+            _record_decision(
+                report, "CAPABILITY_PREFLIGHT",
+                f"{cap_res.get('ready', 0)}/{cap_res.get('total', 0)} capabilities ready; "
+                f"{len(cap_res.get('gaps', []))} gap(s), {len(cap_res.get('fallback', []))} fallback.",
+            )
+            await _broadcast({"event": "phase", "campaign_id": campaign_id, "phase": "CAPABILITY_PREFLIGHT"})
+
+            # Register engagement input for file/URI targets
+            try:
+                from backend.database import EngagementInput
+                import hashlib as _hl, os as _os
+                norm_t = pclass.get("normalized") or (target or "")
+                in_path = norm_t if _os.path.exists(norm_t) else ""
+                in_sha = ""
+                if in_path:
+                    with open(in_path, "rb") as _fh:
+                        in_sha = _hl.sha256(_fh.read()).hexdigest()
+                e_in = EngagementInput(
+                    project=clean_proj, campaign_id=campaign_id,
+                    input_type=pclass.get("mode", "") or eng_platform,
+                    path_or_uri=target or "", sha256=in_sha,
+                    size_bytes=(_os.path.getsize(in_path) if in_path else 0),
+                    metadata_json=json.dumps(pclass),
+                    scope_checked=True,
+                )
+                _db_in = SessionLocal()
+                try:
+                    _db_in.add(e_in); _db_in.commit()
+                finally:
+                    _db_in.close()
+            except Exception:
+                pass
+            return await _finish_domain_engagement(
+                report=report, campaign_id=campaign_id, target=target, clean_proj=clean_proj,
+                eng_platform=eng_platform, goal=goal, concurrency=concurrency,
+                budget_tasks=budget_tasks, auto_verify=auto_verify, start=start,
+            )
+
         # ---------------- Phase 1: recon seeding ----------------
-        _set_phase(report, "RECON_SEEDING")
+        if not is_domain_platform:
+            _set_phase(report, "RECON_SEEDING")
         if target and target.strip():
             from backend.cognitive_hexagon import recon_intent_router
             recon_target, recon_mode, hops = target.strip(), "auto", 0
@@ -809,6 +1031,7 @@ async def run_engagement(
     campaign_id: Optional[str] = None,
     auto_verify: bool = True,
     max_steps: int = 20,
+    platform: str = "auto",
 ) -> Dict[str, Any]:
     """Starts an autonomous engagement. Returns immediately unless wait_for_completion=True."""
     clean_proj = _clean_project(project)
@@ -831,6 +1054,7 @@ async def run_engagement(
         budget_tasks=budget_tasks,
         auto_verify=auto_verify,
         max_steps=max_steps,
+        platform=platform,
     )
     if wait_for_completion:
         return await coro
@@ -892,6 +1116,10 @@ def get_engagement_status(campaign_id: str) -> Dict[str, Any]:
         "status": report.get("status", "UNKNOWN"),
         "campaign_id": cid,
         "project": report.get("project", "default"),
+        "platform": report.get("platform", "web"),
+        "platform_classification": report.get("platform_classification", {}),
+        "capability_plan": report.get("capability_plan", {}),
+        "domain_coverage": report.get("domain_coverage", {}),
         "target_input": report.get("target_input", ""),
         "goal": report.get("goal", "full_coverage"),
         "current_phase": report.get("current_phase", ""),

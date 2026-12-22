@@ -542,3 +542,22 @@ manage_session_vault(
 3. **Secondary State Verification:** For mutation endpoints (POST/PUT/PATCH/DELETE), re-queries the resource with a GET request to verify whether unauthorized state changes actually persisted on the server.
 4. **Tier 2 Anomaly Evaluator:** Analyzes status codes, structural response key similarity (Jaccard similarity on JSON schemas), and soft-error indicators (e.g., 200 OK containing "access denied") to eliminate false positives.
 5. **Finding & Nuclei Generation:** Automatically commits confirmed findings to the SQLite database with CVSS v4.0 scores, CWE identifiers, and synthesizes ready-to-run multi-step Nuclei exploit templates.
+
+---
+
+## Multi-Domain Platforms (Network · AD · Mobile · Firmware · OT)
+
+Use the `platform` parameter on `proxsynth_recon`, `proxsynth_audit`, `proxsynth_autonomous_step`, and `proxsynth_context`.
+Targets: CIDR/host/IP:port (`network`), `ad://<domain>` (`ad`), `.apk`/`.ipa`/`mobile://<package>` (`mobile`), `firmware://<path>` or `.bin/.img/.trx/.squashfs/.ubi` (`firmware`), `ot://<host>` or `.pcap` (`ot`).
+
+Workflow:
+1. Capabilities: `proxsynth_autonomous_step(action="capabilities", platform="ad")` → status per capability; `action="provision"` installs missing tools in the Kali worker (when `PROXSYNTH_TOOL_PROVISIONER` container is reachable and autoprovision is enabled).
+2. Launch: `proxsynth_autonomous_step(action="engage", target="ad://corp.lab", platform="ad", project="<name>")`. The harness runs TARGET_CLASSIFICATION → CAPABILITY_PREFLIGHT → PLANNING → WORKER_POOL → VERIFICATION → REPORTING.
+3. Targeted checks: `proxsynth_audit(target_url="<target>", platform="ad", category="ADCS_ESC")`, `proxsynth_recon(target="10.10.0.0/24", platform="network")`.
+4. Context: `proxsynth_context(action="features", platform="firmware")` or resources `resource://surface/{network,ad,mobile,firmware,ot}`, `resource://tools/catalog`, `resource://campaigns/{cid}/capability-gaps`.
+
+Evidence & verification rules for all domains:
+- Never register a non-HTTP finding without a hash-verified `evidence_id` (anti-hallucination gate accepts HTTP `log_id` OR `evidence_id`).
+- Domain findings are verified by the oracle registry (`backend/oracles/*`); verdicts are persisted as `VERIFIED_BY_ORACLE` / `FALSE_POSITIVE` / `MANUAL_REVIEW_REQUIRED`.
+- Scope is enforced by `backend/scope_policy.py` before every probe/tool call. OT writes require `ot_write_policy="allowlist"` plus allowlisted endpoint/register range.
+- Missing Kali tools fall back to pure-Python parsers; cells with no tool are marked `SKIPPED_NO_TOOL` and reported as capability gaps.

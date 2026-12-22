@@ -91,7 +91,7 @@ async def proxsynth_context(
     action: Literal[
         "get", "set", "proxy_env", "manifest", "init_target",
         "harness_state", "compress", "coverage", "system_update",
-        "features", "behavior"
+        "features", "behavior", "capabilities"
     ] = "get",
     project: Optional[str] = None,
     write_project: Optional[str] = None,
@@ -110,7 +110,8 @@ async def proxsynth_context(
     notes: str = "",
     host: Optional[str] = None,
     check_only: bool = True,
-    force: bool = False
+    force: bool = False,
+    platform: Optional[str] = None
 ) -> str:
     """
     [HEXAGON SUPER-TOOL: WORKSPACE CONTEXT, ONBOARDING & HARNESS STATE]
@@ -154,6 +155,13 @@ async def proxsynth_context(
                     "resource://surface/features",
                     "resource://agents/tasks",
                     "resource://campaigns/{campaign_id}/status",
+                    "resource://surface/network",
+                    "resource://surface/ad",
+                    "resource://surface/mobile",
+                    "resource://surface/firmware",
+                    "resource://surface/ot",
+                    "resource://tools/catalog",
+                    "resource://campaigns/{campaign_id}/capability-gaps",
                 ],
             })
         if clean_action == "init_target":
@@ -191,8 +199,33 @@ async def proxsynth_context(
         if clean_action == "system_update":
             from mcp_core.tools.autonomous import proxsynth_system_update
             return await proxsynth_system_update(check_only=check_only, force=force)
+        if clean_action == "capabilities":
+            proj = _resolve_project(project, allow_all=False)
+            from backend.tool_catalog import list_capabilities, capabilities_for_platform
+            from backend.tool_provisioner import probe, get_capability_status
+            p = (platform or "auto").strip().lower()
+            ids = capabilities_for_platform(p)
+            statuses = {}
+            for cid in ids:
+                r = probe(cid, project=proj)
+                statuses[cid] = {"status": r.get("status"), "binary": r.get("binary"),
+                                 "version": r.get("version"), "source": r.get("source")}
+            return _emit({
+                "status": "success",
+                "project": proj,
+                "platform": p,
+                "total": len(ids),
+                "statuses": statuses,
+                "catalog": [{k: c.get(k) for k in ("capability_id", "domain", "binary", "apt_pkg", "pipx_pkg", "fallback_py")}
+                            for c in list_capabilities()],
+                "recorded": get_capability_status(proj)[-50:],
+            })
         if clean_action == "features":
             proj = _resolve_project(project, allow_all=True)
+            if platform and (platform or "").strip().lower() not in ("auto", "web"):
+                from backend.domain_intake import surface_for_platform
+                surf = surface_for_platform(platform, proj)
+                return _emit({"status": "success", **surf})
             from backend.feature_graph_builder import get_feature_graph
             from backend.workflow_inferer import infer_workflow_state_machine
             from backend.attack_path import build_attack_path_graph
@@ -215,6 +248,10 @@ async def proxsynth_context(
             })
         if clean_action == "behavior":
             proj = _resolve_project(project, allow_all=False)
+            if platform and (platform or "").strip().lower() not in ("auto", "web"):
+                from backend.domain_intake import surface_for_platform
+                surf = surface_for_platform(platform, proj)
+                return _emit({"status": "success", **surf})
             from backend.engagement_orchestrator import build_behavior_baseline
             baseline = build_behavior_baseline(proj, host=host)
             profiles = baseline.get("route_profiles") or {}
@@ -234,7 +271,7 @@ async def proxsynth_context(
             "valid_actions": [
                 "get", "set", "proxy_env", "manifest", "init_target",
                 "harness_state", "compress", "coverage", "system_update",
-                "features", "behavior",
+                "features", "behavior", "capabilities",
             ],
         })
     except Exception as ex:

@@ -35,6 +35,11 @@ ROLE_TOOL_GRANTS: Dict[str, List[str]] = {
     "chain": ["proxsynth_verify_and_export", "proxsynth_audit"],
     "report": ["proxsynth_verify_and_export"],
     "recon": ["proxsynth_recon"],
+    "net": ["proxsynth_recon", "proxsynth_audit", "proxsynth_verify_and_export"],
+    "ad": ["proxsynth_recon", "proxsynth_audit", "proxsynth_execute", "proxsynth_verify_and_export"],
+    "mobile": ["proxsynth_recon", "proxsynth_audit", "proxsynth_execute", "proxsynth_verify_and_export"],
+    "fw": ["proxsynth_recon", "proxsynth_audit", "proxsynth_execute", "proxsynth_verify_and_export"],
+    "ot": ["proxsynth_recon", "proxsynth_audit", "proxsynth_execute", "proxsynth_verify_and_export"],
 }
 
 
@@ -69,6 +74,10 @@ def tool_grant_for_role(role: str) -> List[str]:
         if base.startswith("vuln"):
             return ROLE_TOOL_GRANTS["vuln"]
         return ROLE_TOOL_GRANTS.get(base, ["proxsynth_traffic"])
+    if ":" in r:
+        prefix = r.split(":", 1)[0]
+        if prefix in ROLE_TOOL_GRANTS:
+            return ROLE_TOOL_GRANTS[prefix]
     return ROLE_TOOL_GRANTS.get(r, ["proxsynth_traffic"])
 
 
@@ -554,6 +563,8 @@ def plan_tasks(
     max_features: int = 15,
     max_tasks: int = 80,
     db=None,
+    platform: str = "auto",
+    target: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Builds the fan-out task set for an engagement from coverage, features and workflows.
 
@@ -571,6 +582,48 @@ def plan_tasks(
     clean_proj = _clean_project(project)
     specs: List[Dict[str, Any]] = []
     goal_l = (goal or "full_coverage").strip().lower()
+
+    # 0. Domain pack planning (network / ad / mobile / firmware / ot)
+    try:
+        from backend.target_classifier import classify_target
+        tclass = classify_target(target or "", platform=platform)
+        resolved_platform = (tclass.get("platform") or "web").lower()
+    except Exception:
+        resolved_platform = (platform or "auto").lower()
+    if resolved_platform in ("network", "ad", "mobile", "firmware", "ot"):
+        dom_mod_map = {
+            "network": "backend.domain_network",
+            "ad": "backend.ad_graph",
+            "mobile": "backend.mobile_static",
+            "firmware": "backend.firmware_pipeline",
+            "ot": "backend.domain_ot",
+        }
+        try:
+            import importlib
+            mod = importlib.import_module(dom_mod_map[resolved_platform])
+            dspecs = mod.build_plan(clean_proj, campaign_id, target or "")
+            if not isinstance(dspecs, list):
+                dspecs = []
+            specs.extend(dspecs)
+        except Exception:
+            specs = []
+        specs.append({
+            "role": "report",
+            "objective": f"Compile {resolved_platform} engagement summary and deliverable index.",
+            "dedupe_key": "report:terminal",
+            "priority": 5,
+            "inputs": {"kind": "report", "platform": resolved_platform},
+        })
+        specs = specs[:max(1, int(max_tasks))]
+        created_d = bulk_create_tasks(campaign_id, clean_proj, specs, db=db)
+        return {
+            "platform": resolved_platform,
+            "planned": len(specs),
+            "created": created_d.get("created", 0),
+            "skipped": created_d.get("skipped", 0),
+            "total_tasks": created_d.get("total", 0),
+            "by_role": _count_specs_by_role(specs),
+        }
 
     # 1. Coverage cells -> vuln:<category> workers
     if goal_l in ("full_coverage", "auto", "coverage", "deep"):

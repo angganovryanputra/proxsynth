@@ -1,0 +1,25 @@
+services:
+  kali-worker:
+    build:
+      context: .
+      dockerfile: kali-worker.Dockerfile
+      args:
+        PROXYNTH_PROFILES: "network,ad,mobile,firmware,ot"
+    image: proxsynth-kali-worker:latest
+    container_name: proxsynth-kali-worker
+    restart: unless-stopped
+    stdin_open: true
+    tty: false
+    command: ["sleep", "infinity"]
+    volumes:
+      # Host evidence/workspace shared with the core (Windows path mounted via WSL2/docker desktop)
+      - ../evidence:/work/evidence
+    environment:
+      PROXSYNTH_TOOL_AUTOPROVISION: "1"
+      PROXSYNTH_TOOL_OFFLINE: "0"
+      HTTP_PROXY: "http://host.docker.internal:8088"
+      HTTPS_PROXY: "http://host.docker.internal:8088"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    # Lab network access: adjust to the engagement segment(s)
+    # networks: [lab]

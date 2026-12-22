@@ -501,3 +501,14 @@ ProxSynth is released under the **MIT License**.
 
 > **⚠️ Legal Notice & Authorized Usage Directive**:  
 > ProxSynth is engineered exclusively for authorized security audits, internal penetration testing, academic research, and bug bounty programs on targets where you have explicit, written authorization. Scanning, intercepting, or fuzzing targets without prior permission is strictly illegal. The authors assume no liability for misuse.
+
+---
+
+## Multi-Domain Expansion (Network, AD, Mobile, Firmware, OT) — tool-first
+
+- MCP stays 8 hexagon tools; `proxsynth_recon`, `proxsynth_audit`, `proxsynth_autonomous_step`, `proxsynth_context` accept `platform: auto|web|network|ad|mobile|firmware|ot`. Actions: `proxsynth_autonomous_step(action="capabilities"|"provision")`, `proxsynth_context(action="capabilities")`. Resources: `resource://surface/{network,ad,mobile,firmware,ot}`, `resource://tools/catalog`, `resource://campaigns/{cid}/capability-gaps`.
+- Foundation: `backend/evidence_store.py` (`EvidenceRecord`, `ProtocolExchange`, hash verification), `backend/scope_policy.py` (per-domain scope + `check_ot_write`), `backend/oracles/` (registry + per-domain oracles), `backend/domain_coverage.py` + `backend/coverage_taxonomy.py` (63 categories), `backend/target_classifier.py`, `backend/finding_store.py`, `backend/domain_intake.py`.
+- Tool layer: `backend/tool_catalog.py` (capability allowlist), `backend/tool_provisioner.py` (`PROXSYNTH_TOOL_PROVIDER=docker|local|mock|auto`, `PROXSYNTH_TOOL_AUTOPROVISION`, `PROXSYNTH_KALI_CONTAINER`, `PROXSYNTH_TOOL_OFFLINE`), `docker/kali-worker.Dockerfile`, `docker/docker-compose.yml`, `docker/versions.lock`.
+- Domain packs: `backend/domain_network.py`, `backend/ad_graph.py`, `backend/mobile_static.py` + `backend/mobile_dynamic.py`, `backend/firmware_pipeline.py` + `backend/cve_correlator.py`, `backend/ot_pcap.py` + `backend/domain_ot.py`; oracles in `backend/oracles/<domain>_oracle.py`.
+- Orchestrator: `TARGET_CLASSIFICATION → CAPABILITY_PREFLIGHT → (domain) PLANNING → WORKER_POOL → VERIFICATION → REPORTING`; `_execute_task` dispatches `net:`, `ad:`, `mobile:`, `fw:`, `ot:` roles; `plan_tasks(platform=..., target=...)`.
+- Reporting/API: `backend/domain_report.py`; `POST /api/engagements/upload`, `GET /api/engagements/{cid}/domain-summary`, `GET /api/evidence/{id}`, `GET /api/tools/capabilities`, `GET /api/engagements/{cid}/report/sarif|markdown`; `frontend/js/domains.js`.

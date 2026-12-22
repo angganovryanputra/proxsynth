@@ -215,3 +215,45 @@ def register_resources(mcp):
     def get_campaign_status_resource(campaign_id: str) -> str:
         from backend.engagement_orchestrator import get_engagement_status
         return _compact_json(get_engagement_status(campaign_id))
+
+    @mcp.resource("resource://campaigns/{campaign_id}/capability-gaps", description="Tool capability plan, gaps and fallbacks for a campaign")
+    def get_campaign_capability_gaps_resource(campaign_id: str) -> str:
+        from backend.agent_runtime import list_artifacts
+        arts = list_artifacts(campaign_id, limit=50)
+        plans = [a for a in arts if a.get("kind") == "capability_plan"]
+        gaps = [a for a in arts if a.get("kind") == "capability_gap"]
+        return _compact_json({
+            "campaign_id": campaign_id,
+            "capability_plan": (plans[-1].get("payload") if plans else {}),
+            "capability_gaps": [g.get("payload") for g in gaps],
+        })
+
+    @mcp.resource("resource://tools/catalog", description="Allowlisted external Kali tool capabilities per domain")
+    def get_tool_catalog_resource() -> str:
+        from backend.tool_catalog import list_capabilities
+        return _compact_json({"capabilities": list_capabilities()})
+
+    def _domain_surface(platform: str) -> str:
+        from backend.domain_intake import surface_for_platform
+        proj = _resolve_project(None, allow_all=True) or "all"
+        return _compact_json(surface_for_platform(platform, proj))
+
+    @mcp.resource("resource://surface/network", description="Network domain attack surface, coverage and recent evidence")
+    def get_surface_network_resource() -> str:
+        return _domain_surface("network")
+
+    @mcp.resource("resource://surface/ad", description="Active Directory graph, attack paths and coverage")
+    def get_surface_ad_resource() -> str:
+        return _domain_surface("ad")
+
+    @mcp.resource("resource://surface/mobile", description="Mobile applications, components and coverage")
+    def get_surface_mobile_resource() -> str:
+        return _domain_surface("mobile")
+
+    @mcp.resource("resource://surface/firmware", description="Firmware images, components, secrets and coverage")
+    def get_surface_firmware_resource() -> str:
+        return _domain_surface("firmware")
+
+    @mcp.resource("resource://surface/ot", description="OT/ICS devices, flows, Purdue levels and coverage")
+    def get_surface_ot_resource() -> str:
+        return _domain_surface("ot")

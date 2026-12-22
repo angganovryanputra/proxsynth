@@ -1,0 +1,18 @@
+# Pinned critical tool versions for reproducible fixture parsing.
+# The Dockerfile installs from kalilinux/kali-rolling; bump pins intentionally and
+# re-run tests/fixtures after an upgrade.
+#
+# Format: <tool>==<version-or-commit>
+nmap==7.95
+netexec==1.4.x
+certipy-ad==5.x
+impacket==0.13.x
+bloodhound.py==2.x
+apktool==2.10.x
+jadx==1.5.x
+frida-tools==14.x
+binwalk==2.3.x
+tshark==4.x
+testssl.sh==3.2.x
+checksec==2.x
+cve-bin-tool==3.x

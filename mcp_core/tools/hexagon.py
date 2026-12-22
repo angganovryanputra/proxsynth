@@ -41,10 +41,16 @@ async def proxsynth_recon(
     max_pages: int = 15,
     concurrency: int = 40,
     max_depth: int = 2,
-    ports_profile: str = "top_100"
+    ports_profile: str = "top_100",
+    platform: Literal["auto", "web", "network", "ad", "mobile", "firmware", "ot"] = "auto"
 ) -> str:
-    """Recon super-tool: auto-routes IP→ports, URL→SPA spider, spec→OpenAPI, host→domain/health."""
+    """Recon super-tool: auto-routes IP→ports, URL→SPA spider, spec→OpenAPI, host→domain/health; platform selects a domain pack."""
     try:
+        clean_platform = (platform or "auto").strip().lower()
+        if clean_platform not in ("auto", "web"):
+            from backend.domain_intake import recon_for_platform
+            res = recon_for_platform(clean_platform, target, project or "default")
+            return _emit(res)
         res = await recon_intent_router(
             target=target,
             mode=mode,
@@ -116,11 +122,20 @@ async def proxsynth_audit(
     max_payloads_per_param: int = 5,
     goal: str = "full_coverage",
     max_pages: int = 25,
-    deep_verify: bool = True
+    deep_verify: bool = True,
+    platform: Literal["auto", "web", "network", "ad", "mobile", "firmware", "ot"] = "auto",
+    category: Optional[str] = None
 ) -> str:
-    """Audit super-tool: intent-routed vuln audit; action=batch runs parallel contextual fuzzing; action=autonomous runs the full end-to-end engine."""
+    """Audit super-tool: intent-routed vuln audit; action=batch runs parallel contextual fuzzing; action=autonomous runs the full end-to-end engine; platform selects a domain pack."""
     try:
         clean_action = (action or "auto").strip().lower()
+        clean_platform = (platform or "auto").strip().lower()
+        if clean_platform not in ("auto", "web") and clean_action in ("auto", "audit"):
+            from backend.domain_intake import run_domain_audit
+            if not target_url:
+                return _emit({"status": "error", "facet": "audit", "message": "domain audit requires target_url (target)."})
+            res = await run_domain_audit(clean_platform, target_url, project or "default", category=category)
+            return _emit(res)
         if clean_action in ("batch", "batch_audit") or (clean_action == "auto" and (target_urls or endpoint_ids)):
             from mcp_core.tools.autonomous import proxsynth_batch_audit
             raw = await proxsynth_batch_audit(
@@ -272,7 +287,8 @@ async def proxsynth_autonomous_step(
     action: Literal[
         "auto", "step", "campaign", "autonomous_audit", "autopilot", "swarm",
         "status", "campaigns", "guidance", "engage", "engagement_status",
-        "engagements", "agents", "resume", "cancel", "complete_task", "delegate"
+        "engagements", "agents", "resume", "cancel", "complete_task", "delegate",
+        "capabilities", "provision"
     ] = "auto",
     targets: Optional[List[str]] = None,
     campaign_id: Optional[str] = None,
@@ -281,11 +297,26 @@ async def proxsynth_autonomous_step(
     log_id: Optional[int] = None,
     concurrency: int = 4,
     max_pages: int = 25,
-    max_depth: int = 2
+    max_depth: int = 2,
+    platform: Literal["auto", "web", "network", "ad", "mobile", "firmware", "ot"] = "auto"
 ) -> str:
-    """Cognitive overseer: step, campaign, engage (8-phase sub-agent harness), swarm, status, agents, resume/cancel."""
+    """Cognitive overseer: step, campaign, engage (sub-agent harness), swarm, status, agents, capabilities, resume/cancel; platform selects a domain pack."""
     try:
         clean_action = (action or "auto").strip().lower()
+        if clean_action in ("capabilities", "provision"):
+            from backend.tool_provisioner import ensure_capabilities, get_capability_status
+            if clean_action == "provision":
+                res = ensure_capabilities(platform or "all", project=project or "default", campaign_id=campaign_id or "")
+                return _emit(res)
+            from backend.tool_provisioner import probe
+            from backend.tool_catalog import capabilities_for_platform
+            ids = capabilities_for_platform(platform or "all")
+            statuses = {}
+            for cid in ids:
+                r = probe(cid, project=project or "default")
+                statuses[cid] = {"status": r.get("status"), "binary": r.get("binary"), "version": r.get("version"), "source": r.get("source")}
+            return _emit({"platform": platform or "auto", "total": len(ids), "capabilities": statuses,
+                          "recorded": get_capability_status(project or "default")[-20:]})
         if clean_action in ("engage", "engagement", "harness"):
             if not target:
                 return _emit({"status": "error", "facet": "autonomous_step", "message": "action=engage requires target."})
@@ -299,6 +330,7 @@ async def proxsynth_autonomous_step(
                 max_depth=max_depth,
                 budget_tasks=max(20, min(max_steps * 4, 200)),
                 wait_for_completion=run_to_completion,
+                platform=platform or "auto",
             )
             return _emit(res)
         if clean_action in ("engagement_status", "engage_status"):

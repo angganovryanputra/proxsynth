@@ -4619,3 +4619,108 @@ def serve_index():
         response.headers["Expires"] = "0"
         return response
     return JSONResponse({"status": "Frontend not yet generated. Please create frontend/index.html"}, status_code=404)
+
+
+# ---------------------------------------------------------------------------
+# Multi-domain expansion endpoints (evidence upload, domain reports, tools)
+# ---------------------------------------------------------------------------
+@app.post("/api/engagements/upload")
+async def upload_engagement_artifact(
+    request: Request,
+    project: str = Query("default"),
+    filename: str = Query("artifact.bin"),
+    platform: str = Query("auto"),
+    campaign_id: str = Query(""),
+):
+    """Uploads an APK/IPA/firmware/PCAP artifact into the evidence store and classifies it."""
+    body = await request.body()
+    if not body:
+        raise HTTPException(status_code=400, detail="Empty upload body.")
+    from backend.evidence_store import store_blob
+    from backend.target_classifier import classify_target
+    from backend.database import EngagementInput, SessionLocal
+    from backend.scope_policy import check as scope_check
+
+    tclass = classify_target(filename, platform=platform)
+    scope_res = scope_check(project, filename, "firmware" if tclass["platform"] == "firmware" else "package",
+                            package=filename, firmware_hash=__import__("hashlib").sha256(body).hexdigest())
+    if not scope_res.get("allowed"):
+        raise HTTPException(status_code=403, detail=scope_res.get("reason"))
+    ev = store_blob(
+        project=project, kind="FILE_ARTIFACT", content=body, filename=filename,
+        campaign_id=campaign_id or "upload", platform=tclass["platform"].upper(),
+        target_ref=filename, summary={"uploaded": True, "classification": tclass},
+        created_by="upload",
+    )
+    db = SessionLocal()
+    try:
+        row = EngagementInput(
+            project=project.strip().lower() or "default", campaign_id=campaign_id,
+            input_type=tclass.get("mode") or tclass["platform"], path_or_uri=filename,
+            sha256=ev["sha256"], size_bytes=len(body),
+            metadata_json=json.dumps({"classification": tclass, "evidence_id": ev["evidence_id"], "path": ev["path"]}),
+            scope_checked=True,
+        )
+        db.add(row)
+        db.commit()
+    finally:
+        db.close()
+    return {
+        "status": "success",
+        "evidence_id": ev["evidence_id"],
+        "sha256": ev["sha256"],
+        "size_bytes": len(body),
+        "classification": tclass,
+        "engage_with": {
+            "tool": "proxsynth_autonomous_step",
+            "arguments": {"action": "engage", "target": ev["path"], "project": project, "platform": tclass["platform"]},
+        },
+    }
+
+
+@app.get("/api/engagements/{campaign_id}/domain-summary")
+def get_engagement_domain_summary(campaign_id: str, project: str = Query("default")):
+    from backend.domain_report import build_domain_report
+    return build_domain_report(project=project, campaign_id=campaign_id)
+
+
+@app.get("/api/evidence/{evidence_id}")
+def get_evidence_endpoint(evidence_id: str):
+    from backend.evidence_store import get_evidence, verify_evidence
+    from backend.database import SessionLocal
+    db = SessionLocal()
+    try:
+        rec = get_evidence(evidence_id, db=db)
+        if not rec:
+            raise HTTPException(status_code=404, detail="Evidence not found")
+        out = rec.to_dict(include_excerpt=True)
+        out["verification"] = verify_evidence(evidence_id, db=db)
+        return out
+    finally:
+        db.close()
+
+
+@app.get("/api/tools/capabilities")
+def get_tools_capabilities(project: str = Query("default"), platform: str = Query("all")):
+    from backend.tool_catalog import list_capabilities, capabilities_for_platform
+    from backend.tool_provisioner import probe
+    ids = capabilities_for_platform(platform)
+    statuses = {}
+    for cid in ids:
+        r = probe(cid, project=project)
+        statuses[cid] = {"status": r.get("status"), "binary": r.get("binary"),
+                         "version": r.get("version"), "source": r.get("source")}
+    return {"platform": platform, "total": len(ids), "statuses": statuses,
+            "catalog": list_capabilities(platform if platform != "all" else None)}
+
+
+@app.get("/api/engagements/{campaign_id}/report/sarif")
+def get_engagement_sarif(campaign_id: str, project: str = Query("default")):
+    from backend.domain_report import build_sarif_multidomain
+    return build_sarif_multidomain(project)
+
+
+@app.get("/api/engagements/{campaign_id}/report/markdown")
+def get_engagement_markdown(campaign_id: str, project: str = Query("default")):
+    from backend.domain_report import build_markdown_multidomain
+    return PlainTextResponse(build_markdown_multidomain(project), media_type="text/markdown")

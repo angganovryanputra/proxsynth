@@ -85,6 +85,52 @@ def validate_ground_truth_log(db: SessionLocal, project: str, log_id: Optional[i
     return log_entry
 
 
+def validate_ground_truth_evidence(db: SessionLocal, project: str, evidence_id: Optional[str]) -> Any:
+    """Validates that a non-HTTP finding's evidence_id exists and its hash still matches."""
+    from backend.database import EvidenceRecord
+    from backend.evidence_store import verify_evidence
+
+    if not evidence_id:
+        raise GroundTruthValidationError(
+            "ANTI_HALLUCINATION_GATE_REJECTED: A verified evidence_id is required for non-HTTP findings."
+        )
+    rec = db.query(EvidenceRecord).filter(EvidenceRecord.evidence_id == evidence_id).first()
+    if not rec:
+        raise GroundTruthValidationError(
+            f"ANTI_HALLUCINATION_GATE_REJECTED: EvidenceRecord '{evidence_id}' does not exist.",
+            log_id=None,
+        )
+    clean_proj = (project or "default").strip().lower()
+    if clean_proj not in ("all", "*", "any", "global") and rec.project != clean_proj:
+        raise GroundTruthValidationError(
+            f"ANTI_HALLUCINATION_GATE_REJECTED: Evidence '{evidence_id}' belongs to project '{rec.project}', "
+            f"which does not match active project '{clean_proj}'."
+        )
+    check = verify_evidence(evidence_id, db=db)
+    if not check.get("valid"):
+        raise GroundTruthValidationError(
+            f"ANTI_HALLUCINATION_GATE_REJECTED: Evidence '{evidence_id}' failed hash verification "
+            f"({check.get('reason')})."
+        )
+    return rec
+
+
+def validate_ground_truth(
+    db: SessionLocal,
+    project: str,
+    log_id: Optional[int] = None,
+    evidence_id: Optional[str] = None,
+) -> Any:
+    """Accepts either ground-truth HTTP traffic (log_id) or a hash-verified EvidenceRecord."""
+    if log_id:
+        return validate_ground_truth_log(db, project, log_id)
+    if evidence_id:
+        return validate_ground_truth_evidence(db, project, evidence_id)
+    raise GroundTruthValidationError(
+        "ANTI_HALLUCINATION_GATE_REJECTED: Provide a valid ground-truth log_id (HTTP) or evidence_id (hash-verified evidence)."
+    )
+
+
 # Session State Scope Management
 _active_project: Optional[str] = None
 _active_write_project: Optional[str] = None
