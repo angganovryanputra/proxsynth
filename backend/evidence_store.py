@@ -32,6 +32,50 @@ def _clean_name(name: str) -> str:
     return safe[:120]
 
 
+_DRIVE_RE = re.compile(r"^[A-Za-z]:")
+
+
+def is_safe_evidence_path(path_str: Any, project: Optional[str] = None, require_relative: bool = False):
+    """Confines a stored/imported evidence path to the configured evidence root.
+
+    Returns ``(True, resolved_path_str)`` when safe, or ``(False, reason)`` when the
+    path is absolute/drive/UNC (when ``require_relative`` is set), contains ``..``,
+    or resolves outside ``EVIDENCE_ROOT`` (and the project's evidence subdirectory
+    when ``project`` is supplied).
+    """
+    if not path_str or not isinstance(path_str, str):
+        return False, "empty_path"
+    raw = path_str.strip()
+    if not raw or "\x00" in raw:
+        return False, "invalid_path"
+    if _DRIVE_RE.match(raw) or raw.startswith(("\\\\", "//")):
+        if require_relative:
+            return False, "absolute_or_drive_path_rejected"
+    p = Path(raw)
+    if any(part == ".." for part in p.parts):
+        return False, "path_traversal_rejected"
+    if require_relative and p.is_absolute():
+        return False, "absolute_or_drive_path_rejected"
+    root = EVIDENCE_ROOT.resolve()
+    if not p.is_absolute():
+        p = root / p
+    try:
+        resolved = p.resolve(strict=False)
+    except Exception:
+        return False, "unresolvable_path"
+    try:
+        resolved.relative_to(root)
+    except ValueError:
+        return False, "outside_evidence_root_rejected"
+    if project:
+        proj_root = (root / _clean_name(project)).resolve()
+        try:
+            resolved.relative_to(proj_root)
+        except ValueError:
+            return False, "outside_project_evidence_dir_rejected"
+    return True, str(resolved)
+
+
 def _max_bytes() -> int:
     try:
         return int(float(os.getenv("PROXSYNTH_EVIDENCE_MAX_MB", str(_DEFAULT_MAX_MB))) * 1024 * 1024)
@@ -169,10 +213,23 @@ def verify_evidence(evidence_id: str, db=None) -> Dict[str, Any]:
         return {"valid": False, "reason": "EVIDENCE_NOT_FOUND", "evidence_id": evidence_id}
     computed = ""
     try:
-        p = Path(rec.path)
-        if p.exists() and p.is_file():
-            computed = sha256_file(str(p))
-        elif rec.raw_excerpt:
+        if rec.path:
+            safe_path, resolved = is_safe_evidence_path(rec.path)
+            if not safe_path:
+                # Defense in depth: never read files outside the evidence root.
+                return {
+                    "valid": False,
+                    "reason": f"EVIDENCE_PATH_OUTSIDE_ROOT: {resolved}",
+                    "evidence_id": evidence_id,
+                    "sha256": rec.sha256,
+                    "computed": "",
+                    "kind": rec.kind,
+                    "platform": rec.platform,
+                }
+            p = Path(resolved)
+            if p.exists() and p.is_file():
+                computed = sha256_file(str(p))
+        if not computed and rec.raw_excerpt:
             computed = sha256_bytes(rec.raw_excerpt.encode("utf-8", errors="replace"))
     except Exception as ex:
         return {"valid": False, "reason": f"EVIDENCE_READ_ERROR: {ex}", "evidence_id": evidence_id}

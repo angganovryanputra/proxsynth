@@ -16,6 +16,9 @@ import ssl
 import datetime
 import warnings
 import re
+import struct
+import hashlib
+import tempfile
 
 warnings.filterwarnings("ignore", message=r".*eof_received.*")
 import ipaddress
@@ -217,6 +220,12 @@ def get_ssl_context_for_host(hostname: str) -> ssl.SSLContext:
 
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.load_cert_chain(cert_path, key_path)
+    # HTTP/2 ALPN readiness: explicitly advertise HTTP/1.1 only so clients fall back cleanly
+    # instead of upgrading to h2 (which would require HTTP/2 framing in the MITM loop).
+    try:
+        ctx.set_alpn_protocols(["http/1.1"])
+    except Exception:
+        pass
     if len(_cert_cache) >= _MAX_CERT_CACHE:
         _cert_cache.popitem(last=False)
     _cert_cache[clean_host] = ctx
@@ -373,6 +382,584 @@ def _get_active_auth_headers_for_host(host: str, project: str) -> Dict[str, str]
         if state_data.get("bearer_token"):
             headers["Authorization"] = f"Bearer {state_data['bearer_token']}"
     return headers
+
+
+
+# ---------------------------------------------------------------------------
+# Per-project mTLS client certificate (encrypted at rest) + protocol helpers
+# ---------------------------------------------------------------------------
+
+_mtls_verify_cache: Dict[str, Tuple[str, ssl.SSLContext]] = {}
+
+
+def _cleanup_stale_mtls_files() -> int:
+    """Removes any legacy plaintext client cert/key files left under .proxsynth_ca/mtls."""
+    removed = 0
+    try:
+        mtls_dir = os.path.join(get_ca_dir(), "mtls")
+        if not os.path.isdir(mtls_dir):
+            return 0
+        for name in os.listdir(mtls_dir):
+            if not (name.endswith(".client.key") or name.endswith(".client.crt")):
+                continue
+            try:
+                os.unlink(os.path.join(mtls_dir, name))
+                removed += 1
+            except Exception:
+                pass
+    except Exception:
+        pass
+    return removed
+
+
+def _get_project_ssl_verify(project_name: str):
+    """Returns an SSLContext loaded with the project's mTLS client cert/key,
+    or False (legacy verify-off behavior) when no client cert is configured.
+
+    The decrypted cert/key are materialized only inside a short-lived temporary
+    directory, loaded into memory by ``SSLContext.load_cert_chain`` and removed
+    immediately afterwards — plaintext keys are never persisted on disk.
+    """
+    proj = (project_name or "default").strip().lower()
+    db = SessionLocal()
+    try:
+        p = db.query(Project).filter(Project.name == proj).first()
+        cert_enc = getattr(p, "client_cert_enc", "") if p is not None else ""
+        key_enc = getattr(p, "client_key_enc", "") if p is not None else ""
+    except Exception:
+        cert_enc = key_enc = ""
+    finally:
+        db.close()
+    if not cert_enc or not key_enc:
+        return False
+    # Clean any stale plaintext artifacts from older versions before proceeding.
+    _cleanup_stale_mtls_files()
+    cache_key = hashlib.sha256((cert_enc + "|" + key_enc).encode("utf-8", errors="replace")).hexdigest()
+    cached = _mtls_verify_cache.get(proj)
+    if cached and cached[0] == cache_key:
+        return cached[1]
+    try:
+        from backend.security_utils import decrypt_secret
+        cert_pem = decrypt_secret(cert_enc)
+        key_pem = decrypt_secret(key_enc)
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        with tempfile.TemporaryDirectory(prefix="proxsynth-mtls-") as tmpdir:
+            cert_file = os.path.join(tmpdir, "client.crt")
+            key_file = os.path.join(tmpdir, "client.key")
+            try:
+                with open(cert_file, "w", encoding="utf-8") as f:
+                    f.write(cert_pem if cert_pem.endswith("\n") else cert_pem + "\n")
+                with open(key_file, "w", encoding="utf-8") as f:
+                    f.write(key_pem if key_pem.endswith("\n") else key_pem + "\n")
+                try:
+                    os.chmod(key_file, 0o600)
+                except Exception:
+                    pass
+                ctx.load_cert_chain(cert_file, key_file)
+            finally:
+                # Wipe best-effort then let TemporaryDirectory delete both files immediately.
+                try:
+                    if os.path.exists(key_file):
+                        with open(key_file, "wb") as wf:
+                            wf.write(b"\x00" * os.path.getsize(key_file))
+                except Exception:
+                    pass
+                for _p in (key_file, cert_file):
+                    try:
+                        if os.path.exists(_p):
+                            os.unlink(_p)
+                    except Exception:
+                        pass
+        _mtls_verify_cache[proj] = (cache_key, ctx)
+        return ctx
+    except Exception:
+        return False
+
+
+def _proxy_transport_kwargs(project_name: str) -> Dict[str, Any]:
+    upstream_p = _get_upstream_proxy(project_name)
+    kwargs: Dict[str, Any] = {"proxy": upstream_p} if upstream_p else {"proxy": None, "trust_env": False}
+    kwargs["verify"] = _get_project_ssl_verify(project_name)
+    return kwargs
+
+
+def _wants_sse(headers: Dict[str, str]) -> bool:
+    accept = ""
+    for k, v in (headers or {}).items():
+        if k.lower() == "accept":
+            accept += " " + str(v).lower()
+    return "text/event-stream" in accept
+
+
+def _is_grpc_headers(headers: Any) -> bool:
+    try:
+        items = headers.items() if hasattr(headers, "items") else []
+        for k, v in items:
+            if str(k).lower() == "content-type" and "application/grpc" in str(v).lower():
+                return True
+    except Exception:
+        pass
+    return False
+
+
+_ws_interceptors: List[Any] = []
+
+
+def register_ws_interceptor(fn) -> None:
+    """Registers an optional callback for WebSocket frame inspection/interception.
+
+    Callback receives a dict: {url, direction, opcode, payload, fin, raw}
+    and may return None (pass through), {"action": "drop"}, or
+    {"action": "modify", "payload": "..."} (text frames only).
+    """
+    if fn not in _ws_interceptors:
+        _ws_interceptors.append(fn)
+
+
+def clear_ws_interceptors() -> None:
+    _ws_interceptors.clear()
+
+
+_WS_OPCODE_NAMES = {0x0: "CONT", 0x1: "TEXT", 0x2: "BINARY", 0x8: "CLOSE", 0x9: "PING", 0xA: "PONG"}
+
+
+def _encode_ws_frame(opcode: int, payload: bytes, masked: bool) -> bytes:
+    head = bytearray()
+    head.append(0x80 | (opcode & 0x0F))
+    length = len(payload)
+    mask_bit = 0x80 if masked else 0
+    if length < 126:
+        head.append(mask_bit | length)
+    elif length < 65536:
+        head.append(mask_bit | 126)
+        head += struct.pack("!H", length)
+    else:
+        head.append(mask_bit | 127)
+        head += struct.pack("!Q", length)
+    if masked:
+        mask = os.urandom(4)
+        head += mask
+        payload = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+    return bytes(head) + payload
+
+
+async def _read_ws_frame(reader: asyncio.StreamReader):
+    """Reads one WebSocket frame, returning raw bytes + decoded payload."""
+    try:
+        head = await reader.readexactly(2)
+    except Exception:
+        return None
+    raw = bytearray(head)
+    b1, b2 = head[0], head[1]
+    fin = bool(b1 & 0x80)
+    opcode = b1 & 0x0F
+    masked = bool(b2 & 0x80)
+    length = b2 & 0x7F
+    try:
+        if length == 126:
+            ext = await reader.readexactly(2)
+            raw += ext
+            length = struct.unpack("!H", ext)[0]
+        elif length == 127:
+            ext = await reader.readexactly(8)
+            raw += ext
+            length = struct.unpack("!Q", ext)[0]
+        if length > 16 * 1024 * 1024:
+            return None
+        mask_key = b""
+        if masked:
+            mask_key = await reader.readexactly(4)
+            raw += mask_key
+        payload_raw = await reader.readexactly(length) if length else b""
+        raw += payload_raw
+    except Exception:
+        return None
+    if masked and mask_key:
+        payload = bytes(payload_raw[i] ^ mask_key[i % 4] for i in range(len(payload_raw)))
+    else:
+        payload = bytes(payload_raw)
+    return {
+        "fin": fin, "opcode": opcode, "masked": masked, "length": length,
+        "payload_bytes": payload, "raw": bytes(raw),
+        "opcode_name": _WS_OPCODE_NAMES.get(opcode, f"OP_{opcode}"),
+    }
+
+
+def _apply_ws_interceptors(frame: Dict[str, Any], direction: str, url: str) -> Any:
+    for fn in list(_ws_interceptors):
+        try:
+            res = fn({
+                "url": url, "direction": direction, "opcode": frame.get("opcode_name"),
+                "payload": frame["payload_bytes"].decode("utf-8", errors="replace"),
+                "fin": frame.get("fin"), "raw": frame.get("raw"),
+            })
+            if not res:
+                continue
+            if res.get("action") == "drop":
+                return None
+            if res.get("action") == "modify" and res.get("payload") is not None:
+                new_payload = str(res.get("payload")).encode("utf-8")
+                frame["payload_bytes"] = new_payload
+                frame["raw"] = _encode_ws_frame(frame.get("opcode", 1), new_payload, masked=(direction == "CLIENT_TO_SERVER"))
+                return frame
+        except Exception:
+            continue
+    return frame
+
+
+async def _persist_ws_frame(project: str, url: str, direction: str, opcode: str, payload: str) -> Any:
+    """Logs a WebSocket frame via backend API (broadcasts WS_FRAME) or direct SQLite fallback."""
+    backend_url = os.getenv("PROXSYNTH_BACKEND_URL", "http://127.0.0.1:8000").rstrip("/")
+    try:
+        async with httpx.AsyncClient(timeout=0.25, proxy=None, trust_env=False) as client:
+            resp = await client.post(f"{backend_url}/api/ws-frames", json={
+                "project": project, "url": url, "direction": direction,
+                "opcode": opcode, "payload": payload[:65536],
+            })
+            if resp.status_code == 200:
+                return resp.json()
+    except Exception:
+        pass
+    try:
+        from backend.ws_manager import record_ws_frame
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(
+            None, lambda: record_ws_frame(project=project, url=url, direction=direction, opcode=opcode, payload=payload)
+        )
+    except Exception:
+        return None
+
+
+async def _relay_websocket(
+    client_reader: asyncio.StreamReader,
+    client_writer: asyncio.StreamWriter,
+    server_reader: asyncio.StreamReader,
+    server_writer: asyncio.StreamWriter,
+    url: str,
+    project: str,
+    agent: str = "primary_agent",
+) -> int:
+    """Bidirectional WebSocket frame relay with logging + optional intercept hook."""
+    frame_count = 0
+
+    async def pump(src_reader, dst_writer, direction):
+        nonlocal frame_count
+        try:
+            while True:
+                frame = await _read_ws_frame(src_reader)
+                if frame is None:
+                    break
+                try:
+                    intercepted = _apply_ws_interceptors(frame, direction, url)
+                except Exception:
+                    intercepted = frame
+                if intercepted is None:
+                    continue  # dropped by optional intercept hook
+                frame = intercepted
+                try:
+                    dst_writer.write(frame["raw"])
+                    await dst_writer.drain()
+                except Exception:
+                    break
+                frame_count += 1
+                try:
+                    payload_text = frame["payload_bytes"].decode("utf-8", errors="replace")
+                except Exception:
+                    payload_text = ""
+                await _persist_ws_frame(project, url, direction, frame.get("opcode_name", "TEXT"), payload_text)
+                if frame.get("opcode") == 0x8:  # CLOSE
+                    break
+        except Exception:
+            pass
+        finally:
+            try:
+                dst_writer.close()
+            except Exception:
+                pass
+
+    await asyncio.gather(
+        pump(client_reader, server_writer, "CLIENT_TO_SERVER"),
+        pump(server_reader, client_writer, "SERVER_TO_CLIENT"),
+        return_exceptions=True,
+    )
+    return frame_count
+
+
+async def _handle_ws_upgrade_plain(
+    client_reader: asyncio.StreamReader,
+    client_writer: asyncio.StreamWriter,
+    dest_host: str,
+    dest_port: int,
+    sub_path: str,
+    sub_headers: Dict[str, str],
+    url: str,
+    project: str,
+    agent: str,
+) -> bool:
+    """Performs a plain ws:// handshake relay through the forward proxy."""
+    try:
+        up_reader, up_writer = await asyncio.open_connection(dest_host, dest_port)
+    except Exception:
+        try:
+            client_writer.write(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            await client_writer.drain()
+            client_writer.close()
+        except Exception:
+            pass
+        return True
+    try:
+        req_lines = [f"GET {sub_path} HTTP/1.1"]
+        for k, v in sub_headers.items():
+            if k.lower() in ("proxy-connection", "proxy-authorization"):
+                continue
+            req_lines.append(f"{k}: {v}")
+        up_writer.write(("\r\n".join(req_lines) + "\r\n\r\n").encode("utf-8", errors="replace"))
+        await up_writer.drain()
+        # Relay upstream handshake response headers to client.
+        status_line = await up_reader.readline()
+        if not status_line:
+            client_writer.write(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            await client_writer.drain()
+            up_writer.close(); client_writer.close()
+            return True
+        resp_head = bytearray(status_line)
+        while True:
+            hline = await up_reader.readline()
+            if not hline:
+                break
+            resp_head += hline
+            if hline in (b"\r\n", b"\n"):
+                break
+        client_writer.write(bytes(resp_head))
+        await client_writer.drain()
+        status_code = 101
+        try:
+            parts = status_line.decode("utf-8", errors="replace").split()
+            if len(parts) >= 2 and parts[1].isdigit():
+                status_code = int(parts[1])
+        except Exception:
+            pass
+        await _dispatch_log({
+            "project": project, "agent_id": agent, "source": "FORWARD_PROXY",
+            "method": "GET", "url": url, "host": dest_host, "path": sub_path,
+            "status_code": status_code, "duration_ms": 0,
+            "request_headers": sub_headers, "request_body": "",
+            "response_headers": {"Upgrade": "websocket", "X-Proxsynth-Protocol": "WS"},
+            "response_body": f"<WebSocket upgrade status={status_code}>",
+            "reasoning": f"[PROTOCOL: WS] WebSocket MITM relay established for {sub_path}",
+        })
+        if status_code != 101:
+            up_writer.close()
+            client_writer.close()
+            return True
+        await _relay_websocket(client_reader, client_writer, up_reader, up_writer, url, project, agent)
+    except Exception:
+        try:
+            up_writer.close()
+        except Exception:
+            pass
+        try:
+            client_writer.close()
+        except Exception:
+            pass
+    return True
+
+
+async def _handle_ws_upgrade_tls(
+    tls_reader: asyncio.StreamReader,
+    tls_writer: asyncio.StreamWriter,
+    dest_host: str,
+    dest_port: int,
+    sub_path: str,
+    sub_headers: Dict[str, str],
+    url: str,
+    project: str,
+    agent: str,
+) -> bool:
+    """Performs a wss:// handshake relay inside the decrypted TLS session."""
+    try:
+        up_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        up_ctx.check_hostname = False
+        up_ctx.verify_mode = ssl.CERT_NONE
+        verify_ctx = _get_project_ssl_verify(project)
+        if isinstance(verify_ctx, ssl.SSLContext):
+            up_ctx = verify_ctx
+        up_reader, up_writer = await asyncio.open_connection(dest_host, dest_port, ssl=up_ctx, server_hostname=dest_host)
+    except Exception:
+        try:
+            tls_writer.write(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            await tls_writer.drain()
+        except Exception:
+            pass
+        return True
+    try:
+        req_lines = [f"GET {sub_path} HTTP/1.1"]
+        for k, v in sub_headers.items():
+            if k.lower() in ("proxy-connection", "proxy-authorization"):
+                continue
+            req_lines.append(f"{k}: {v}")
+        up_writer.write(("\r\n".join(req_lines) + "\r\n\r\n").encode("utf-8", errors="replace"))
+        await up_writer.drain()
+        status_line = await up_reader.readline()
+        if not status_line:
+            tls_writer.write(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            await tls_writer.drain()
+            up_writer.close(); return True
+        resp_head = bytearray(status_line)
+        while True:
+            hline = await up_reader.readline()
+            if not hline:
+                break
+            resp_head += hline
+            if hline in (b"\r\n", b"\n"):
+                break
+        tls_writer.write(bytes(resp_head))
+        await tls_writer.drain()
+        status_code = 101
+        try:
+            parts = status_line.decode("utf-8", errors="replace").split()
+            if len(parts) >= 2 and parts[1].isdigit():
+                status_code = int(parts[1])
+        except Exception:
+            pass
+        await _dispatch_log({
+            "project": project, "agent_id": agent, "source": "FORWARD_PROXY",
+            "method": "GET", "url": url, "host": dest_host, "path": sub_path,
+            "status_code": status_code, "duration_ms": 0,
+            "request_headers": sub_headers, "request_body": "",
+            "response_headers": {"Upgrade": "websocket", "X-Proxsynth-Protocol": "WSS"},
+            "response_body": f"<WebSocket upgrade status={status_code}>",
+            "reasoning": f"[PROTOCOL: WSS] WebSocket MITM relay established for {sub_path}",
+        })
+        if status_code != 101:
+            up_writer.close()
+            return True
+        await _relay_websocket(tls_reader, tls_writer, up_reader, up_writer, url, project, agent)
+    except Exception:
+        try:
+            up_writer.close()
+        except Exception:
+            pass
+    return True
+
+
+async def _proxy_sse_and_log(
+    writer,
+    method: str,
+    full_url: str,
+    fwd_headers: Dict[str, str],
+    body_text: str,
+    project: str,
+    host: str,
+    path: str,
+    agent: str,
+) -> bool:
+    """Streams an SSE response chunk-by-chunk to the client (no buffering deadlock
+    or size truncation) and logs a safe summary/events list. Returns True when handled."""
+    start_t = time.time()
+    kwargs = _proxy_transport_kwargs(project)
+    try:
+        async with httpx.AsyncClient(
+            follow_redirects=False, timeout=httpx.Timeout(30.0, read=600.0), **kwargs
+        ) as client:
+            req = client.build_request(
+                method=method, url=full_url, headers=fwd_headers,
+                content=body_text.encode("utf-8") if body_text else None,
+            )
+            resp = await client.send(req, stream=True)
+            status_code = resp.status_code
+            res_headers = dict(resp.headers)
+            ct = str(resp.headers.get("content-type") or "").lower()
+            is_event_stream = "text/event-stream" in ct
+            if not is_event_stream:
+                content = await resp.aread()
+                await resp.aclose()
+                try:
+                    res_body_text = content.decode("utf-8", errors="replace")
+                except Exception:
+                    res_body_text = f"<Binary response: {len(content)} bytes>"
+                reason = "OK" if status_code == 200 else "Response"
+                writer.write(f"HTTP/1.1 {status_code} {reason}\r\n".encode("utf-8"))
+                for hk, hv in res_headers.items():
+                    if hk.lower() not in ("transfer-encoding", "content-length", "content-encoding"):
+                        writer.write(f"{hk}: {hv}\r\n".encode("utf-8"))
+                writer.write(f"Content-Length: {len(content)}\r\n\r\n".encode("utf-8"))
+                writer.write(content)
+                await writer.drain()
+                duration_ms = int((time.time() - start_t) * 1000)
+                await _dispatch_log({
+                    "project": project, "agent_id": agent, "source": "FORWARD_PROXY",
+                    "method": method, "url": full_url, "host": host, "path": path,
+                    "status_code": status_code, "duration_ms": duration_ms,
+                    "request_headers": fwd_headers, "request_body": body_text,
+                    "response_headers": res_headers, "response_body": res_body_text,
+                    "reasoning": f"[Auto-Captured from Script via Proxsynth Proxy] {method} {path}",
+                })
+                return True
+            # Streaming SSE pass-through
+            res_headers["X-Proxsynth-Protocol"] = "SSE"
+            reason = "OK" if status_code == 200 else "Response"
+            writer.write(f"HTTP/1.1 {status_code} {reason}\r\n".encode("utf-8"))
+            for hk, hv in res_headers.items():
+                if hk.lower() not in ("transfer-encoding", "content-length", "content-encoding", "connection"):
+                    writer.write(f"{hk}: {hv}\r\n".encode("utf-8"))
+            writer.write(b"Connection: close\r\n\r\n")
+            await writer.drain()
+            events = []
+            collected = bytearray()
+            MAX_BYTES = 512 * 1024
+            MAX_EVENTS = 200
+            buf = ""
+            async for chunk in resp.aiter_bytes():
+                if not chunk:
+                    continue
+                try:
+                    writer.write(chunk)
+                    await writer.drain()
+                except Exception:
+                    break
+                if len(collected) < MAX_BYTES:
+                    take = chunk[: MAX_BYTES - len(collected)]
+                    collected += take
+                    try:
+                        buf += take.decode("utf-8", errors="replace")
+                    except Exception:
+                        pass
+                    while len(events) < MAX_EVENTS:
+                        idx = buf.find("\n\n")
+                        idx2 = buf.find("\r\n\r\n")
+                        if idx2 != -1 and (idx == -1 or idx2 < idx):
+                            sep, cut = "\r\n\r\n", idx2 + 4
+                        elif idx != -1:
+                            sep, cut = "\n\n", idx + 2
+                        else:
+                            break
+                        ev = buf[: idx if sep == "\n\n" else idx2].strip()
+                        buf = buf[cut:]
+                        if ev:
+                            events.append(ev[:4000])
+            try:
+                await resp.aclose()
+            except Exception:
+                pass
+            summary = "\n\n".join(events)
+            if not summary and collected:
+                summary = collected.decode("utf-8", errors="replace")
+            summary = summary[:20000]
+            duration_ms = int((time.time() - start_t) * 1000)
+            await _dispatch_log({
+                "project": project, "agent_id": agent, "source": "FORWARD_PROXY",
+                "method": method, "url": full_url, "host": host, "path": path,
+                "status_code": status_code, "duration_ms": duration_ms,
+                "request_headers": fwd_headers, "request_body": body_text,
+                "response_headers": res_headers, "response_body": summary,
+                "reasoning": f"[PROTOCOL: SSE] Streamed {len(events)} event(s), {len(collected)} byte(s) captured for {path}",
+            })
+            return True
+    except Exception:
+        return False
 
 
 async def _dispatch_log(log_payload: Dict[str, Any]):
@@ -708,6 +1295,15 @@ async def _handle_decrypted_tls_session(
                 })
                 break
 
+            # WebSocket over wss:// MITM relay
+            _is_ws_upgrade = str(sub_headers.get("Upgrade") or sub_headers.get("upgrade") or "").lower() == "websocket"
+            if _is_ws_upgrade:
+                await _handle_ws_upgrade_tls(
+                    tls_reader, tls_writer, dest_host, dest_port, sub_path, sub_headers,
+                    full_url, target_project, target_agent,
+                )
+                break
+
             # Auto-Inject Active Session Cookies & Auth Headers
             active_cookies = _get_active_cookies_for_host(dest_host, target_project)
             active_auth = _get_active_auth_headers_for_host(dest_host, target_project)
@@ -775,6 +1371,16 @@ async def _handle_decrypted_tls_session(
             res_body_text = ""
             res_bytes = b""
 
+            if not is_mocked and _wants_sse(fwd_headers):
+                _sse_done = await _proxy_sse_and_log(
+                    tls_writer, sub_method, full_url, fwd_headers, body_text,
+                    target_project, dest_host, sub_path, target_agent,
+                )
+                if _sse_done:
+                    if sub_headers.get("Connection", "").lower() == "close":
+                        break
+                    continue
+
             if is_mocked and mock_res:
                 status_code = mock_res.get("status_code", 200)
                 res_headers = dict(mock_res.get("headers", {}))
@@ -797,7 +1403,7 @@ async def _handle_decrypted_tls_session(
                     proxy_kwargs = {"proxy": upstream_p} if upstream_p else {"proxy": None, "trust_env": False}
 
                     try:
-                        async with httpx.AsyncClient(verify=False, follow_redirects=False, timeout=30.0, **proxy_kwargs) as client:
+                        async with httpx.AsyncClient(verify=_get_project_ssl_verify(target_project), follow_redirects=False, timeout=30.0, **proxy_kwargs) as client:
                             resp = await client.request(
                                 method=sub_method,
                                 url=full_url,
@@ -824,7 +1430,7 @@ async def _handle_decrypted_tls_session(
                                         await handle_rate_limit(status_code, res_headers, domain=target_domain)
                                     healed_headers = dict(fwd_headers)
                                     healed_headers.update(generate_evasion_headers(target_domain))
-                                    async with httpx.AsyncClient(verify=False, follow_redirects=False, timeout=30.0, **proxy_kwargs) as retry_client:
+                                    async with httpx.AsyncClient(verify=_get_project_ssl_verify(target_project), follow_redirects=False, timeout=30.0, **proxy_kwargs) as retry_client:
                                         retry_resp = await retry_client.request(
                                             method=sub_method,
                                             url=full_url,
@@ -858,7 +1464,7 @@ async def _handle_decrypted_tls_session(
                                             for k_c, v_c in new_cookies.items():
                                                 c_parts.append(f"{k_c}={v_c}")
                                             refreshed_headers["Cookie"] = "; ".join(c_parts)
-                                        async with httpx.AsyncClient(verify=False, follow_redirects=False, timeout=30.0, **proxy_kwargs) as reauth_client:
+                                        async with httpx.AsyncClient(verify=_get_project_ssl_verify(target_project), follow_redirects=False, timeout=30.0, **proxy_kwargs) as reauth_client:
                                             reauth_resp = await reauth_client.request(
                                                 method=sub_method if "sub_method" in locals() else method,
                                                 url=full_url,
@@ -881,13 +1487,23 @@ async def _handle_decrypted_tls_session(
                         res_body_text = f"Target Connection Error: {str(ex)}"
                         res_bytes = res_body_text.encode("utf-8")
 
+            # gRPC detection & tagging (preserve trailers/status headers)
+            _is_grpc = _is_grpc_headers(fwd_headers) or _is_grpc_headers(res_headers)
+            if _is_grpc:
+                res_headers["X-Proxsynth-Protocol"] = "GRPC"
+                _grpc_summary = f"<gRPC response status={res_headers.get('grpc-status', res_headers.get('Grpc-Status', '?'))} bytes={len(res_bytes)}>"
             # Apply Interception Response Modification Rules
             try:
                 from backend.interception_engine import apply_response_rules
-                status_code, res_headers, res_body_text = apply_response_rules(
-                    status_code, res_headers, res_body_text, full_url, target_project
+                _new_status, res_headers, _mod_body = apply_response_rules(
+                    status_code, res_headers, res_body_text if not _is_grpc else _grpc_summary, full_url, target_project
                 )
-                res_bytes = res_body_text.encode("utf-8")
+                status_code = _new_status
+                if _is_grpc:
+                    res_body_text = _grpc_summary
+                elif _mod_body != res_body_text:
+                    res_body_text = _mod_body
+                    res_bytes = res_body_text.encode("utf-8")
             except Exception:
                 pass
 
@@ -925,7 +1541,7 @@ async def _handle_decrypted_tls_session(
                 "request_body": body_text,
                 "response_headers": res_headers,
                 "response_body": res_body_text,
-                "reasoning": f"[Auto-Captured from Script via Proxsynth Proxy] {sub_method} {sub_path}"
+                "reasoning": ("[PROTOCOL: GRPC] " if _is_grpc else "") + f"[Auto-Captured from Script via Proxsynth Proxy] {sub_method} {sub_path}"
             })
 
             # Break connection if client requested close
@@ -1180,6 +1796,15 @@ async def _handle_client_connection(reader: asyncio.StreamReader, writer: asynci
             })
             return
 
+        # WebSocket over ws:// MITM relay
+        _is_ws_upgrade = str(headers.get("Upgrade") or headers.get("upgrade") or "").lower() == "websocket"
+        if _is_ws_upgrade:
+            await _handle_ws_upgrade_plain(
+                reader, writer, clean_target_host, target_p, target_path, headers,
+                full_url, target_project, target_agent,
+            )
+            return
+
         # Auto-Inject Active Session Cookies & Auth Headers
         active_cookies = _get_active_cookies_for_host(target_host, target_project)
         active_auth = _get_active_auth_headers_for_host(target_host, target_project)
@@ -1247,6 +1872,18 @@ async def _handle_client_connection(reader: asyncio.StreamReader, writer: asynci
         res_body_text = ""
         res_bytes = b""
 
+        if not is_mocked and _wants_sse(fwd_headers):
+            _sse_done = await _proxy_sse_and_log(
+                writer, method, full_url, fwd_headers, body_text,
+                target_project, target_host, target_path, target_agent,
+            )
+            if _sse_done:
+                try:
+                    writer.close()
+                except Exception:
+                    pass
+                return
+
         if is_mocked and mock_res:
             status_code = mock_res.get("status_code", 200)
             res_headers = dict(mock_res.get("headers", {}))
@@ -1269,7 +1906,7 @@ async def _handle_client_connection(reader: asyncio.StreamReader, writer: asynci
                 proxy_kwargs = {"proxy": upstream_p} if upstream_p else {"proxy": None, "trust_env": False}
 
                 try:
-                    async with httpx.AsyncClient(verify=False, follow_redirects=False, timeout=30.0, **proxy_kwargs) as client:
+                    async with httpx.AsyncClient(verify=_get_project_ssl_verify(target_project), follow_redirects=False, timeout=30.0, **proxy_kwargs) as client:
                         res = await client.request(
                             method=method,
                             url=full_url,
@@ -1296,7 +1933,7 @@ async def _handle_client_connection(reader: asyncio.StreamReader, writer: asynci
                                     await handle_rate_limit(status_code, res_headers, domain=target_domain)
                                 healed_headers = dict(fwd_headers)
                                 healed_headers.update(generate_evasion_headers(target_domain))
-                                async with httpx.AsyncClient(verify=False, follow_redirects=False, timeout=30.0, **proxy_kwargs) as retry_client:
+                                async with httpx.AsyncClient(verify=_get_project_ssl_verify(target_project), follow_redirects=False, timeout=30.0, **proxy_kwargs) as retry_client:
                                     retry_resp = await retry_client.request(
                                         method=method,
                                         url=full_url,
@@ -1331,7 +1968,7 @@ async def _handle_client_connection(reader: asyncio.StreamReader, writer: asynci
                                         for k_c, v_c in new_cookies.items():
                                             c_parts.append(f"{k_c}={v_c}")
                                         refreshed_headers["Cookie"] = "; ".join(c_parts)
-                                    async with httpx.AsyncClient(verify=False, follow_redirects=False, timeout=30.0, **proxy_kwargs) as reauth_client:
+                                    async with httpx.AsyncClient(verify=_get_project_ssl_verify(target_project), follow_redirects=False, timeout=30.0, **proxy_kwargs) as reauth_client:
                                         reauth_resp = await reauth_client.request(
                                             method=method,
                                             url=full_url,
@@ -1354,13 +1991,23 @@ async def _handle_client_connection(reader: asyncio.StreamReader, writer: asynci
                     res_body_text = f"Gateway Connection Error: {str(ex)}"
                     res_bytes = res_body_text.encode("utf-8")
 
+        # gRPC detection & tagging (preserve trailers/status headers)
+        _is_grpc = _is_grpc_headers(fwd_headers) or _is_grpc_headers(res_headers)
+        if _is_grpc:
+            res_headers["X-Proxsynth-Protocol"] = "GRPC"
+            _grpc_summary = f"<gRPC response status={res_headers.get('grpc-status', res_headers.get('Grpc-Status', '?'))} bytes={len(res_bytes)}>"
         # Apply Interception Response Modification Rules
         try:
             from backend.interception_engine import apply_response_rules
-            status_code, res_headers, res_body_text = apply_response_rules(
-                status_code, res_headers, res_body_text, full_url, target_project
+            _new_status, res_headers, _mod_body = apply_response_rules(
+                status_code, res_headers, res_body_text if not _is_grpc else _grpc_summary, full_url, target_project
             )
-            res_bytes = res_body_text.encode("utf-8")
+            status_code = _new_status
+            if _is_grpc:
+                res_body_text = _grpc_summary
+            elif _mod_body != res_body_text:
+                res_body_text = _mod_body
+                res_bytes = res_body_text.encode("utf-8")
         except Exception:
             pass
 
@@ -1400,7 +2047,7 @@ async def _handle_client_connection(reader: asyncio.StreamReader, writer: asynci
             "request_body": body_text,
             "response_headers": res_headers,
             "response_body": res_body_text,
-            "reasoning": f"[Auto-Captured from Script via Proxsynth Proxy] {method} {target_path}"
+            "reasoning": ("[PROTOCOL: GRPC] " if _is_grpc else "") + f"[Auto-Captured from Script via Proxsynth Proxy] {method} {target_path}"
         })
 
     except Exception:
@@ -1419,6 +2066,11 @@ async def start_forward_proxy(host: Optional[str] = None, port: Optional[int] = 
     _proxy_host = host or os.getenv("PROXSYNTH_PROXY_HOST", "127.0.0.1")
     _proxy_port = port or int(os.getenv("PROXSYNTH_PROXY_PORT", "8088"))
     os.environ["PROXSYNTH_IS_PROXY"] = "1"
+    # Startup hygiene: never keep legacy plaintext mTLS key/cert files on disk.
+    try:
+        _cleanup_stale_mtls_files()
+    except Exception:
+        pass
 
     _proxy_server = await asyncio.start_server(_handle_client_connection, _proxy_host, _proxy_port)
     _is_proxy_running = True

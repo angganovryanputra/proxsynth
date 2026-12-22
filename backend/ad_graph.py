@@ -3756,6 +3756,24 @@ def verify_acl_edge_live(
             "reason": "ACL_WRITE_CONFIRMED",
         }
 
+    # HITL approval gate for live ACL modification/verification.
+    try:
+        from backend.hitl import gate as _hitl_gate
+        _hg = _hitl_gate(
+            proj, "ad_acl_write", target_host,
+            {"src": src_s, "dst": dst_s, "relation": rel_s, "dc": dc or ""},
+            risk_level="HIGH", fixture=False,
+        )
+        if not _hg.get("approved"):
+            out = dict(base)
+            out["status"] = "PENDING_APPROVAL" if _hg.get("status") == "PENDING_APPROVAL" else "DENIED"
+            out["method"] = "hitl_gate"
+            out["reason"] = _hg.get("reason", "HITL_APPROVAL_REQUIRED")
+            out["request_id"] = _hg.get("request_id", "")
+            return out
+    except Exception:
+        pass
+
     # Live controlled LDAP add/read/restore path.
     from backend import worker_exec
 

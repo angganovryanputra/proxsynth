@@ -465,3 +465,49 @@ button:not(:disabled):active,
   contain: content;
 }
 
+
+/* ==========================================================================
+   P3.4 Token migration layer — remaps legacy hardcoded dark palette utilities
+   onto design-system tokens so existing markup inherits one theme source.
+   ========================================================================== */
+.bg-\[\#0B0F17\], .bg-\[\#0B0F17\]\/90, .bg-\[\#0B0F17\]\/80 { background-color: var(--ds-void) !important; }
+.bg-\[\#111827\], .bg-\[\#111827\]\/90, .bg-\[\#111827\]\/85, .bg-\[\#111827\]\/80 { background-color: var(--ds-raised) !important; }
+.bg-\[\#0F172A\], .bg-\[\#0D1524\] { background-color: var(--ds-raised) !important; }
+.bg-\[\#1E293B\] { background-color: var(--ds-overlay) !important; }
+.border-\[\#1E293B\], .border-\[\#1E293B\]\/40 { border-color: var(--ds-line) !important; }
+.border-\[\#334155\] { border-color: var(--ds-line-strong) !important; }
+.text-slate-200 { color: var(--ds-ink) !important; }
+.text-slate-300 { color: var(--ds-ink) !important; }
+.text-slate-400 { color: var(--ds-ink-dim) !important; }
+.text-slate-500, .text-slate-600 { color: var(--ds-ink-mute) !important; }
+.text-sky-400, .text-cyan-400 { color: var(--ds-signal) !important; }
+.text-rose-400, .text-rose-300 { color: var(--ds-confirmed) !important; }
+
+/* Glow / pulse reserved for active LIVE states only (ds-live, agent signal). */
+.glow-rose, .glow-sky, .glow-amber { box-shadow: none !important; }
+
+/* WCAG 2.2 baseline reinforcement */
+:where(a, button, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid var(--ds-signal);
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+
+/* Shell token utility classes (used by frontend/index.html shell migration) */
+.ds-bg-void { background-color: var(--ds-void) !important; }
+.ds-bg-raised { background-color: var(--ds-raised) !important; }
+.ds-bg-overlay { background-color: var(--ds-overlay) !important; }
+.ds-border-line { border-color: var(--ds-line) !important; }
+.ds-border-strong { border-color: var(--ds-line-strong) !important; }
+.ds-hover-raised:hover { background-color: var(--ds-overlay) !important; }
+.ds-hover-void:hover { background-color: var(--ds-void) !important; }
+.ds-hover-border-line:hover { border-color: var(--ds-line-strong) !important; }
+.ds-shadow-pop { box-shadow: var(--ds-shadow-pop) !important; }

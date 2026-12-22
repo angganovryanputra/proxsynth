@@ -29,7 +29,7 @@ import urllib.parse
 from sqlalchemy.orm import Session, defer
 from sqlalchemy import desc, func, or_
 
-from backend.database import init_db, get_db, HttpLog, Finding, ActiveSession, Project, AgentCommandLog, CapturedPayload, TargetAsset, TargetService, TargetEndpoint, OastEvent
+from backend.database import init_db, get_db, SessionLocal, HttpLog, Finding, ActiveSession, Project, AgentCommandLog, CapturedPayload, TargetAsset, TargetService, TargetEndpoint, OastEvent
 from backend.analyzer import analyze_traffic
 from backend.browser_handler import (
     spawn_interactive_login,
@@ -386,6 +386,8 @@ class CreateFindingRequest(BaseModel):
 class CreateProjectRequest(BaseModel):
     name: str
     description: Optional[str] = ""
+    strict_mode: Optional[bool] = True
+    lab_permissive: Optional[bool] = False
 
 
 class SetActiveProjectRequest(BaseModel):
@@ -401,6 +403,8 @@ class UpdateScopeRequest(BaseModel):
     verify_ssl: Optional[bool] = False
     delay_ms: Optional[int] = 0
     upstream_proxy: Optional[str] = ""
+    strict_mode: Optional[bool] = None
+    lab_permissive: Optional[bool] = None
 
 
 class ScopeTestRequest(BaseModel):
@@ -818,10 +822,45 @@ async def websocket_terminal_endpoint(websocket: WebSocket):
                         "timestamp": datetime.now().isoformat()
                     })
                 elif msg_type == "COMMAND_INPUT":
-                    await websocket.send_json({
-                        "type": "COMMAND_RECEIVED",
-                        "command": msg_data.get("command")
-                    })
+                    _cmd = str(msg_data.get("command") or "").strip()
+                    if _cmd.lower() in ("kill", "cancel", "abort"):
+                        _proj = str(msg_data.get("project") or "default").lower()
+                        _killed = []
+                        for _rid, _info in list(_ACTIVE_SUBPROCESSES.items()):
+                            if _info.get("project") == _proj:
+                                try:
+                                    _info["proc"].kill()
+                                    _killed.append(_rid)
+                                except Exception:
+                                    pass
+                        await websocket.send_json({"type": "COMMAND_RECEIVED", "command": _cmd, "killed": _killed})
+                    else:
+                        await websocket.send_json({
+                            "type": "COMMAND_RECEIVED",
+                            "command": _cmd
+                        })
+                elif msg_type == "ENGAGEMENT_CONTROL":
+                    from backend.engagement_orchestrator import (
+                        pause_engagement, resume_engagement, cancel_engagement, steer_engagement,
+                    )
+                    _act = str(msg_data.get("action") or "").lower()
+                    _cid = str(msg_data.get("campaign_id") or "")
+                    _res = {"status": "error", "message": "unknown action"}
+                    try:
+                        if _act == "pause":
+                            _res = pause_engagement(_cid)
+                        elif _act == "resume":
+                            _res = await resume_engagement(_cid, wait_for_completion=False)
+                        elif _act == "cancel":
+                            _res = await cancel_engagement(_cid)
+                        elif _act == "steer":
+                            _res = steer_engagement(_cid, str(msg_data.get("note") or ""),
+                                                    project=msg_data.get("project"),
+                                                    actor=str(msg_data.get("actor") or "operator"))
+                    except Exception as _ex:
+                        _res = {"status": "error", "message": str(_ex)}
+                    await websocket.send_json({"type": "ENGAGEMENT_CONTROL_RESULT", "action": _act,
+                                               "campaign_id": _cid, "result": _res})
             except Exception:
                 pass
     except WebSocketDisconnect:
@@ -867,18 +906,30 @@ async def create_project(data: CreateProjectRequest, db: Session = Depends(get_d
     if existing:
         return existing.to_dict()
 
+    lab_permissive = bool(getattr(data, "lab_permissive", False))
+    strict_mode = False if lab_permissive else bool(getattr(data, "strict_mode", True))
     new_p = Project(
         name=clean_name,
         description=data.description or "",
-        scope_enabled=False,
-        allowed_hosts=json.dumps(["*"]),
+        scope_enabled=True if strict_mode else False,
+        allowed_hosts=json.dumps([] if strict_mode else ["*"]),
         blocked_patterns=json.dumps([]),
-        allow_internal_networks=True,
-        verify_ssl=False
+        allow_internal_networks=not strict_mode,
+        verify_ssl=False,
+        strict_mode=strict_mode,
+        lab_permissive=lab_permissive,
     )
     db.add(new_p)
     db.commit()
     db.refresh(new_p)
+    try:
+        from backend.scope_policy import upsert_scope
+        from backend.audit_log import append_entry
+        upsert_scope(clean_name, strict_mode=strict_mode, default_policy="deny" if strict_mode else "allow")
+        append_entry(clean_name, "OPERATOR", "api", "PROJECT_CREATED", "project", clean_name,
+                     {"strict_mode": strict_mode, "lab_permissive": lab_permissive})
+    except Exception:
+        pass
 
     await ws_manager.broadcast({"type": "PROJECT_CREATED", "project": new_p.to_dict()})
     return new_p.to_dict()
@@ -961,9 +1012,24 @@ async def update_project_scope(name: str, req: UpdateScopeRequest, db: Session =
         proj.delay_ms = max(0, req.delay_ms)
     if req.upstream_proxy is not None:
         proj.upstream_proxy = req.upstream_proxy.strip()
+    if req.strict_mode is not None:
+        proj.strict_mode = bool(req.strict_mode)
+        proj.lab_permissive = not bool(req.strict_mode)
+    if req.lab_permissive is not None:
+        proj.lab_permissive = bool(req.lab_permissive)
     db.commit()
     db.refresh(proj)
     invalidate_scope_cache(name)
+    try:
+        from backend.scope_policy import upsert_scope
+        from backend.audit_log import append_entry
+        upsert_scope(proj.name, strict_mode=bool(getattr(proj, "strict_mode", False)),
+                     default_policy="deny" if getattr(proj, "strict_mode", False) else "allow")
+        append_entry(proj.name, "OPERATOR", "api", "SCOPE_UPDATED", "project", proj.name,
+                     {"scope_enabled": proj.scope_enabled, "allowed_hosts": req.allowed_hosts,
+                      "blocked_patterns": req.blocked_patterns, "strict_mode": bool(getattr(proj, "strict_mode", False))})
+    except Exception:
+        pass
 
     await ws_manager.broadcast({"type": "SCOPE_UPDATED", "project": proj.to_dict()})
     return proj.to_dict()
@@ -1520,7 +1586,7 @@ def list_findings(project: Optional[str] = None, db: Session = Depends(get_db)):
     if project and project.upper() != "ALL":
         proj = project.lower()
         ev_ids = [r[0] for r in db.query(EvidenceRecord.evidence_id).filter(EvidenceRecord.project == proj).all()]
-        conds = [HttpLog.project == proj]
+        conds = [HttpLog.project == proj, Finding.project == proj]
         if ev_ids:
             conds.append(Finding.evidence_id.in_(ev_ids))
         query = query.filter(or_(*conds))
@@ -1547,6 +1613,19 @@ def list_findings(project: Optional[str] = None, db: Session = Depends(get_db)):
                 item["project"] = ev.project
                 item["evidence_kind"] = ev.kind
                 item["evidence_tool"] = ev.tool
+                item["evidence_id"] = ev.evidence_id
+        # Optional XSS screenshot preview URL when browser oracle produced a proof image.
+        try:
+            import re as _re
+            _blob = " ".join(str(x or "") for x in (item.get("evidence"), item.get("description"), item.get("oracle_meta")))
+            _m = _re.search(r"xss_proof_[A-Za-z0-9_]+\.png", _blob)
+            if _m:
+                from pathlib import Path as _P
+                _cand = [_P(os.getcwd()) / "evidence" / _m.group(0), _P(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))) / "evidence" / _m.group(0)]
+                if any(c.exists() for c in _cand):
+                    item["screenshot_url"] = f"/api/evidence/screenshot/{_m.group(0)}"
+        except Exception:
+            pass
         results.append(item)
     return {"findings": results}
 
@@ -1694,6 +1773,11 @@ async def clear_logs(
         db.query(CapturedPayload).filter(CapturedPayload.project == target_proj).delete(synchronize_session=False)
         db.query(AgentCommandLog).filter(AgentCommandLog.project == target_proj).delete(synchronize_session=False)
         db.commit()
+        try:
+            from backend.audit_log import append_entry
+            append_entry(target_proj, "OPERATOR", "api", "LOGS_CLEARED", "project", target_proj, {})
+        except Exception:
+            pass
         _invalidate_stats_cache()
         await ws_manager.broadcast({"type": "LOGS_CLEARED", "project": target_proj})
         await ws_manager.broadcast({"type": "COMMANDS_CLEARED", "project": target_proj})
@@ -1809,6 +1893,9 @@ async def record_command_api(data: RecordCommandRequest, db: Session = Depends(g
     return cmd_dict
 
 
+_ACTIVE_SUBPROCESSES = {}
+
+
 @app.post("/api/commands/execute")
 async def execute_command_api(data: ExecuteCommandRequest, db: Session = Depends(get_db)):
     """
@@ -1885,6 +1972,8 @@ async def execute_command_api(data: ExecuteCommandRequest, db: Session = Depends
     exit_code = 0
     status = "SUCCESS"
 
+    import uuid as _uuid
+    run_id = f"run_{_uuid.uuid4().hex[:12]}"
     try:
         proc = await asyncio.create_subprocess_shell(
             cmd_clean,
@@ -1893,12 +1982,15 @@ async def execute_command_api(data: ExecuteCommandRequest, db: Session = Depends
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE
         )
+        _ACTIVE_SUBPROCESSES[run_id] = {"proc": proc, "project": proj, "command": cmd_clean}
         try:
             out_bytes, err_bytes = await asyncio.wait_for(proc.communicate(), timeout=float(data.timeout or 60))
             stdout_text = out_bytes.decode("utf-8", errors="replace")
             stderr_text = err_bytes.decode("utf-8", errors="replace")
             exit_code = proc.returncode
             status = "SUCCESS" if exit_code == 0 else "FAILED"
+            if exit_code is not None and exit_code < 0:
+                status = "KILLED"
         except asyncio.TimeoutError:
             try:
                 proc.kill()
@@ -1911,6 +2003,8 @@ async def execute_command_api(data: ExecuteCommandRequest, db: Session = Depends
         status = "FAILED"
         stderr_text = f"Execution error: {str(ex)}"
         exit_code = -1
+    finally:
+        _ACTIVE_SUBPROCESSES.pop(run_id, None)
 
     duration_ms = int((time.time() - t_start) * 1000)
     cleanup_temp(_rerun_tmp)
@@ -1967,6 +2061,7 @@ async def execute_command_api(data: ExecuteCommandRequest, db: Session = Depends
     return {
         "success": status == "SUCCESS",
         "id": entry.id,
+        "run_id": run_id,
         "command": cmd_clean,
         "project": proj,
         "exit_code": exit_code,
@@ -3268,6 +3363,26 @@ def get_ws_frames_endpoint(project: str = "default", url: Optional[str] = None, 
     """Retrieves logged WebSocket frames."""
     from backend.ws_manager import list_ws_frames
     return {"frames": list_ws_frames(project=project, url=url, limit=limit)}
+
+
+class WsFrameRecordRequest(BaseModel):
+    project: str = "default"
+    url: str = ""
+    direction: str = "CLIENT_TO_SERVER"
+    opcode: str = "TEXT"
+    payload: str = ""
+
+
+@app.post("/api/ws-frames")
+async def record_ws_frame_endpoint(req: WsFrameRecordRequest):
+    """Persists a MITM-captured WebSocket frame and broadcasts it to the dashboard."""
+    from backend.ws_manager import record_ws_frame
+    frame = record_ws_frame(
+        project=req.project, url=req.url, direction=req.direction,
+        opcode=req.opcode, payload=req.payload,
+    )
+    await ws_manager.broadcast({"type": "WS_FRAME", "frame": frame})
+    return {"status": "success", "frame": frame}
 
 
 class SendWsRequest(BaseModel):
@@ -4836,3 +4951,515 @@ def get_tool_versions(project: str = Query("default")):
 def get_worker_status():
     from backend import worker_exec
     return worker_exec.status()
+
+
+# ==============================================================================
+# Remediation P0/P1/P2 endpoints: API-key-ready domains, HITL, Findings Hub,
+# Payload Vault, Audit Log, Project Bundle, mTLS, CA exports, engagement controls
+# ==============================================================================
+
+class EngagementScopeUpdateRequest(BaseModel):
+    allowed_cidrs: Optional[List[str]] = None
+    denied_cidrs: Optional[List[str]] = None
+    allowed_ports: Optional[List[int]] = None
+    allowed_domains: Optional[List[str]] = None
+    allowed_sid_prefixes: Optional[List[str]] = None
+    allowed_packages: Optional[List[str]] = None
+    allowed_package_cert_hashes: Optional[List[str]] = None
+    allowed_firmware_hashes: Optional[List[str]] = None
+    allowed_ot_endpoints: Optional[List[str]] = None
+    ot_write_policy: Optional[str] = None
+    ot_register_ranges: Optional[List[Any]] = None
+    device_serials: Optional[List[str]] = None
+    strict_mode: Optional[bool] = None
+    default_policy: Optional[str] = None
+
+
+@app.get("/api/projects/{name}/engagement-scope")
+def get_engagement_scope_endpoint(name: str):
+    from backend.scope_policy import load_scope
+    return {"status": "success", "project": name.strip().lower(), "scope": load_scope(name)}
+
+
+@app.put("/api/projects/{name}/engagement-scope")
+async def put_engagement_scope_endpoint(name: str, req: EngagementScopeUpdateRequest, db: Session = Depends(get_db)):
+    from backend.scope_policy import upsert_scope, load_scope
+    fields = {k: v for k, v in req.dict().items() if v is not None}
+    scope = upsert_scope(name, **fields)
+    # Mirror strict/default policy on Project when provided
+    proj = db.query(Project).filter(Project.name == name.strip().lower()).first()
+    if proj is not None and ("strict_mode" in fields or "default_policy" in fields):
+        strict = bool(scope.get("strict_mode"))
+        proj.strict_mode = strict
+        proj.lab_permissive = not strict
+        db.commit()
+    try:
+        from backend.audit_log import append_entry
+        append_entry(name, "OPERATOR", "api", "ENGAGEMENT_SCOPE_UPDATED", "engagement_scope", name, fields)
+    except Exception:
+        pass
+    await ws_manager.broadcast({"type": "ENGAGEMENT_SCOPE_UPDATED", "project": name.strip().lower(), "scope": scope})
+    return {"status": "success", "project": name.strip().lower(), "scope": scope}
+
+
+class HitlCreateRequest(BaseModel):
+    project: str = "default"
+    action_type: str
+    target: str = ""
+    details: Optional[Dict[str, Any]] = None
+    campaign_id: str = ""
+    risk_level: str = "HIGH"
+    requested_by: str = "agent"
+
+
+class HitlDecideRequest(BaseModel):
+    decision: str
+    reason: str = ""
+    actor: str = "operator"
+
+
+@app.get("/api/hitl/approvals")
+def list_hitl_approvals(project: Optional[str] = None, status: Optional[str] = None, limit: int = 100):
+    from backend.hitl import list_approvals
+    return {"status": "success", "approvals": list_approvals(project=project, status=status, limit=limit)}
+
+
+@app.post("/api/hitl/approvals")
+async def create_hitl_approval(req: HitlCreateRequest):
+    from backend.hitl import request_approval
+    rec = request_approval(req.project, req.action_type, req.target, req.details or {},
+                           campaign_id=req.campaign_id, risk_level=req.risk_level,
+                           requested_by=req.requested_by)
+    await ws_manager.broadcast({"type": "HITL_APPROVAL_REQUIRED", "approval": rec})
+    return {"status": "success", "approval": rec}
+
+
+@app.post("/api/hitl/approvals/{request_id}/decide")
+async def decide_hitl_approval(request_id: str, req: HitlDecideRequest):
+    from backend.hitl import decide_approval
+    res = decide_approval(request_id, req.decision, actor=req.actor, reason=req.reason)
+    if res.get("status") == "success":
+        await ws_manager.broadcast({"type": "HITL_APPROVAL_DECIDED", "approval": res.get("approval")})
+        return res
+    raise HTTPException(status_code=400, detail=res.get("message", "decision failed"))
+
+
+class ManualFindingRequest(BaseModel):
+    project: str = "default"
+    title: str
+    severity: str = "MEDIUM"
+    category: str = "MANUAL"
+    platform: str = "WEB"
+    description: str = ""
+    remediation: str = ""
+    evidence_text: str = ""
+    control_ref: str = ""
+    mitre_attack_id: str = ""
+    iec62443_ref: str = ""
+
+
+class FindingUpdateRequest(BaseModel):
+    title: Optional[str] = None
+    severity: Optional[str] = None
+    category: Optional[str] = None
+    description: Optional[str] = None
+    remediation: Optional[str] = None
+    verification_status: Optional[str] = None
+    reason: Optional[str] = None
+
+
+def _finding_project(db, f: Finding) -> str:
+    if getattr(f, "project", ""):
+        return f.project
+    if f.log_id:
+        log = db.query(HttpLog).filter(HttpLog.id == f.log_id).first()
+        if log:
+            return log.project
+    if f.evidence_id:
+        from backend.database import EvidenceRecord
+        ev = db.query(EvidenceRecord).filter(EvidenceRecord.evidence_id == f.evidence_id).first()
+        if ev:
+            return ev.project
+    return "default"
+
+
+@app.post("/api/findings/manual")
+async def create_manual_finding(req: ManualFindingRequest, db: Session = Depends(get_db)):
+    proj = (req.project or "default").strip().lower() or "default"
+    f = Finding(
+        log_id=None, evidence_id=None, platform=(req.platform or "WEB").upper(),
+        project=proj,
+        title=(req.title or "Manual finding")[:255], severity=(req.severity or "MEDIUM").upper()[:32],
+        category=(req.category or "MANUAL")[:255],
+        evidence=(f"[MANUAL_OPERATOR] {req.evidence_text or ''}").strip(),
+        description=req.description or "", remediation=req.remediation or "",
+        control_ref=req.control_ref or "", mitre_attack_id=req.mitre_attack_id or "",
+        iec62443_ref=req.iec62443_ref or "", verification_status="MANUAL_OPERATOR",
+        oracle_name="MANUAL_OPERATOR",
+    )
+    db.add(f)
+    db.commit()
+    db.refresh(f)
+    try:
+        from backend.audit_log import append_entry
+        append_entry(proj, "OPERATOR", "api", "MANUAL_FINDING_CREATED", "finding", f.id,
+                     {"title": f.title, "severity": f.severity, "platform": f.platform})
+    except Exception:
+        pass
+    await ws_manager.broadcast({"type": "FINDING_CREATED", "project": proj, "finding": f.to_dict()})
+    return {"status": "success", "finding": f.to_dict()}
+
+
+@app.patch("/api/findings/{finding_id}")
+async def update_finding_api(finding_id: int, req: FindingUpdateRequest, db: Session = Depends(get_db)):
+    f = db.query(Finding).filter(Finding.id == finding_id).first()
+    if not f:
+        raise HTTPException(status_code=404, detail="Finding not found")
+    proj = _finding_project(db, f)
+    before = f.verification_status
+    if req.title is not None:
+        f.title = req.title[:255]
+    if req.severity is not None:
+        f.severity = req.severity.upper()[:32]
+    if req.category is not None:
+        f.category = req.category[:255]
+    if req.description is not None:
+        f.description = req.description
+    if req.remediation is not None:
+        f.remediation = req.remediation
+    if req.verification_status is not None:
+        status_u = req.verification_status.upper()
+        if status_u in ("VERIFIED_BY_ORACLE", "CONFIRMED", "UNVERIFIED", "FALSE_POSITIVE", "MANUAL_REVIEW_REQUIRED", "MANUAL_OPERATOR"):
+            f.verification_status = status_u
+            if status_u in ("VERIFIED_BY_ORACLE", "CONFIRMED"):
+                f.verified_at = datetime.now()
+            if status_u == "FALSE_POSITIVE" and req.reason:
+                f.oracle_verdict = f"FALSE_POSITIVE: {req.reason}"[:64]
+    db.commit()
+    db.refresh(f)
+    try:
+        from backend.audit_log import append_entry
+        append_entry(proj, "OPERATOR", "api", "FINDING_TRIAGED", "finding", f.id,
+                     {"before": before, "after": f.verification_status, "reason": req.reason or ""})
+    except Exception:
+        pass
+    await ws_manager.broadcast({"type": "FINDING_UPDATED", "project": proj, "finding": f.to_dict()})
+    return {"status": "success", "finding": f.to_dict()}
+
+
+@app.delete("/api/findings/{finding_id}")
+async def delete_finding_api(finding_id: int, db: Session = Depends(get_db)):
+    f = db.query(Finding).filter(Finding.id == finding_id).first()
+    if not f:
+        raise HTTPException(status_code=404, detail="Finding not found")
+    proj = _finding_project(db, f)
+    db.delete(f)
+    db.commit()
+    try:
+        from backend.audit_log import append_entry
+        append_entry(proj, "OPERATOR", "api", "FINDING_DELETED", "finding", finding_id, {})
+    except Exception:
+        pass
+    await ws_manager.broadcast({"type": "FINDING_DELETED", "project": proj, "finding_id": finding_id})
+    return {"status": "success", "deleted": finding_id}
+
+
+@app.get("/api/findings/export")
+def export_findings_bulk(project: str = "all", format: str = "sarif"):
+    fmt = (format or "sarif").lower()
+    proj = (project or "all").strip().lower()
+    from backend.domain_report import build_sarif_multidomain, build_markdown_multidomain
+    if fmt == "sarif":
+        return JSONResponse(build_sarif_multidomain(proj))
+    if fmt in ("markdown", "md", "report"):
+        return Response(content=build_markdown_multidomain(proj), media_type="text/markdown")
+    if fmt in ("nuclei", "yaml", "yml"):
+        db = SessionLocal()
+        try:
+            logs = db.query(HttpLog).filter(HttpLog.project == proj).all() if proj != "all" else db.query(HttpLog).all()
+            log_map = {l.id: l for l in logs}
+            from backend.nuclei_generator import generate_nuclei_yaml_from_finding
+            docs = []
+            for f in db.query(Finding).order_by(Finding.id.desc()).limit(200).all():
+                log = log_map.get(f.log_id) if f.log_id else None
+                if not log:
+                    continue
+                try:
+                    out = generate_nuclei_yaml_from_finding(f, log)
+                    y = out.get("yaml", "") if isinstance(out, dict) else str(out or "")
+                    if y.strip():
+                        docs.append(y.strip())
+                except Exception:
+                    continue
+            return Response(content="\n---\n".join(docs) + ("\n" if docs else ""), media_type="application/x-yaml")
+        finally:
+            db.close()
+    raise HTTPException(status_code=400, detail="format must be sarif|markdown|nuclei")
+
+
+@app.get("/api/evidence/screenshot/{filename}")
+def get_evidence_screenshot(filename: str):
+    from pathlib import Path
+    safe = os.path.basename(filename or "")
+    if not safe.lower().endswith(".png") or ".." in (filename or ""):
+        raise HTTPException(status_code=400, detail="Invalid screenshot filename")
+    roots = [Path(os.getcwd()) / "evidence", Path(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))) / "evidence"]
+    for root in roots:
+        for cand in root.rglob(safe):
+            try:
+                cand.resolve().relative_to(root.resolve())
+                return FileResponse(str(cand), media_type="image/png")
+            except Exception:
+                continue
+    raise HTTPException(status_code=404, detail="Screenshot not found")
+
+
+@app.get("/api/vault/payloads")
+def get_payload_vault_filtered(
+    search: Optional[str] = None,
+    category: Optional[str] = None,
+    stack: Optional[str] = None,
+    limit: int = 100,
+    offset: int = 0,
+):
+    from backend.database import FuzzerPayloadEntry
+    db = SessionLocal()
+    try:
+        q = db.query(FuzzerPayloadEntry).filter(FuzzerPayloadEntry.is_active == True)  # noqa: E712
+        if category and category.upper() != "ALL":
+            q = q.filter(FuzzerPayloadEntry.vuln_category == category.upper())
+        if stack and stack.upper() != "ALL":
+            q = q.filter(FuzzerPayloadEntry.tech_stack == stack.upper())
+        if search:
+            pat = f"%{search}%"
+            q = q.filter(or_(FuzzerPayloadEntry.payload.ilike(pat), FuzzerPayloadEntry.description.ilike(pat),
+                             FuzzerPayloadEntry.tags.ilike(pat)))
+        total = q.count()
+        rows = q.order_by(FuzzerPayloadEntry.id.desc()).offset(max(0, offset)).limit(max(1, min(limit, 500))).all()
+        all_cats = sorted({r[0] for r in db.query(FuzzerPayloadEntry.vuln_category).distinct().all() if r[0]})
+        all_stacks = sorted({r[0] for r in db.query(FuzzerPayloadEntry.tech_stack).distinct().all() if r[0]})
+        return {"status": "success", "total": total, "count": len(rows),
+                "categories": all_cats, "stacks": all_stacks,
+                "payloads": [r.to_dict() for r in rows]}
+    finally:
+        db.close()
+
+
+@app.get("/api/audit/log")
+def get_audit_log_endpoint(project: str = "default", limit: int = 200):
+    from backend.audit_log import list_entries, verify_chain
+    return {"status": "success", "project": project.strip().lower(),
+            "integrity": verify_chain(project), "entries": list_entries(project, limit=limit)}
+
+
+@app.post("/api/audit/log/verify")
+def verify_audit_log_endpoint(project: str = Query("default")):
+    from backend.audit_log import verify_chain
+    return {"status": "success", "integrity": verify_chain(project)}
+
+
+@app.get("/api/projects/{name}/bundle/export")
+def export_project_bundle_endpoint(name: str, include_http_logs: bool = False):
+    from backend.project_bundle import export_bundle
+    data = export_bundle(name, include_http_logs=include_http_logs)
+    try:
+        from backend.audit_log import append_entry
+        append_entry(name, "OPERATOR", "api", "BUNDLE_EXPORTED", "project", name,
+                     {"include_http_logs": include_http_logs, "counts": data.get("counts", {})})
+    except Exception:
+        pass
+    body = json.dumps(data, default=str, indent=2)
+    return Response(content=body, media_type="application/json",
+                    headers={"Content-Disposition": f'attachment; filename="proxsynth-bundle-{name}.json"'})
+
+
+class ProjectBundleImportRequest(BaseModel):
+    bundle: Dict[str, Any]
+    project: Optional[str] = None
+
+
+@app.post("/api/projects/bundle/import")
+async def import_project_bundle_endpoint(req: ProjectBundleImportRequest):
+    from backend.project_bundle import import_bundle
+    res = import_bundle(req.bundle, project_override=req.project)
+    if res.get("status") == "error":
+        raise HTTPException(status_code=400, detail=res.get("message"))
+    await ws_manager.broadcast({"type": "PROJECT_BUNDLE_IMPORTED", "project": res.get("project")})
+    return res
+
+
+class MtlsConfigRequest(BaseModel):
+    client_cert_pem: str = ""
+    client_key_pem: str = ""
+
+
+@app.get("/api/projects/{name}/mtls")
+def get_mtls_config_endpoint(name: str, db: Session = Depends(get_db)):
+    p = db.query(Project).filter(Project.name == name.strip().lower()).first()
+    if not p:
+        raise HTTPException(status_code=404, detail="Project not found")
+    return {"status": "success", "project": p.name,
+            "configured": bool(getattr(p, "client_cert_enc", "") and getattr(p, "client_key_enc", "")),
+            "client_cert_pem": "", "client_key_pem": ""}
+
+
+@app.put("/api/projects/{name}/mtls")
+async def put_mtls_config_endpoint(name: str, req: MtlsConfigRequest, db: Session = Depends(get_db)):
+    from backend.security_utils import encrypt_secret
+    p = db.query(Project).filter(Project.name == name.strip().lower()).first()
+    if not p:
+        raise HTTPException(status_code=404, detail="Project not found")
+    p.client_cert_enc = encrypt_secret((req.client_cert_pem or "").strip()) if req.client_cert_pem else ""
+    p.client_key_enc = encrypt_secret((req.client_key_pem or "").strip()) if req.client_key_pem else ""
+    db.commit()
+    try:
+        from backend.audit_log import append_entry
+        append_entry(p.name, "OPERATOR", "api", "MTLS_CONFIGURED", "project", p.name,
+                     {"configured": bool(p.client_cert_enc and p.client_key_enc)})
+    except Exception:
+        pass
+    return {"status": "success", "project": p.name,
+            "configured": bool(p.client_cert_enc and p.client_key_enc)}
+
+
+@app.get("/api/ca/export")
+def export_ca_formats(format: str = "pem"):
+    from backend.ca_manager import get_ca_pem_bytes
+    fmt = (format or "pem").lower()
+    pem = get_ca_pem_bytes()
+    if not pem:
+        raise HTTPException(status_code=404, detail="CA certificate not generated yet")
+    if fmt in ("pem", "crt"):
+        return Response(content=pem, media_type="application/x-x509-ca-cert",
+                        headers={"Content-Disposition": 'attachment; filename="proxsynth-ca.crt"'})
+    try:
+        from cryptography import x509
+        from cryptography.hazmat.primitives import serialization
+        cert = x509.load_pem_x509_certificate(pem)
+    except Exception as ex:
+        raise HTTPException(status_code=500, detail=f"CA parse failed: {ex}")
+    if fmt in ("der", "cer"):
+        der = cert.public_bytes(serialization.Encoding.DER)
+        return Response(content=der, media_type="application/x-x509-ca-cert",
+                        headers={"Content-Disposition": 'attachment; filename="proxsynth-ca.cer"'})
+    if fmt in ("android", "hash", "android-hash"):
+        import hashlib
+        subject_der = cert.subject.public_bytes()
+        digest = hashlib.md5(subject_der).digest()
+        # OpenSSL subject_hash_old: first 4 bytes of MD5(subject DER) little-endian hex
+        legacy = digest[:4][::-1].hex()
+        fname = f"{legacy}.0"
+        return Response(content=pem, media_type="application/x-x509-ca-cert",
+                        headers={"Content-Disposition": f'attachment; filename="{fname}"',
+                                 "X-Android-CA-Filename": fname})
+    raise HTTPException(status_code=400, detail="format must be pem|der|android")
+
+
+@app.get("/api/ca/frida-snippet")
+def get_frida_ssl_bypass_snippet(host: str = "127.0.0.1", port: int = 8088):
+    code = (
+        "// Proxsynth Frida SSL-pinning bypass (attach/launch with adb server or -U)\n"
+        "Java.perform(function () {\n"
+        "  try {\n"
+        "    var TM = Java.use('com.android.org.conscrypt.TrustManagerImpl');\n"
+        "    TM.checkTrustedRecursive.implementation = function () { return Java.use('java.util.ArrayList').$new(); };\n"
+        "  } catch (e) {}\n"
+        "  try {\n"
+        "    var X509 = Java.use('javax.net.ssl.X509TrustManager');\n"
+        "    var SSLContext = Java.use('javax.net.ssl.SSLContext');\n"
+        "    var TrustAll = Java.registerClass({ name: 'TrustAll', implements: [X509], methods: {\n"
+        "      checkClientTrusted: function(){}, checkServerTrusted: function(){}, getAcceptedIssuers: function(){ return []; }\n"
+        "    }});\n"
+        "    var init = SSLContext.init.overload('[Ljavax.net.ssl.KeyManager;', '[Ljavax.net.ssl.TrustManager;', 'java.security.SecureRandom');\n"
+        "    init.implementation = function(km, tm, sr) { init.call(this, km, [TrustAll.$new()], sr); };\n"
+        "  } catch (e) {}\n"
+        "});\n"
+    )
+    return {
+        "status": "success",
+        "proxy": f"http://{host}:{port}",
+        "proxy_host": host, "proxy_port": int(port),
+        "launch_snippet": (
+            f"adb shell settings put global http_proxy {host}:{port}\n"
+            f"frida -U -f <package> -l proxsynth-unpin.js --no-pause\n"
+        ),
+        "frida_script": code,
+    }
+
+
+@app.post("/api/engagements/{campaign_id}/pause")
+async def pause_engagement_endpoint(campaign_id: str):
+    from backend.engagement_orchestrator import pause_engagement
+    res = pause_engagement(campaign_id)
+    await ws_manager.broadcast({"type": "ENGAGEMENT_CONTROL", "action": "pause", "campaign_id": campaign_id, "result": res})
+    return res
+
+
+@app.post("/api/engagements/{campaign_id}/resume")
+async def resume_engagement_control_endpoint(campaign_id: str):
+    from backend.engagement_orchestrator import resume_engagement
+    res = await resume_engagement(campaign_id, wait_for_completion=False)
+    await ws_manager.broadcast({"type": "ENGAGEMENT_CONTROL", "action": "resume", "campaign_id": campaign_id, "result": res})
+    return res
+
+
+@app.post("/api/engagements/{campaign_id}/steer")
+async def steer_engagement_endpoint(campaign_id: str, data: Dict[str, Any]):
+    from backend.engagement_orchestrator import steer_engagement
+    res = steer_engagement(campaign_id, str(data.get("note") or ""), project=data.get("project"),
+                           actor=str(data.get("actor") or "operator"))
+    await ws_manager.broadcast({"type": "ENGAGEMENT_STEERING_NOTE", "campaign_id": campaign_id, "note": data.get("note")})
+    return res
+
+
+@app.post("/api/engagements/{campaign_id}/cancel")
+async def cancel_engagement_control_endpoint(campaign_id: str):
+    from backend.engagement_orchestrator import cancel_engagement
+    res = await cancel_engagement(campaign_id)
+    await ws_manager.broadcast({"type": "ENGAGEMENT_CONTROL", "action": "cancel", "campaign_id": campaign_id, "result": res})
+    return res
+
+
+@app.post("/api/engagements/start")
+async def start_domain_engagement_endpoint(data: Dict[str, Any], background_tasks: BackgroundTasks):
+    from backend.engagement_orchestrator import run_engagement
+    target = str(data.get("target") or "").strip()
+    if not target:
+        raise HTTPException(status_code=400, detail="target is required")
+    res = await run_engagement(
+        target=target, project=data.get("project") or "default",
+        goal=data.get("goal") or "full_coverage",
+        platform=data.get("platform") or "auto",
+        wait_for_completion=bool(data.get("run_to_completion", False)),
+        concurrency=int(data.get("concurrency", 4)),
+        budget_tasks=int(data.get("budget_tasks", 80)),
+    )
+    return res
+
+
+@app.post("/api/commands/kill")
+async def kill_active_command_endpoint(project: Optional[str] = None, run_id: Optional[str] = None):
+    killed = []
+    for rid, info in list(_ACTIVE_SUBPROCESSES.items()):
+        if run_id and rid != run_id:
+            continue
+        if project and info.get("project") != project.strip().lower():
+            continue
+        try:
+            info["proc"].kill()
+            killed.append(rid)
+        except Exception:
+            pass
+    return {"status": "success", "killed": killed, "active": len(_ACTIVE_SUBPROCESSES)}
+
+
+@app.post("/api/commands/{cmd_id}/kill")
+async def kill_command_by_id_endpoint(cmd_id: str, project: Optional[str] = None):
+    if cmd_id in _ACTIVE_SUBPROCESSES:
+        try:
+            _ACTIVE_SUBPROCESSES[cmd_id]["proc"].kill()
+            return {"status": "success", "killed": [cmd_id]}
+        except Exception as ex:
+            raise HTTPException(status_code=500, detail=str(ex))
+    return await kill_active_command_endpoint(project=project)
+

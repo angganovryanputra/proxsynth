@@ -88,6 +88,14 @@ class Project(Base):
     upstream_proxy = Column(String(255), default="")  # e.g. http://127.0.0.1:8080 (Burp Suite / Caido / ZAP)
     bola_matrix_enabled = Column(Boolean, default=True)  # Automatic background shadow replay for BOLA/IDOR detection
 
+    # Strict / fail-closed default for projects created through onboarding API/UI
+    strict_mode = Column(Boolean, default=False)
+    lab_permissive = Column(Boolean, default=True)
+
+    # Optional per-project mTLS upstream client certificate/key (encrypted at rest)
+    client_cert_enc = Column(Text, default="")
+    client_key_enc = Column(Text, default="")
+
     def to_dict(self):
         try:
             allowed = json.loads(self.allowed_hosts) if self.allowed_hosts else ["*"]
@@ -110,7 +118,10 @@ class Project(Base):
             "verify_ssl": bool(self.verify_ssl),
             "delay_ms": self.delay_ms or 0,
             "upstream_proxy": self.upstream_proxy or "",
-            "bola_matrix_enabled": bool(self.bola_matrix_enabled if self.bola_matrix_enabled is not None else True)
+            "bola_matrix_enabled": bool(self.bola_matrix_enabled if self.bola_matrix_enabled is not None else True),
+            "strict_mode": bool(getattr(self, "strict_mode", False)),
+            "lab_permissive": bool(getattr(self, "lab_permissive", True)),
+            "mtls_configured": bool(getattr(self, "client_cert_enc", "") and getattr(self, "client_key_enc", "")),
         }
 
 
@@ -201,6 +212,8 @@ class Finding(Base):
     oracle_meta = Column(Text, nullable=True)       # JSON: raw oracle details/scores
     oracle_verdict = Column(String(64), nullable=True)  # last deterministic verdict label
     verified_at = Column(DateTime, nullable=True)
+    # Manual/operator findings have no HttpLog/EvidenceRecord; store their project explicitly.
+    project = Column(String(100), default="", index=True)
 
     log = relationship("HttpLog", back_populates="findings")
 
@@ -234,7 +247,8 @@ class Finding(Base):
             "request_snapshot": _maybe_json(self.request_snapshot),
             "oracle_meta": _maybe_json(self.oracle_meta),
             "oracle_verdict": self.oracle_verdict,
-            "verified_at": self.verified_at.isoformat() if self.verified_at else None
+            "verified_at": self.verified_at.isoformat() if self.verified_at else None,
+            "project": getattr(self, "project", "") or ""
         }
 
 
@@ -1133,6 +1147,9 @@ class EngagementScope(Base):
     ot_write_policy = Column(String(24), default="read_only")
     ot_register_ranges = Column(Text, default="[]")
     device_serials = Column(Text, default="[]")
+    # "allow" (legacy permissive) or "deny" (strict fail-closed when allowlists are empty)
+    default_policy = Column(String(16), default="allow")
+    strict_mode = Column(Boolean, default=False)
     updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
 
     def to_dict(self) -> dict:
@@ -1150,6 +1167,8 @@ class EngagementScope(Base):
             "ot_write_policy": self.ot_write_policy or "read_only",
             "ot_register_ranges": _loads(self.ot_register_ranges, []),
             "device_serials": _loads(self.device_serials, []),
+            "default_policy": self.default_policy or "allow",
+            "strict_mode": bool(self.strict_mode) if self.strict_mode is not None else False,
         }
 
 
@@ -1617,6 +1636,84 @@ class OTFlow(Base):
         return out
 
 
+class HitlApproval(Base):
+    """Human-in-the-Loop approval requests for high-risk actions."""
+    __tablename__ = "hitl_approvals"
+    __table_args__ = (Index("ix_hitl_proj_status", "project", "status"),)
+
+    id = Column(Integer, primary_key=True, autoincrement=True, index=True)
+    request_id = Column(String(64), unique=True, index=True, default=_uuid4, nullable=False)
+    project = Column(String(100), default="default", index=True)
+    campaign_id = Column(String(64), default="")
+    action_type = Column(String(64), default="")
+    target = Column(Text, default="")
+    risk_level = Column(String(16), default="HIGH")
+    details_json = Column(Text, default="{}")
+    action_fingerprint = Column(String(64), default="", index=True)
+    status = Column(String(16), default="PENDING", index=True)  # PENDING, APPROVED, DENIED, EXPIRED, CONSUMED
+    requested_by = Column(String(96), default="agent")
+    decided_by = Column(String(96), default="")
+    reason = Column(Text, default="")
+    created_at = Column(DateTime, default=datetime.now)
+    decided_at = Column(DateTime, nullable=True)
+    expires_at = Column(DateTime, nullable=True)
+    consumed_at = Column(DateTime, nullable=True)
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "request_id": self.request_id,
+            "project": self.project,
+            "campaign_id": self.campaign_id,
+            "action_type": self.action_type,
+            "target": self.target,
+            "risk_level": self.risk_level,
+            "details": _loads(self.details_json, {}),
+            "action_fingerprint": self.action_fingerprint or "",
+            "status": self.status,
+            "requested_by": self.requested_by,
+            "decided_by": self.decided_by,
+            "reason": self.reason,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+            "decided_at": self.decided_at.isoformat() if self.decided_at else None,
+            "expires_at": self.expires_at.isoformat() if self.expires_at else None,
+            "consumed_at": self.consumed_at.isoformat() if self.consumed_at else None,
+        }
+
+
+class EngagementAuditLog(Base):
+    """Append-only, SHA-256 hash-chained engagement audit trail."""
+    __tablename__ = "engagement_audit_logs"
+    __table_args__ = (Index("ix_audit_log_proj_id", "project", "id"),)
+
+    id = Column(Integer, primary_key=True, autoincrement=True, index=True)
+    project = Column(String(100), default="default", index=True)
+    actor_type = Column(String(24), default="SYSTEM")  # OPERATOR / AI_AGENT / SYSTEM
+    actor_id = Column(String(128), default="")
+    action = Column(String(128), default="")
+    resource_type = Column(String(64), default="")
+    resource_id = Column(String(128), default="")
+    details_json = Column(Text, default="{}")
+    prev_hash = Column(String(64), default="")
+    entry_hash = Column(String(64), default="")
+    created_at = Column(DateTime, default=datetime.now)
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "project": self.project,
+            "actor_type": self.actor_type,
+            "actor_id": self.actor_id,
+            "action": self.action,
+            "resource_type": self.resource_type,
+            "resource_id": self.resource_id,
+            "details": _loads(self.details_json, {}),
+            "prev_hash": self.prev_hash,
+            "entry_hash": self.entry_hash,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+        }
+
+
 def _run_migrations():
     """Safely adds newly introduced columns and high-performance indexes to existing SQLite tables."""
     import sqlite3
@@ -1636,6 +1733,24 @@ def _run_migrations():
             cur.execute("ALTER TABLE projects ADD COLUMN verify_ssl BOOLEAN DEFAULT 0")
         if "bola_matrix_enabled" not in proj_cols:
             cur.execute("ALTER TABLE projects ADD COLUMN bola_matrix_enabled BOOLEAN DEFAULT 1")
+        if "strict_mode" not in proj_cols:
+            cur.execute("ALTER TABLE projects ADD COLUMN strict_mode BOOLEAN DEFAULT 0")
+        if "lab_permissive" not in proj_cols:
+            cur.execute("ALTER TABLE projects ADD COLUMN lab_permissive BOOLEAN DEFAULT 1")
+        if "client_cert_enc" not in proj_cols:
+            cur.execute("ALTER TABLE projects ADD COLUMN client_cert_enc TEXT DEFAULT ''")
+        if "client_key_enc" not in proj_cols:
+            cur.execute("ALTER TABLE projects ADD COLUMN client_key_enc TEXT DEFAULT ''")
+
+        try:
+            cur.execute("PRAGMA table_info(engagement_scopes)")
+            es_cols = [row[1] for row in cur.fetchall()]
+            if es_cols and "default_policy" not in es_cols:
+                cur.execute("ALTER TABLE engagement_scopes ADD COLUMN default_policy VARCHAR(16) DEFAULT 'allow'")
+            if es_cols and "strict_mode" not in es_cols:
+                cur.execute("ALTER TABLE engagement_scopes ADD COLUMN strict_mode BOOLEAN DEFAULT 0")
+        except Exception:
+            pass
 
         cur.execute("PRAGMA table_info(http_logs)")
         log_cols = [row[1] for row in cur.fetchall()]
@@ -1659,6 +1774,8 @@ def _run_migrations():
 
         cur.execute("PRAGMA table_info(findings)")
         finding_cols = [row[1] for row in cur.fetchall()]
+        if finding_cols and "project" not in finding_cols:
+            cur.execute("ALTER TABLE findings ADD COLUMN project VARCHAR(100) DEFAULT ''")
         if "verification_status" not in finding_cols:
             cur.execute("ALTER TABLE findings ADD COLUMN verification_status VARCHAR(64) DEFAULT 'UNVERIFIED'")
         if "oracle_name" not in finding_cols:
@@ -1810,7 +1927,22 @@ def _run_migrations():
         cur.execute("CREATE INDEX IF NOT EXISTS ix_evidence_sha_project ON evidence_records(project, sha256)")
         cur.execute("CREATE INDEX IF NOT EXISTS ix_protocol_exchanges_proj ON protocol_exchanges(project, id)")
         cur.execute("CREATE INDEX IF NOT EXISTS ix_domain_cov_proj_domain ON domain_coverage_cells(project, domain, status)")
+        try:
+            cur.execute("PRAGMA table_info(hitl_approvals)")
+            hitl_cols = [row[1] for row in cur.fetchall()]
+            if hitl_cols and "action_fingerprint" not in hitl_cols:
+                cur.execute("ALTER TABLE hitl_approvals ADD COLUMN action_fingerprint VARCHAR(64) DEFAULT ''")
+            if hitl_cols and "expires_at" not in hitl_cols:
+                cur.execute("ALTER TABLE hitl_approvals ADD COLUMN expires_at DATETIME DEFAULT NULL")
+            if hitl_cols and "consumed_at" not in hitl_cols:
+                cur.execute("ALTER TABLE hitl_approvals ADD COLUMN consumed_at DATETIME DEFAULT NULL")
+        except Exception:
+            pass
+
         cur.execute("CREATE INDEX IF NOT EXISTS ix_domain_cov_key ON domain_coverage_cells(project, domain, target_kind, target_id, category)")
+        cur.execute("CREATE INDEX IF NOT EXISTS ix_hitl_proj_status ON hitl_approvals(project, status)")
+        cur.execute("CREATE INDEX IF NOT EXISTS ix_hitl_fingerprint ON hitl_approvals(project, action_fingerprint, status)")
+        cur.execute("CREATE INDEX IF NOT EXISTS ix_audit_log_proj_id ON engagement_audit_logs(project, id)")
         con.commit()
     except Exception:
         pass

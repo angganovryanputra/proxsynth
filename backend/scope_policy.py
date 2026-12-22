@@ -22,6 +22,7 @@ _FIELDS = (
     "allowed_firmware_hashes", "allowed_ot_endpoints", "ot_register_ranges",
     "device_serials",
 )
+_BOOL_FIELDS = ("strict_mode",)
 
 
 def _norm(project: Optional[str]) -> str:
@@ -35,15 +36,36 @@ def load_scope(project: str) -> Dict[str, Any]:
     try:
         row = db.query(EngagementScope).filter(EngagementScope.project == proj).first()
         if not row:
-            return {
+            out = {
                 "project": proj,
                 "allowed_cidrs": [], "denied_cidrs": [], "allowed_ports": [],
                 "allowed_domains": [], "allowed_sid_prefixes": [], "allowed_packages": [],
                 "allowed_package_cert_hashes": [], "allowed_firmware_hashes": [],
                 "allowed_ot_endpoints": [], "ot_write_policy": "read_only",
                 "ot_register_ranges": [], "device_serials": [],
+                "default_policy": "allow", "strict_mode": False,
             }
-        return row.to_dict()
+            # Fail-closed project-level default (new projects created via API/onboarding)
+            try:
+                from backend.database import Project
+                prow = db.query(Project).filter(Project.name == proj).first()
+                if prow is not None and bool(getattr(prow, "strict_mode", False)):
+                    out["default_policy"] = "deny"
+                    out["strict_mode"] = True
+            except Exception:
+                pass
+            return out
+        out = row.to_dict()
+        try:
+            from backend.database import Project
+            prow = db.query(Project).filter(Project.name == proj).first()
+            if prow is not None and bool(getattr(prow, "strict_mode", False)):
+                out["strict_mode"] = True
+                if (out.get("default_policy") or "allow") == "allow":
+                    out["default_policy"] = "deny"
+        except Exception:
+            pass
+        return out
     finally:
         db.close()
 
@@ -73,6 +95,14 @@ def upsert_scope(project: str, **fields) -> Dict[str, Any]:
         for key, val in fields.items():
             if key in _FIELDS:
                 setattr(row, key, json.dumps(_to_list(val)))
+            elif key in _BOOL_FIELDS:
+                setattr(row, key, bool(val))
+                if key == "strict_mode":
+                    row.default_policy = "deny" if bool(val) else "allow"
+            elif key == "default_policy":
+                policy = str(val or "allow").strip().lower()
+                row.default_policy = "deny" if policy in ("deny", "strict", "fail_closed") else "allow"
+                row.strict_mode = row.default_policy == "deny"
             elif key == "ot_write_policy":
                 policy = str(val or "read_only").strip().lower()
                 row.ot_write_policy = policy if policy in ("read_only", "allowlist") else "read_only"
@@ -139,6 +169,29 @@ def check(
     # 1. Denied CIDRs always win
     if host and _looks_like_ip(host) and _ip_in(host, scope.get("denied_cidrs") or []):
         return {"allowed": False, "reason": "OUT_OF_SCOPE: denied_cidr", "project": proj}
+
+    # 1b. Strict / fail-closed mode: empty allowlists deny non-loopback targets.
+    strict = bool(scope.get("strict_mode")) or str(scope.get("default_policy") or "allow").lower() == "deny"
+    loopback_hosts = ("127.0.0.1", "localhost", "::1", "testclient")
+    if strict:
+        has_any_allow = any(bool(scope.get(k)) for k in (
+            "allowed_cidrs", "allowed_domains", "allowed_ports", "allowed_sid_prefixes",
+            "allowed_packages", "allowed_firmware_hashes", "allowed_ot_endpoints",
+            "device_serials",
+        ))
+        if host in loopback_hosts:
+            pass
+        elif act in ("package", "apk", "ipa", "mobile_static", "mobile_dynamic", "install"):
+            if not (scope.get("allowed_packages") or []):
+                return {"allowed": False, "reason": "OUT_OF_SCOPE: strict_mode_no_package_allowlist", "project": proj}
+        elif act in ("firmware", "firmware_extract", "firmware_static"):
+            if not (scope.get("allowed_firmware_hashes") or []):
+                return {"allowed": False, "reason": "OUT_OF_SCOPE: strict_mode_no_firmware_allowlist", "project": proj}
+        elif act.startswith("ot") or act in ("ot_write", "modbus_write"):
+            if not (scope.get("allowed_ot_endpoints") or []):
+                return {"allowed": False, "reason": "OUT_OF_SCOPE: strict_mode_no_ot_allowlist", "project": proj}
+        elif not has_any_allow and host:
+            return {"allowed": False, "reason": "OUT_OF_SCOPE: strict_mode_empty_allowlists", "project": proj}
 
     a = act
 

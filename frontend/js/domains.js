@@ -15,6 +15,15 @@
   var SEVERITIES = ["ALL", "CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"];
   var STYLE_ID = "pxd-styles";
 
+  // Shared auth-aware fetch: uses Proxsynth API key helper when available so
+  // every Multi-Domain Console REST call works with PROXSYNTH_API_KEY enabled.
+  function psFetch(url, options) {
+    if (window.proxsynthApi && typeof window.proxsynthApi.apiFetch === "function") {
+      return window.proxsynthApi.apiFetch(url, options);
+    }
+    return fetch(url, options);
+  }
+
   var state = {
     open: false,
     tab: "WEB",
@@ -244,8 +253,13 @@
   function currentProject() {
     var p = "";
     try {
-      if (window.proxsynthApp && typeof window.proxsynthApp.selectedProject === "string") {
-        p = window.proxsynthApp.selectedProject;
+      var inst = window.proxsynthAppInstance;
+      if (!inst && window.Alpine && typeof Alpine.$data === "function") {
+        var root = document.querySelector('[x-data="proxsynthApp()"]');
+        if (root) inst = Alpine.$data(root);
+      }
+      if (inst && typeof inst.selectedProject === "string") {
+        p = inst.selectedProject;
       }
     } catch (e) { /* ignore */ }
     if (!p) {
@@ -286,10 +300,10 @@
 
   function fetchSummary(project) {
     var q = encodeURIComponent(project);
-    return fetch("/api/domains/summary?project=" + q).then(function (res) {
+    return psFetch("/api/domains/summary?project=" + q).then(function (res) {
       if (res.status === 404) {
         // Alias endpoint not available yet — fall back to latest campaign summary.
-        return fetch("/api/engagements/latest/domain-summary?project=" + q).then(function (res2) {
+        return psFetch("/api/engagements/latest/domain-summary?project=" + q).then(function (res2) {
           if (!res2.ok) return httpError(res2, "Domain summary unavailable");
           return res2.json();
         });
@@ -304,7 +318,7 @@
   function fetchCapabilities(project, platform) {
     var url = "/api/tools/capabilities?project=" + encodeURIComponent(project) +
       "&platform=" + encodeURIComponent(platform);
-    return fetch(url).then(function (res) {
+    return psFetch(url).then(function (res) {
       if (!res.ok) return httpError(res, "Capabilities unavailable");
       return res.json();
     }).catch(function (err) {
@@ -1040,7 +1054,7 @@
       output.appendChild(h("div", { class: "pxd-muted" }, ["Running dry-run…"]));
     }
     var url = "/api/evidence/prune?project=" + encodeURIComponent(state.project) + "&dry_run=true";
-    fetch(url, { method: "POST" }).then(function (res) {
+    psFetch(url, { method: "POST" }).then(function (res) {
       if (res.status === 404 || res.status === 405) {
         state.pruneHidden = true;
         var sec = output && output.parentNode;
@@ -1198,34 +1212,88 @@
     requestCapabilities(state.project, platformForTab(tab), false);
   }
 
+  function mountInlinePanel() {
+    var host = document.getElementById("domainsWorkspaceMount");
+    if (!host || !state.els.panel) return false;
+    if (state.els.panel.parentNode !== host) host.appendChild(state.els.panel);
+    state.els.panel.classList.add("is-inline");
+    state.els.panel.style.display = "flex";
+    state.els.inlineMode = true;
+    state.els.explicitModal = false;
+    return true;
+  }
+
+  var inlineWaitTimer = null;
+
   function openPanel() {
-    if (!state.open) {
-      state.open = true;
-      if (!state.project && state.els.projectInput) {
-        state.els.projectInput.value = currentProject();
-      }
-      state.els.overlay.classList.add("is-open");
-      if (state.els.launcher) state.els.launcher.classList.add("is-hidden");
-      refreshAll();
+    // Default path: render inline inside #main-content workspace pane.
+    state.open = true;
+    if (state.els.projectInput) state.els.projectInput.value = currentProject();
+    if (mountInlinePanel()) {
+      if (inlineWaitTimer) { clearInterval(inlineWaitTimer); inlineWaitTimer = null; }
+      refreshAll(currentProject());
+      return;
     }
+    // The Alpine x-if mount may not exist for a tick after switching tabs; retry
+    // briefly instead of falling back to a floating modal overlay.
+    if (inlineWaitTimer) return;
+    var tries = 0;
+    inlineWaitTimer = setInterval(function () {
+      tries += 1;
+      if (mountInlinePanel()) {
+        clearInterval(inlineWaitTimer); inlineWaitTimer = null;
+        const proj = state.els.projectInput ? state.els.projectInput.value : currentProject();
+        refreshAll(proj || currentProject());
+      } else if (tries > 40) {
+        clearInterval(inlineWaitTimer); inlineWaitTimer = null;
+      }
+    }, 40);
+  }
+
+  // Explicit modal overlay mode (only when triggered via window.proxsynthDomains.openModal()).
+  function openModal() {
+    state.open = true;
+    state.els.explicitModal = true;
+    state.els.inlineMode = false;
+    if (inlineWaitTimer) { clearInterval(inlineWaitTimer); inlineWaitTimer = null; }
+    if (state.els.panel) {
+      state.els.panel.classList.remove("is-inline");
+      state.els.panel.style.display = "flex";
+      if (state.els.overlay && state.els.panel.parentNode !== state.els.overlay) state.els.overlay.appendChild(state.els.panel);
+    }
+    if (state.els.overlay) {
+      if (!state.els.overlay.parentNode) document.body.appendChild(state.els.overlay);
+      state.els.overlay.classList.add("is-open");
+    }
+    if (state.els.projectInput) state.els.projectInput.value = currentProject();
+    refreshAll(currentProject());
   }
 
   function closePanel() {
     if (!state.open) return;
     state.open = false;
-    state.els.overlay.classList.remove("is-open");
-    if (state.els.launcher) state.els.launcher.classList.remove("is-hidden");
+    if (inlineWaitTimer) { clearInterval(inlineWaitTimer); inlineWaitTimer = null; }
+    if (state.els.overlay) state.els.overlay.classList.remove("is-open");
+    if (state.els.inlineMode) {
+      if (state.els.panel) state.els.panel.style.display = "none";
+      try {
+        var inst = window.proxsynthAppInstance || (window.Alpine && window.Alpine.$data ? window.Alpine.$data(document.querySelector('[x-data="proxsynthApp()"]')) : null);
+        if (inst && inst.currentAppTab === "domains") inst.currentAppTab = "attack_surface";
+      } catch (e) { /* ignore */ }
+    }
   }
 
   function refresh(explicitProject) {
+    if (explicitProject !== undefined && state.els.projectInput) {
+      state.els.projectInput.value = normalizeProject(explicitProject);
+    } else if (state.els.projectInput) {
+      state.els.projectInput.value = currentProject();
+    }
     if (!state.open) {
-      if (explicitProject !== undefined && state.els.projectInput) {
-        state.els.projectInput.value = normalizeProject(explicitProject);
-      }
       openPanel();
       return;
     }
-    refreshAll(explicitProject);
+    refreshAll(explicitProject !== undefined ? explicitProject : currentProject());
   }
 
   /* ------------------------------------------------------------------ */
@@ -1239,111 +1307,113 @@
       ".pxd-launcher:hover{box-shadow:0 12px 34px rgba(6,182,212,.42),0 4px 12px rgba(0,0,0,.5)}",
       ".pxd-launcher:active{transform:scale(.96)}",
       ".pxd-launcher.is-hidden{opacity:0;pointer-events:none}",
+      ".pxd-panel.is-inline{width:100%;height:100%;max-height:100%;border:0;border-radius:0;box-shadow:none}",
+      ".pxd-overlay.is-inline{display:none}",
       ".pxd-overlay{position:fixed;top:0;right:0;bottom:0;left:0;z-index:9998;display:none;align-items:center;justify-content:center;padding:16px;background:rgba(2,6,23,.74);backdrop-filter:blur(4px);box-sizing:border-box}",
       ".pxd-overlay.is-open{display:flex}",
-      ".pxd-panel{width:min(1100px,96vw);height:85vh;max-height:85vh;display:flex;flex-direction:column;background:#0b1220;color:#e2e8f0;border:1px solid #1e293b;border-radius:14px;box-shadow:0 24px 70px rgba(0,0,0,.65),0 0 0 1px rgba(34,211,238,.08) inset;font-family:ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:12px;overflow:hidden}",
+      ".pxd-panel{width:min(1100px,96vw);height:85vh;max-height:85vh;display:flex;flex-direction:column;background:var(--ds-void, #0b1220);color:var(--ds-ink, #e2e8f0);border:1px solid var(--ds-line, #1e293b);border-radius:14px;box-shadow:0 24px 70px rgba(0,0,0,.65),0 0 0 1px rgba(34,211,238,.08) inset;font-family:ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:12px;overflow:hidden}",
       ".pxd-panel *{box-sizing:border-box}",
-      ".pxd-header{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:12px 14px;background:#0f172a;border-bottom:1px solid #1e293b;flex:0 0 auto}",
+      ".pxd-header{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:12px 14px;background:var(--ds-raised, #0f172a);border-bottom:1px solid var(--ds-line, #1e293b);flex:0 0 auto}",
       ".pxd-title-wrap{min-width:180px}",
       ".pxd-title{font-size:15px;font-weight:700;letter-spacing:.01em;color:#f1f5f9;display:flex;align-items:center;gap:8px}",
-      ".pxd-title:before{content:'';width:8px;height:8px;border-radius:999px;background:#22d3ee;box-shadow:0 0 10px rgba(34,211,238,.8)}",
-      ".pxd-subtitle{font-size:10px;color:#94a3b8;margin-top:3px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;letter-spacing:.04em}",
+      ".pxd-title:before{content:'';width:8px;height:8px;border-radius:999px;background:var(--ds-signal, #22d3ee);box-shadow:0 0 10px rgba(34,211,238,.8)}",
+      ".pxd-subtitle{font-size:10px;color:var(--ds-ink-dim, #94a3b8);margin-top:3px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;letter-spacing:.04em}",
       ".pxd-header-controls{display:flex;align-items:center;gap:6px;flex-wrap:wrap}",
-      ".pxd-project-label{font-size:10px;color:#94a3b8;text-transform:uppercase;letter-spacing:.08em;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}",
-      ".pxd-input,.pxd-select{background:#020617;border:1px solid #334155;border-radius:7px;color:#e2e8f0;font:12px/1.2 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;padding:7px 9px;outline:none;min-width:0}",
-      ".pxd-input:focus,.pxd-select:focus{border-color:#22d3ee;box-shadow:0 0 0 2px rgba(34,211,238,.15)}",
+      ".pxd-project-label{font-size:10px;color:var(--ds-ink-dim, #94a3b8);text-transform:uppercase;letter-spacing:.08em;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}",
+      ".pxd-input,.pxd-select{background:var(--ds-sunken, #020617);border:1px solid var(--ds-line-strong, #334155);border-radius:7px;color:var(--ds-ink, #e2e8f0);font:12px/1.2 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;padding:7px 9px;outline:none;min-width:0}",
+      ".pxd-input:focus,.pxd-select:focus{border-color:var(--ds-signal, #22d3ee);box-shadow:0 0 0 2px rgba(34,211,238,.15)}",
       "#pxd-project-input{width:150px}",
-      ".pxd-btn{background:#111827;border:1px solid #334155;border-radius:7px;color:#cbd5e1;font:600 11px/1 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;padding:7px 11px;cursor:pointer;transition:background-color 120ms ease,border-color 120ms ease,transform 75ms ease}",
-      ".pxd-btn:hover{background:#1e293b;border-color:#475569;color:#f1f5f9}",
+      ".pxd-btn{background:var(--ds-raised, #111827);border:1px solid var(--ds-line-strong, #334155);border-radius:7px;color:var(--ds-ink, #cbd5e1);font:600 11px/1 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;padding:7px 11px;cursor:pointer;transition:background-color 120ms ease,border-color 120ms ease,transform 75ms ease}",
+      ".pxd-btn:hover{background:var(--ds-line, #1e293b);border-color:#475569;color:#f1f5f9}",
       ".pxd-btn:active{transform:scale(.96)}",
       ".pxd-btn:disabled{opacity:.5;cursor:not-allowed;transform:none}",
       ".pxd-btn-accent{background:#083344;border-color:#0e7490;color:#a5f3fc}",
-      ".pxd-btn-accent:hover{background:#0e7490;border-color:#22d3ee;color:#ecfeff}",
+      ".pxd-btn-accent:hover{background:#0e7490;border-color:var(--ds-signal, #22d3ee);color:#ecfeff}",
       ".pxd-btn-warn{background:#451a03;border-color:#92400e;color:#fcd34d}",
       ".pxd-btn-warn:hover{background:#78350f;border-color:#f59e0b;color:#fef3c7}",
       ".pxd-btn-sm{padding:5px 8px;font-size:10px}",
-      ".pxd-tabs{display:flex;gap:4px;padding:8px 14px 0;background:#0b1220;border-bottom:1px solid #1e293b;overflow-x:auto;flex:0 0 auto}",
-      ".pxd-tab{appearance:none;background:transparent;border:1px solid transparent;border-bottom:none;border-radius:8px 8px 0 0;color:#94a3b8;font:600 11px/1 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;letter-spacing:.04em;padding:9px 12px;cursor:pointer;display:inline-flex;align-items:center;gap:6px;white-space:nowrap;transition:color 120ms ease,background-color 120ms ease}",
-      ".pxd-tab:hover{color:#e2e8f0;background:#111827}",
-      ".pxd-tab.is-active{color:#67e8f9;background:#0f172a;border-color:#1e293b;box-shadow:inset 0 2px 0 #22d3ee}",
-      ".pxd-tab-count{background:#1e293b;color:#cbd5e1;border-radius:999px;padding:2px 6px;font-size:9px;font-variant-numeric:tabular-nums}",
+      ".pxd-tabs{display:flex;gap:4px;padding:8px 14px 0;background:var(--ds-void, #0b1220);border-bottom:1px solid var(--ds-line, #1e293b);overflow-x:auto;flex:0 0 auto}",
+      ".pxd-tab{appearance:none;background:transparent;border:1px solid transparent;border-bottom:none;border-radius:8px 8px 0 0;color:var(--ds-ink-dim, #94a3b8);font:600 11px/1 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;letter-spacing:.04em;padding:9px 12px;cursor:pointer;display:inline-flex;align-items:center;gap:6px;white-space:nowrap;transition:color 120ms ease,background-color 120ms ease}",
+      ".pxd-tab:hover{color:var(--ds-ink, #e2e8f0);background:var(--ds-raised, #111827)}",
+      ".pxd-tab.is-active{color:var(--ds-signal, #67e8f9);background:var(--ds-raised, #0f172a);border-color:var(--ds-line, #1e293b);box-shadow:inset 0 2px 0 var(--ds-signal, #22d3ee)}",
+      ".pxd-tab-count{background:var(--ds-line, #1e293b);color:var(--ds-ink, #cbd5e1);border-radius:999px;padding:2px 6px;font-size:9px;font-variant-numeric:tabular-nums}",
       ".pxd-tab.is-active .pxd-tab-count{background:#164e63;color:#cffafe}",
-      ".pxd-content{flex:1 1 auto;min-height:0;overflow-y:auto;padding:14px;display:flex;flex-direction:column;gap:12px;background:radial-gradient(1200px 300px at 20% -10%,rgba(14,116,144,.12),transparent 60%),#0b1220}",
+      ".pxd-content{flex:1 1 auto;min-height:0;overflow-y:auto;padding:14px;display:flex;flex-direction:column;gap:12px;background:radial-gradient(1200px 300px at 20% -10%,rgba(14,116,144,.12),transparent 60%),var(--ds-void, #0b1220)}",
       ".pxd-content::-webkit-scrollbar{width:8px;height:8px}",
-      ".pxd-content::-webkit-scrollbar-thumb{background:#1e293b;border-radius:999px}",
-      ".pxd-section{border:1px solid #1e293b;background:#0f172a;border-radius:11px;padding:12px;min-width:0}",
+      ".pxd-content::-webkit-scrollbar-thumb{background:var(--ds-line, #1e293b);border-radius:999px}",
+      ".pxd-section{border:1px solid var(--ds-line, #1e293b);background:var(--ds-raised, #0f172a);border-radius:11px;padding:12px;min-width:0}",
       ".pxd-section-head{display:flex;align-items:baseline;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:10px}",
       ".pxd-section-title{font-size:13px;font-weight:700;color:#f1f5f9;letter-spacing:.01em}",
-      ".pxd-section-sub{font-size:10px;color:#94a3b8;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}",
-      ".pxd-subhead{font-size:11px;font-weight:700;color:#cbd5e1;text-transform:uppercase;letter-spacing:.08em;margin:12px 0 7px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}",
+      ".pxd-section-sub{font-size:10px;color:var(--ds-ink-dim, #94a3b8);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}",
+      ".pxd-subhead{font-size:11px;font-weight:700;color:var(--ds-ink, #cbd5e1);text-transform:uppercase;letter-spacing:.08em;margin:12px 0 7px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}",
       ".pxd-subhead:first-child{margin-top:0}",
       ".pxd-strong{font-weight:600;color:#f1f5f9}",
-      ".pxd-mini{font-size:10px;color:#64748b;margin-top:2px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}",
-      ".pxd-muted{color:#94a3b8}",
+      ".pxd-mini{font-size:10px;color:var(--ds-ink-mute, #64748b);margin-top:2px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}",
+      ".pxd-muted{color:var(--ds-ink-dim, #94a3b8)}",
       ".pxd-note{margin-top:8px;font-size:11px}",
       ".pxd-mono,.pxd-code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-variant-numeric:tabular-nums}",
       ".pxd-code{font-size:11px;color:#a5f3fc;background:#082f49;border:1px solid #164e63;border-radius:5px;padding:2px 5px;white-space:nowrap}",
       ".pxd-truncate{display:inline-block;max-width:100%;overflow:hidden;text-overflow:ellipsis;vertical-align:bottom}",
-      ".pxd-empty{border:1px dashed #334155;border-radius:8px;padding:14px;text-align:center;color:#64748b;font-size:11px}",
-      ".pxd-loading{display:flex;align-items:center;gap:9px;color:#94a3b8;padding:16px;border:1px solid #1e293b;background:#0f172a;border-radius:11px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px}",
-      ".pxd-spinner{width:12px;height:12px;border-radius:999px;border:2px solid #164e63;border-top-color:#22d3ee;animation:pxd-spin 800ms linear infinite;flex:0 0 auto}",
+      ".pxd-empty{border:1px dashed var(--ds-line-strong, #334155);border-radius:8px;padding:14px;text-align:center;color:var(--ds-ink-mute, #64748b);font-size:11px}",
+      ".pxd-loading{display:flex;align-items:center;gap:9px;color:var(--ds-ink-dim, #94a3b8);padding:16px;border:1px solid var(--ds-line, #1e293b);background:var(--ds-raised, #0f172a);border-radius:11px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px}",
+      ".pxd-spinner{width:12px;height:12px;border-radius:999px;border:2px solid #164e63;border-top-color:var(--ds-signal, #22d3ee);animation:pxd-spin 800ms linear infinite;flex:0 0 auto}",
       "@keyframes pxd-spin{to{transform:rotate(360deg)}}",
       ".pxd-errorbox{border:1px solid #7f1d1d;background:#1c0a0a;border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:6px;align-items:flex-start}",
       ".pxd-error-title{font-weight:700;color:#fca5a5}",
       ".pxd-error-msg{color:#fecaca;font-size:11px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;word-break:break-word}",
       ".pxd-error{color:#fca5a5;font-size:11px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;word-break:break-word}",
       ".pxd-stat-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(112px,1fr));gap:7px;margin:8px 0}",
-      ".pxd-stat{border:1px solid #1e293b;background:#0b1220;border-radius:9px;padding:9px 10px;min-width:0}",
+      ".pxd-stat{border:1px solid var(--ds-line, #1e293b);background:var(--ds-void, #0b1220);border-radius:9px;padding:9px 10px;min-width:0}",
       ".pxd-stat-value{font-size:16px;font-weight:700;color:#f1f5f9;font-variant-numeric:tabular-nums;line-height:1.1}",
-      ".pxd-stat-label{font-size:9px;color:#94a3b8;text-transform:uppercase;letter-spacing:.07em;margin-top:4px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}",
+      ".pxd-stat-label{font-size:9px;color:var(--ds-ink-dim, #94a3b8);text-transform:uppercase;letter-spacing:.07em;margin-top:4px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}",
       ".pxd-stat-good{border-color:#14532d}.pxd-stat-good .pxd-stat-value{color:#86efac}",
       ".pxd-stat-bad{border-color:#7f1d1d}.pxd-stat-bad .pxd-stat-value{color:#fca5a5}",
       ".pxd-stat-warn{border-color:#78350f}.pxd-stat-warn .pxd-stat-value{color:#fcd34d}",
-      ".pxd-stat-muted .pxd-stat-value{color:#94a3b8}",
+      ".pxd-stat-muted .pxd-stat-value{color:var(--ds-ink-dim, #94a3b8)}",
       ".pxd-coverage-body{display:flex;flex-direction:column;gap:11px}",
       ".pxd-coverage-line{display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin-bottom:5px;font-size:11px}",
-      ".pxd-progress{height:7px;border-radius:999px;background:#020617;border:1px solid #1e293b;overflow:hidden}",
-      ".pxd-progress-fill{height:100%;border-radius:999px;background:#22d3ee;transition:width 180ms ease}",
+      ".pxd-progress{height:7px;border-radius:999px;background:var(--ds-sunken, #020617);border:1px solid var(--ds-line, #1e293b);overflow:hidden}",
+      ".pxd-progress-fill{height:100%;border-radius:999px;background:var(--ds-signal, #22d3ee);transition:width 180ms ease}",
       ".pxd-progress-good{background:linear-gradient(90deg,#059669,#34d399)}",
       ".pxd-progress-warn{background:linear-gradient(90deg,#b45309,#fbbf24)}",
       ".pxd-progress-bad{background:linear-gradient(90deg,#b91c1c,#fb7185)}",
       ".pxd-filter-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:9px}",
       ".pxd-filter-search{flex:1 1 220px;min-width:170px}",
       ".pxd-select{cursor:pointer}",
-      ".pxd-table-wrap{overflow-x:auto;border:1px solid #1e293b;border-radius:9px;background:#0b1220}",
+      ".pxd-table-wrap{overflow-x:auto;border:1px solid var(--ds-line, #1e293b);border-radius:9px;background:var(--ds-void, #0b1220)}",
       ".pxd-table{width:100%;border-collapse:collapse;font-size:11px;min-width:520px}",
-      ".pxd-table th{text-align:left;font-size:9px;text-transform:uppercase;letter-spacing:.08em;color:#94a3b8;background:#111827;padding:8px 9px;border-bottom:1px solid #1e293b;white-space:nowrap;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}",
-      ".pxd-table td{padding:8px 9px;border-bottom:1px solid #162033;vertical-align:top;color:#cbd5e1;word-break:break-word}",
+      ".pxd-table th{text-align:left;font-size:9px;text-transform:uppercase;letter-spacing:.08em;color:var(--ds-ink-dim, #94a3b8);background:var(--ds-raised, #111827);padding:8px 9px;border-bottom:1px solid var(--ds-line, #1e293b);white-space:nowrap;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}",
+      ".pxd-table td{padding:8px 9px;border-bottom:1px solid #162033;vertical-align:top;color:var(--ds-ink, #cbd5e1);word-break:break-word}",
       ".pxd-table tbody tr:last-child td{border-bottom:none}",
       ".pxd-table tbody tr:hover td{background:rgba(30,41,59,.45)}",
-      ".pxd-badge{display:inline-flex;align-items:center;border-radius:999px;padding:2px 7px;font-size:9px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;border:1px solid #334155;background:#1e293b;color:#cbd5e1;white-space:nowrap;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}",
+      ".pxd-badge{display:inline-flex;align-items:center;border-radius:999px;padding:2px 7px;font-size:9px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;border:1px solid var(--ds-line-strong, #334155);background:var(--ds-line, #1e293b);color:var(--ds-ink, #cbd5e1);white-space:nowrap;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}",
       ".pxd-badges{display:flex;flex-wrap:wrap;gap:4px}",
       ".pxd-good{background:#052e16;border-color:#166534;color:#86efac}",
       ".pxd-warn{background:#451a03;border-color:#92400e;color:#fcd34d}",
       ".pxd-bad{background:#450a0a;border-color:#991b1b;color:#fca5a5}",
-      ".pxd-neutral{background:#1e293b;border-color:#334155;color:#cbd5e1}",
-      ".pxd-badge-muted{background:#0f172a;border-color:#1e293b;color:#64748b}",
+      ".pxd-neutral{background:var(--ds-line, #1e293b);border-color:var(--ds-line-strong, #334155);color:var(--ds-ink, #cbd5e1)}",
+      ".pxd-badge-muted{background:var(--ds-raised, #0f172a);border-color:var(--ds-line, #1e293b);color:var(--ds-ink-mute, #64748b)}",
       ".pxd-sev-critical{background:#7f1d1d;border-color:#ef4444;color:#fee2e2}",
       ".pxd-sev-high{background:#7c2d12;border-color:#f97316;color:#ffedd5}",
       ".pxd-sev-medium{background:#713f12;border-color:#eab308;color:#fef9c3}",
       ".pxd-sev-low{background:#0c4a6e;border-color:#38bdf8;color:#e0f2fe}",
-      ".pxd-sev-info{background:#1e293b;border-color:#475569;color:#cbd5e1}",
-      ".pxd-mapping-line{font-size:11px;color:#94a3b8;margin:8px 0;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}",
-      ".pxd-info-line{font-size:11px;color:#cbd5e1;border:1px solid #164e63;background:#082f49;border-radius:8px;padding:9px 10px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}",
+      ".pxd-sev-info{background:var(--ds-line, #1e293b);border-color:#475569;color:var(--ds-ink, #cbd5e1)}",
+      ".pxd-mapping-line{font-size:11px;color:var(--ds-ink-dim, #94a3b8);margin:8px 0;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}",
+      ".pxd-info-line{font-size:11px;color:var(--ds-ink, #cbd5e1);border:1px solid #164e63;background:#082f49;border-radius:8px;padding:9px 10px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}",
       ".pxd-chip-row{display:flex;flex-wrap:wrap;gap:6px}",
-      ".pxd-chip{display:inline-flex;align-items:center;gap:7px;border:1px solid #334155;background:#0b1220;border-radius:8px;padding:6px 9px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}",
-      ".pxd-chip-label{font-size:10px;color:#94a3b8;text-transform:uppercase;letter-spacing:.05em}",
-      ".pxd-chip-value{font-size:12px;font-weight:700;color:#67e8f9;font-variant-numeric:tabular-nums}",
-      ".pxd-worker-card{border:1px solid #1e293b;background:#0b1220;border-radius:9px;padding:10px;margin-bottom:9px}",
+      ".pxd-chip{display:inline-flex;align-items:center;gap:7px;border:1px solid var(--ds-line-strong, #334155);background:var(--ds-void, #0b1220);border-radius:8px;padding:6px 9px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}",
+      ".pxd-chip-label{font-size:10px;color:var(--ds-ink-dim, #94a3b8);text-transform:uppercase;letter-spacing:.05em}",
+      ".pxd-chip-value{font-size:12px;font-weight:700;color:var(--ds-signal, #67e8f9);font-variant-numeric:tabular-nums}",
+      ".pxd-worker-card{border:1px solid var(--ds-line, #1e293b);background:var(--ds-void, #0b1220);border-radius:9px;padding:10px;margin-bottom:9px}",
       ".pxd-worker-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px}",
       ".pxd-kv-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:7px 14px}",
       ".pxd-kv{min-width:0}",
-      ".pxd-kv-label{font-size:9px;color:#64748b;text-transform:uppercase;letter-spacing:.07em;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}",
-      ".pxd-kv-value{font-size:11px;color:#cbd5e1;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;word-break:break-all;margin-top:2px}",
+      ".pxd-kv-label{font-size:9px;color:var(--ds-ink-mute, #64748b);text-transform:uppercase;letter-spacing:.07em;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}",
+      ".pxd-kv-value{font-size:11px;color:var(--ds-ink, #cbd5e1);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;word-break:break-all;margin-top:2px}",
       ".pxd-tools-summary{font-size:11px;color:#a5f3fc;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;margin-bottom:8px}",
       ".pxd-prune-row{display:flex;align-items:center;gap:9px;flex-wrap:wrap}",
       ".pxd-prune-output{margin-top:8px}",
-      ".pxd-pre{margin:0;padding:10px;border:1px solid #1e293b;border-radius:8px;background:#020617;color:#cbd5e1;font:11px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;overflow:auto;max-height:240px;white-space:pre-wrap;word-break:break-word}",
+      ".pxd-pre{margin:0;padding:10px;border:1px solid var(--ds-line, #1e293b);border-radius:8px;background:var(--ds-sunken, #020617);color:var(--ds-ink, #cbd5e1);font:11px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;overflow:auto;max-height:240px;white-space:pre-wrap;word-break:break-word}",
       "@media (max-width:680px){.pxd-panel{width:96vw;height:90vh;max-height:90vh}.pxd-header-controls{width:100%}#pxd-project-input{flex:1 1 120px;width:auto}.pxd-content{padding:10px}.pxd-section{padding:10px}}"
     ].join("\n");
     var style = document.createElement("style");
@@ -1357,17 +1427,9 @@
   /* ------------------------------------------------------------------ */
 
   function mount() {
-    if (document.getElementById("pxd-overlay")) return;
+    if (state.els.panel) return;
+    // Multi-Domain Console (Domains workspace) mounts inline inside #main-content.
     ensureStyle();
-
-    var launcher = h("button", {
-      id: "pxd-launcher",
-      type: "button",
-      class: "pxd-launcher",
-      title: "Open Multi-Domain Console (Web / Network / AD / Mobile / Firmware / OT)",
-      "aria-label": "Open Multi-Domain Console",
-      onclick: function () { openPanel(); }
-    }, ["Domains"]);
 
     var projectInput = h("input", {
       id: "pxd-project-input",
@@ -1435,7 +1497,6 @@
       if (ev.target === overlay) closePanel();
     });
 
-    state.els.launcher = launcher;
     state.els.overlay = overlay;
     state.els.panel = panel;
     state.els.projectInput = projectInput;
@@ -1444,11 +1505,29 @@
     state.els.tabs = tabs;
     state.els.content = content;
 
-    document.body.appendChild(launcher);
-    document.body.appendChild(overlay);
+    // P3.2: native workspace view replaces the floating launcher. The panel is
+    // mounted inline inside #domainsWorkspaceMount by default; the overlay is
+    // detached and used only when openModal() is explicitly called.
+    state.els.inlineMode = true;
+
+    var syncTimer = null;
+    function syncProject(force) {
+      var p = currentProject();
+      if (projectInput) projectInput.value = p;
+      if (state.open && (force || state.project !== p)) {
+        if (syncTimer) clearTimeout(syncTimer);
+        syncTimer = setTimeout(function () { refreshAll(p); }, 180);
+      }
+    }
+    window.addEventListener("proxsynth-project-changed", function () { syncProject(true); });
+    window.addEventListener("proxsynth-ws-message", function () {
+      if (!state.open) return;
+      if (syncTimer) clearTimeout(syncTimer);
+      syncTimer = setTimeout(function () { refreshAll(currentProject()); }, 350);
+    });
 
     document.addEventListener("keydown", function (ev) {
-      if (ev.key === "Escape" && state.open) {
+      if (ev.key === "Escape" && state.open && state.els.explicitModal === true) {
         ev.preventDefault();
         closePanel();
       }
@@ -1459,6 +1538,7 @@
 
   window.proxsynthDomains = {
     open: openPanel,
+    openModal: openModal,
     close: closePanel,
     toggle: function () {
       if (state.open) closePanel();

@@ -1028,6 +1028,26 @@ def write_register(
             "finding_id": None,
         }
 
+    # HITL gate: live OT writes require operator approval (fixture flows auto-approved).
+    try:
+        from backend.hitl import gate as _hitl_gate
+        _hg = _hitl_gate(
+            proj, "ot_write", endpoint,
+            {"address": int(address), "value": int(value), "function": function},
+            campaign_id=campaign_id, risk_level="CRITICAL", fixture=(fixture is not None),
+        )
+        if not _hg.get("approved"):
+            return {
+                "status": "PENDING_APPROVAL" if _hg.get("status") == "PENDING_APPROVAL" else "DENIED",
+                "allowed": False,
+                "reason": _hg.get("reason", "HITL_APPROVAL_REQUIRED"),
+                "request_id": _hg.get("request_id", ""),
+                "host": host, "port": int(port), "address": int(address), "function": function,
+                "evidence_id": "", "finding_id": None,
+            }
+    except Exception:
+        pass
+
     if fixture is None:
         if not _live_enabled():
             return {

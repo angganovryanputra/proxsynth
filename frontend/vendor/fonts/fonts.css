@@ -1,0 +1,17 @@
+/* Offline font fallbacks for air-gapped / OT environments.
+   No external CDN requests: prefer locally installed Inter / JetBrains Mono,
+   otherwise fall back to the OS UI/monospace stack declared in design-system.css. */
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 300 800;
+  font-display: swap;
+  src: local("Inter"), local("Inter Variable"), local("Segoe UI"), local("Helvetica Neue"), local("Arial");
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+  src: local("JetBrains Mono"), local("Cascadia Code"), local("Consolas"), local("Menlo"), local("monospace");
+}

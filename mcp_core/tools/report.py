@@ -895,6 +895,46 @@ async def run_pentest_command(
             f"Target is outside the project's EngagementScope allowlist; update scope before testing it."
         )
 
+    # HITL approval gate for active exploitation / destructive commands.
+    _high_risk_re = re.compile(
+        r"(--os-shell|--os-cmd|--sql-shell|--os-pwn|--dump|impacket-(psexec|secretsdump|wmiexec|smbexec)|"
+        r"psexec|secretsdump|msfconsole|invoke-shell|reverse[_-]?shell|nuclei[^\n]*-tags\s+rce|"
+        r"curl[^\n]*-X\s*(DELETE|PUT|PATCH)\b)",
+        re.IGNORECASE,
+    )
+    if _high_risk_re.search(cmd_clean or ""):
+        try:
+            from backend.hitl import gate as _hitl_gate
+            _hg = _hitl_gate(
+                target_project, "cli_high_risk", (cmd_clean or "")[:200],
+                {"command": (cmd_clean or "")[:1000], "tool_name": tool_name or "terminal"},
+                risk_level="HIGH", fixture=False,
+            )
+        except Exception:
+            _hg = {"approved": True}
+        if not _hg.get("approved"):
+            blocked_payload = {
+                "project": target_project,
+                "agent_id": target_agent,
+                "command": cmd_clean,
+                "tool_name": tool_name or "terminal",
+                "reasoning": reasoning or "",
+                "exit_code": -1,
+                "stdout": "",
+                "stderr": f"HITL_APPROVAL_REQUIRED: request_id={_hg.get('request_id', '')}",
+                "duration_ms": 0,
+                "status": "BLOCKED",
+                "error_code": "HITL_APPROVAL_REQUIRED",
+            }
+            cmd_id = await _persist_and_stream_command(blocked_payload)
+            cmd_id_str = f"#{cmd_id}" if cmd_id else "#untracked"
+            return (
+                f"[!] BLOCKED BY HITL APPROVAL GATE (Command ID: {cmd_id_str}):\n"
+                f"HITL_APPROVAL_REQUIRED request_id={_hg.get('request_id', '')}\n"
+                f"Approve it via POST /api/hitl/approvals/{{request_id}}/decide "
+                f"(or set PROXSYNTH_AUTO_APPROVE_HIGH_RISK=true for lab CI)."
+            )
+
     # Resolve execution working directory
     work_dir = CURRENT_DIR
     if cwd and os.path.isdir(cwd):

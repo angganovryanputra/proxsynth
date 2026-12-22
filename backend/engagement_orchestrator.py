@@ -47,6 +47,13 @@ from backend.database import SessionLocal, Finding, HttpLog, TargetAsset, Target
 ENGAGEMENT_REGISTRY: Dict[str, Dict[str, Any]] = {}
 # Live asyncio tasks for cancellation
 _ENGAGEMENT_ASYNCIO: Dict[str, asyncio.Task] = {}
+# Operator-paused engagements (worker loops idle until resumed)
+PAUSED_ENGAGEMENTS: set = set()
+
+
+async def _wait_if_paused(campaign_id: str) -> None:
+    while campaign_id in PAUSED_ENGAGEMENTS:
+        await asyncio.sleep(0.25)
 
 
 def _now_iso() -> str:
@@ -430,6 +437,7 @@ async def _worker_loop(
     processed = 0
     failed = 0
     while budget_counter[0] < budget_tasks:
+        await _wait_if_paused(campaign_id)
         task = claim_next_task(
             campaign_id=campaign_id,
             owner=worker_id,
@@ -593,6 +601,7 @@ async def _finish_domain_engagement(
     )
 
     # ---------------- VERIFICATION ----------------
+    await _wait_if_paused(campaign_id)
     _set_phase(report, "VERIFICATION")
     vres = {"candidates": 0, "verified": 0, "inconclusive": 0}
     if auto_verify:
@@ -936,6 +945,7 @@ async def _execute_engagement(
                 report["coverage_swarm"] = {"error": str(ex)}
 
         # ---------------- Phase 6: verification pass ----------------
+        await _wait_if_paused(campaign_id)
         _set_phase(report, "VERIFICATION")
         if auto_verify:
             verify_res = await _verify_unverified_findings(campaign_id, clean_proj, limit=20)
@@ -1239,6 +1249,14 @@ async def resume_engagement(
     cid = (campaign_id or "").strip()
     if not cid:
         return {"status": "error", "message": "campaign_id is required."}
+    if cid in PAUSED_ENGAGEMENTS:
+        PAUSED_ENGAGEMENTS.discard(cid)
+        report = ENGAGEMENT_REGISTRY.get(cid)
+        if report is not None and _ENGAGEMENT_ASYNCIO.get(cid) is not None and not _ENGAGEMENT_ASYNCIO[cid].done():
+            report["status"] = "RUNNING"
+            report.pop("paused_at", None)
+            _persist(report)
+            return {"status": "RESUMED", "campaign_id": cid, "resumed_from": "PAUSED"}
     existing = _ENGAGEMENT_ASYNCIO.get(cid)
     if existing is not None and not existing.done():
         return {"status": "ALREADY_RUNNING", "campaign_id": cid}
@@ -1293,10 +1311,53 @@ async def resume_engagement(
     }
 
 
+def pause_engagement(campaign_id: str) -> Dict[str, Any]:
+    """Pauses an active engagement: workers idle until resume or cancel."""
+    cid = (campaign_id or "").strip()
+    if not cid:
+        return {"status": "error", "message": "campaign_id is required."}
+    PAUSED_ENGAGEMENTS.add(cid)
+    report = ENGAGEMENT_REGISTRY.get(cid)
+    if report is not None:
+        report["status"] = "PAUSED"
+        report["paused_at"] = _now_iso()
+        _persist(report)
+    return {"status": "PAUSED", "campaign_id": cid}
+
+
+def steer_engagement(campaign_id: str, note: str, project: Optional[str] = None, actor: str = "operator") -> Dict[str, Any]:
+    """Appends an operator steering note to the engagement blackboard (AgentArtifact)."""
+    cid = (campaign_id or "").strip()
+    text = (note or "").strip()
+    if not cid:
+        return {"status": "error", "message": "campaign_id is required."}
+    if not text:
+        return {"status": "error", "message": "note is required."}
+    report = ENGAGEMENT_REGISTRY.get(cid) or {}
+    proj = _clean_project(project or report.get("project") or "default")
+    art = add_artifact(
+        campaign_id=cid,
+        kind="operator_note",
+        payload={"note": text[:4000], "actor": actor, "source": "operator"},
+        project=proj,
+    )
+    if report:
+        notes = report.setdefault("operator_notes", [])
+        notes.append({"note": text[:4000], "actor": actor, "created_at": _now_iso()})
+        _persist(report)
+    try:
+        from backend.audit_log import append_entry
+        append_entry(proj, "OPERATOR", actor, "STEERING_NOTE", "engagement", cid, {"note": text[:500]})
+    except Exception:
+        pass
+    return {"status": "success", "campaign_id": cid, "artifact": art}
+
+
 async def cancel_engagement(campaign_id: str) -> Dict[str, Any]:
     cid = (campaign_id or "").strip()
     if not cid:
         return {"status": "error", "message": "campaign_id is required."}
+    PAUSED_ENGAGEMENTS.discard(cid)
     cancelled_tasks = cancel_campaign_tasks(cid)
     live = _ENGAGEMENT_ASYNCIO.pop(cid, None)
     cancelled_runner = False

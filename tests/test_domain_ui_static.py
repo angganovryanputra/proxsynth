@@ -18,8 +18,8 @@ class DomainUiStaticTests(unittest.TestCase):
     def test_domains_script_is_loaded_by_index(self):
         self.assertRegex(
             self.html,
-            r'<script\s+[^>]*src=["\']/js/domains\.js["\'][^>]*>\s*</script>',
-            "frontend/index.html must include <script src='/js/domains.js'></script>",
+            r'<script\s+[^>]*src=["\']/static/js/domains\.js(?:\?[^"\']*)?["\'][^>]*>\s*</script>',
+            "frontend/index.html must include <script src='/static/js/domains.js'></script>",
         )
 
     def test_console_branding_launcher_and_platform_tabs(self):
@@ -54,7 +54,7 @@ class DomainUiStaticTests(unittest.TestCase):
         self.assertRegex(
             self.js,
             re.compile(
-                r"/api/domains/summary\?project=.*?fetch\(\"/api/engagements/latest/domain-summary",
+                r"/api/domains/summary\?project=.*?(?:psFetch|fetch)\(\"/api/engagements/latest/domain-summary",
                 re.S,
             ),
             "alias endpoint must fall back to latest campaign domain-summary",
@@ -64,7 +64,7 @@ class DomainUiStaticTests(unittest.TestCase):
         self.assertIn("/api/tools/capabilities", self.js)
         self.assertIn("/api/evidence/prune", self.js)
         self.assertIn("dry_run=true", self.js)
-        self.assertIn('fetch(url, { method: "POST" })', self.js)
+        self.assertRegex(self.js, r'(?:psFetch|fetch)\(url, \{ method: "POST" \}\)')
         self.assertIn("res.status === 404 || res.status === 405", self.js)
 
     def test_dom_rendering_is_xss_safe(self):
