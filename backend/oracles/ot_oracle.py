@@ -143,13 +143,21 @@ def _v_unauth_read(data: Dict[str, Any]) -> Tuple[str, str, Dict[str, Any]]:
 
 
 def _v_plaintext(data: Dict[str, Any]) -> Tuple[str, str, Dict[str, Any]]:
-    tokens = ("MODBUS", "DNP3", "S7")
-    protocol = data.get("protocol")
-    if protocol:
-        up = str(protocol).upper()
-        if any(t in up for t in tokens):
-            return "VERIFIED", f"plaintext protocol {protocol}", {"protocol": protocol}
-        return "REFUTED", f"protocol {protocol} is not plaintext OT protocol", {"protocol": protocol}
+    tokens = (
+        "MODBUS", "DNP3", "S7", "BACNET", "ENIP", "EIP", "ETHERNET/IP",
+        "CIP", "OPCUA", "OPC UA", "ISO-ON-TCP", "ISO/COP",
+    )
+    for key in ("plaintext_protocol", "protocol", "protocol_name"):
+        protocol = data.get(key)
+        if isinstance(protocol, bool):
+            if protocol:
+                return "VERIFIED", f"{key} is True", {key: True}
+            return "REFUTED", f"{key} is False", {key: False}
+        if protocol:
+            up = str(protocol).upper()
+            if any(t in up for t in tokens):
+                return "VERIFIED", f"plaintext protocol {protocol}", {key: protocol}
+            return "REFUTED", f"protocol {protocol} is not plaintext OT protocol", {key: protocol}
     protocols = data.get("protocols")
     if isinstance(protocols, (list, tuple)) and protocols:
         ups = [str(p).upper() for p in protocols]
@@ -228,18 +236,34 @@ def _v_identification(data: Dict[str, Any]) -> Tuple[str, str, Dict[str, Any]]:
         if any(str(v or "").strip() for v in ident.values()):
             return "VERIFIED", "device identification exposed", {"identification": ident}
         return "REFUTED", "identification empty", {}
+    if isinstance(data.get("device_identification"), str):
+        val = str(data.get("device_identification") or "").strip()
+        if val:
+            return "VERIFIED", f"device_identification exposed: {val}", {"device_identification": val}
+        return "REFUTED", "device_identification is empty", {}
     if data.get("device_identification") is True:
         return "VERIFIED", "device_identification True", {}
     if data.get("device_identification") is False:
         return "REFUTED", "device_identification False", {}
+    for key in ("product_name", "model", "vendor", "revision"):
+        val = str(data.get(key) or "").strip()
+        if val:
+            extra = {key: val}
+            if data.get("revision") is not None:
+                extra["revision"] = data.get("revision")
+            return "VERIFIED", f"{key} exposed: {val}", extra
     return "INCONCLUSIVE", "no device_id marker", {}
 
 
 def _v_default_creds(data: Dict[str, Any]) -> Tuple[str, str, Dict[str, Any]]:
-    for key in ("default_creds", "default_credentials", "credential_valid"):
+    for key in ("default_creds", "default_credentials", "credential_valid",
+                "default_creds_found", "default"):
         if key in data and data.get(key) is not None:
             if data.get(key):
-                return "VERIFIED", f"{key} True", {key: data.get(key)}
+                extra = {key: data.get(key)}
+                if data.get("username"):
+                    extra["username"] = data.get("username")
+                return "VERIFIED", f"{key} True", extra
             return "REFUTED", f"{key} False", {key: data.get(key)}
     return "INCONCLUSIVE", "no default creds marker", {}
 

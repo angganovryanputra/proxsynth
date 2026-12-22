@@ -38,7 +38,7 @@
 - [🚀 Quick Start (3 Minutes)](#-quick-start-3-minutes)
 - [🔌 MCP Client Integrations (Claude Code, Cursor, Windsurf, OpenCode, Hermes, Antigravity)](#-mcp-client-integrations)
 - [🛠️ Complete FastMCP Tools Reference](#️-complete-fastmcp-tools-reference)
-- [🧪 Rigorous Testing & Verification (59 Tests Passing)](#-rigorous-testing--verification-59-tests-passing)
+- [🧪 Rigorous Testing & Verification (283 Tests Passing)](#-rigorous-testing--verification-283-tests-passing)
 - [🤖 GitHub Actions CI/CD Pipeline](#-github-actions-cicd-pipeline)
 - [⚖️ License & Ethics](#️-license--ethics)
 
@@ -452,7 +452,7 @@ Exposes granular fine-grained tools across 15 distinct functional modules (`traf
 
 ---
 
-## 🧪 Rigorous Testing & Verification (59 Tests Passing)
+## 🧪 Rigorous Testing & Verification (283 Tests Passing)
 
 ProxSynth enforces a zero-regression, zero-bug quality policy. Every release is verified through comprehensive test suites:
 
@@ -461,7 +461,7 @@ ProxSynth enforces a zero-regression, zero-bug quality policy. Every release is 
 .\venv\Scripts\python.exe -m unittest discover -s tests
 
 ----------------------------------------------------------------------
-Ran 129 tests in 138.879s: OK (100% Pass Rate)
+Ran 283 tests in ~145s: OK (skipped=3 live worker tests; run with PROXSYNTH_LIVE=1 + worker container)
 
 ✓ tests/test_cognitive_powerhouse_v3.py (Swissky Vault, BOLA Offset, Match & Replace, OAST Correlation)
 ✓ tests/test_autonomous_engine.py (Full 7-phase Zero-Human-Interaction campaign validation)
@@ -488,7 +488,7 @@ ProxSynth features automated continuous integration via `.github/workflows/ci.ym
 * **Pipeline Gates**:
   1. Automated dependency installation and Playwright Chromium provisioning.
   2. Bytecode syntax compilation gate (`py_compile`).
-  3. Full 129 unit tests execution.
+  3. Full 283 unit tests execution (offline/mock provider).
   4. Acceptance gate self-test (`self_test.py`).
   5. Cognitive Pentest Hexagon verification (`test_cognitive_hexagon.py`).
   6. Git hygiene and secret leak check (ensures clean repo, zero untracked runtime artifacts).
@@ -504,14 +504,52 @@ ProxSynth is released under the **MIT License**.
 
 ---
 
-## Multi-Domain Expansion (Network, AD, Mobile, Firmware, OT) — tool-first
+## Multi-Domain Expansion (Network, AD, Mobile, Firmware, OT) â€” current state
 
-- MCP stays 8 hexagon tools; `proxsynth_recon`, `proxsynth_audit`, `proxsynth_autonomous_step`, `proxsynth_context` accept `platform: auto|web|network|ad|mobile|firmware|ot`. Actions: `proxsynth_autonomous_step(action="capabilities"|"provision")`, `proxsynth_context(action="capabilities")`. Resources: `resource://surface/{network,ad,mobile,firmware,ot}`, `resource://tools/catalog`, `resource://campaigns/{cid}/capability-gaps`.
-- Foundation: `backend/evidence_store.py` (`EvidenceRecord`, `ProtocolExchange`, hash verification), `backend/scope_policy.py` (per-domain scope + `check_ot_write`), `backend/oracles/` (registry + per-domain oracles), `backend/domain_coverage.py` + `backend/coverage_taxonomy.py` (63 categories), `backend/target_classifier.py`, `backend/finding_store.py`, `backend/domain_intake.py`.
-- Tool layer: `backend/tool_catalog.py` (capability allowlist), `backend/tool_provisioner.py` (`PROXSYNTH_TOOL_PROVIDER=docker|local|mock|auto`, `PROXSYNTH_TOOL_AUTOPROVISION`, `PROXSYNTH_KALI_CONTAINER`, `PROXSYNTH_TOOL_OFFLINE`), `docker/kali-worker.Dockerfile`, `docker/docker-compose.yml`, `docker/versions.lock`.
-- Domain packs: `backend/domain_network.py`, `backend/ad_graph.py`, `backend/mobile_static.py` + `backend/mobile_dynamic.py`, `backend/firmware_pipeline.py` + `backend/cve_correlator.py`, `backend/ot_pcap.py` + `backend/domain_ot.py`; oracles in `backend/oracles/<domain>_oracle.py`.
-- Orchestrator: `TARGET_CLASSIFICATION → CAPABILITY_PREFLIGHT → (domain) PLANNING → WORKER_POOL → VERIFICATION → REPORTING`; `_execute_task` dispatches `net:`, `ad:`, `mobile:`, `fw:`, `ot:` roles; `plan_tasks(platform=..., target=...)`.
-- Reporting/API: `backend/domain_report.py`; `POST /api/engagements/upload`, `GET /api/engagements/{cid}/domain-summary`, `GET /api/evidence/{id}`, `GET /api/tools/capabilities`, `GET /api/engagements/{cid}/report/sarif|markdown`; `frontend/js/domains.js`.
+Proxsynth extends beyond web pentesting with five domain packs. The MCP surface stays **8 hexagon tools**;
+`proxsynth_recon`, `proxsynth_audit`, `proxsynth_autonomous_step`, and `proxsynth_context` accept
+`platform: "auto"|"web"|"network"|"ad"|"mobile"|"firmware"|"ot"`.
+
+### Targets
+- **network**: IP / CIDR / `host:port` (`10.10.0.0/24`, `10.10.0.5:445`)
+- **ad**: `ad://<domain>` / `domain` + `dc_ip` / `ldap://` / `smb://`
+- **mobile**: `.apk` / `.ipa` / `mobile://<package>`
+- **firmware**: `firmware://<path>` / `.bin` / `.img` / `.trx` / `.squashfs` / `.ubi`
+- **ot**: `ot://<host>` / `ot://<host>:<port>` / `.pcap` / `.pcapng`
+
+### Workflow
+1. `proxsynth_recon(target="<target>", platform="<domain>", project="<name>")` â€” classify + plan + seed coverage cells.
+2. `proxsynth_autonomous_step(action="engage", target="<target>", platform="<domain>", project="<name>", run_to_completion=true)` â€”
+   phases: `TARGET_CLASSIFICATION â†’ CAPABILITY_PREFLIGHT â†’ PLANNING â†’ WORKER_POOL â†’ VERIFICATION â†’ REPORTING`.
+3. Targeted checks: `proxsynth_audit(target_url="<target>", platform="ad", category="ADCS_ESC", project="<name>")`.
+4. Tools: `proxsynth_autonomous_step(action="capabilities"|"provision", platform="ad")`;
+   `proxsynth_context(action="capabilities", platform="network")`.
+5. Context/resources: `proxsynth_context(action="features"|"behavior", platform="<domain>")`,
+   `resource://surface/{network,ad,mobile,firmware,ot}`, `resource://tools/catalog`,
+   `resource://campaigns/{cid}/capability-gaps`.
+
+### Foundation
+- `backend/evidence_store.py` â€” hash-verified `EvidenceRecord` (`sha256`) + `ProtocolExchange` raw request/response for SMB/LDAP/Kerberos/Modbus/...
+- `backend/scope_policy.py` â€” per-domain scope: `allowed_cidrs`, `denied_cidrs`, `allowed_ports`, `allowed_domains`, `allowed_sid_prefixes`, `allowed_packages`, `allowed_firmware_hashes`, `allowed_ot_endpoints`, `ot_write_policy=read_only|allowlist`, `ot_register_ranges`, `device_serials`.
+- Anti-hallucination gate accepts HTTP `log_id` **or** hash-verified `evidence_id`; non-HTTP findings require evidence.
+- `backend/oracles/` â€” deterministic registry (`VERIFIED` / `REFUTED` / `INCONCLUSIVE`) with 5 domain oracle modules; persisted on `Finding` (`verification_status`, `oracle_name`, `oracle_verdict`).
+- `backend/domain_coverage.py` + `backend/coverage_taxonomy.py` â€” 63 categories: NETWORK 13, AD 14, MOBILE 13, FIRMWARE 12, OT 11 with atomic claims, standard refs (MITRE ATT&CK, MASVS/MSTG, CWE, IEC 62443), and `SKIPPED_NO_TOOL` cells.
+- `backend/target_classifier.py`, `backend/finding_store.py`, `backend/domain_intake.py`, `backend/domain_report.py`.
+
+### Domain packs â€” live behavior
+- **NETWORK** (`backend/domain_network.py`): tool-first live probes via the Kali worker â€” `nmap` discovery (`-oX -`), `nxc smb` (signing), `smbclient -N -L` (null session/shares), `snmpwalk`, `showmount -e`, `testssl.sh --jsonfile`, `dig AXFR`, `nmap -sU`; pure-Python fallbacks (SMB2 negotiate, SNMP BER, TLS handshake, AXFR, UDP probe, TCP banner) when tools are absent. Every probe respects `scope_policy`.
+- **AD** (`backend/ad_graph.py`): offline BloodHound ZIP / Certipy JSON / NetExec JSON importers; graph analysis (`shortest_path_to_da`, `acl_abuse_paths`, `dcsync_principals`, `delegation_findings`, `adcs_findings`, `trust_findings`); live collector via `dig`, `ldapsearch`, `nxc`, `impacket-GetNPUsers`, `impacket-GetUserSPNs`, `bloodhound-python`, `certipy`. Credentials resolve from inputs â†’ env (`PROXSYNTH_AD_USER/PASS/DOMAIN/DC/CCACHE`) â†’ `ActiveSession` vault (incl. Basic auth headers); passwords are passed via env inside the worker (never in argv/logs) and redacted. Kerberos ccache supported (`KRB5CCNAME`, `-k -no-pass`). Optional controlled ACL verification: `verify_acl_edge_live(...)` (requires `PROXSYNTH_AD_LIVE_WRITE=1`, scope allowlist, or `fixture={"before","after"}` offline).
+- **MOBILE** (`backend/mobile_static.py`, `backend/mobile_dynamic.py`): APK manifest (text XML + minimal binary AXML parser) and IPA plist fallback; live `aapt` + optional `jadx` decompile via worker; secret scan (redacted; hash + prefix only), crypto/WebView/network-security-config checks. Dynamic: `adb` via worker (`ADB_SERVER_SOCKET` supported), deep-link start, content query, logcat, screenshot, and **Frida live** (`frida -f <pkg> -l script`, script saved under `evidence/_worker_out/frida_*.js` â€” hook attach + TrustManager probe). Static evidence bound to hashes; dynamic evidence `TOOL_OUTPUT`/`SCREENSHOT`.
+- **FIRMWARE** (`backend/firmware_pipeline.py`, `backend/cve_correlator.py`): magic identify, safe zip/tar extraction, live `unsquashfs`/`ubireader_extract_*`, `binwalk -e` fallback for unknown formats, SBOM (opkg/dpkg, BusyBox, ELF arch, Python `checksec_fallback`), secret audit (redacted), update/debug/secure-boot audit, CycloneDX export. CVE: local `CveRecord` matching + live `cve-bin-tool --format json`; feed import supports direct JSON, OSV and NVD 2.0 (`python -m backend.cve_correlator import <file>`). Emulation: `emulate_image()`/`fw:emulate` â€” fixture offline or live `qemu-*-static -L <rootfs> <binary>` (arch auto-detect).
+- **OT** (`backend/ot_pcap.py`, `backend/domain_ot.py`): pure-Python PCAP parser (Ethernet/IPv4/TCP/UDP/ARP + Modbus MBAP function codes) with live `tshark -T json` enrichment. Active probes: Modbus (raw socket, live routed through worker, MEI 0x2B identification + CVE match), S7 (COTP CR probe), DNP3 link status, BACnet Who-Is/I-Am, EtherNet/IP ListIdentity, OPC UA (HEL/ACK + optional `asyncua` browse). Default-credential check for HMI/HTTP (`check_default_creds`, password stored as hash prefix only). Purdue level mapping + conduit violations; write only when `ot_write_policy=allowlist` and register/endpoint allowlisted (hard gate `check_ot_write`).
+
+### Scope, safety, operations
+- `proxsynth_execute` / `run_pentest_command` enforces `EngagementScope` on parsed CLI targets (URL/IP/CIDR/hostname) before running; opt-out `PROXSYNTH_CLI_SCOPE_ENFORCE=0`.
+- `backend/version_lock.py` + `docker/versions.lock`: baseline minimum tool versions; `GET /api/tools/versions` reports installed vs locked; included in `/api/tools/capabilities`.
+- `backend/evidence_retention.py`: age/size pruning (`POST /api/evidence/prune`, `python -m backend.evidence_retention`, env `PROXSYNTH_EVIDENCE_MAX_AGE_DAYS` / `PROXSYNTH_EVIDENCE_MAX_TOTAL_MB`); never deletes outside `evidence/`.
+- Reporting API: `POST /api/engagements/upload`, `GET /api/engagements/{cid}/domain-summary`, `GET /api/domains/summary`, `GET /api/domains/sarif`, `GET /api/evidence/{id}`, `GET /api/tools/capabilities`, `GET /api/tools/versions`, `GET /api/worker/status`, `GET /api/engagements/{cid}/report/sarif|markdown`.
+- Dashboard: `frontend/js/domains.js` â€” **Multi-Domain Console** modal (tabs WEB/NETWORK/AD/MOBILE/FIRMWARE/OT, coverage, findings filter, AD graph paths, mobile app badges, firmware SBOM/CVE, Purdue, network services, Tools & Worker panel, Prune evidence button).
+- Live CI: `.github/workflows/live-worker.yml` (workflow_dispatch + nightly) starts stock Kali container and runs `tests/live/test_live_worker.py` (skipped unless `PROXSYNTH_LIVE=1`).
 
 ---
 
@@ -528,21 +566,35 @@ docker run -d --name proxsynth-kali-worker --restart unless-stopped `
   -w /work kalilinux/kali-rolling sleep infinity
 ```
 
-- Provider: `PROXSYNTH_TOOL_PROVIDER=auto` picks `docker` when the container is running, else `local`.
-- Auto-provision: in docker mode, missing tools are installed on demand via `apt-get` / `pipx` inside the container
-  (`PROXSYNTH_TOOL_AUTOPROVISION` defaults to true for docker, false for local; `PROXSYNTH_TOOL_OFFLINE=1` disables installs).
-  The bare image gets bootstrapped once (python3/pipx/curl/file/unzip/jq) before pipx installs.
-- Execution bridge: `backend/worker_exec.py` runs commands via `docker exec -i -w /work [-e ...] proxsynth-kali-worker ...`.
-  Host `evidence/` is mounted at `/work/evidence`; arbitrary host files are staged into
-  `evidence/_worker_stage/<sha12>/<name>` and passed as `/work/evidence/_worker_stage/...`.
-- Live adapters routed through the bridge (with `PROXSYNTH_LIVE=1`):
-  network discovery (`nmap -oX -`), AD collection (`dig`, `ldapsearch`, `nxc`, `impacket-GetNPUsers/GetUserSPUs`,
-  `bloodhound-python`, `certipy`), mobile static (`aapt`, optional `jadx` decompile), mobile dynamic (`adb`;
-  set `ADB_SERVER_SOCKET=tcp:host.docker.internal:5037` with a host `adb -a -P 5037 server nodaemon`),
-  firmware extraction (`unsquashfs`, `ubireader_extract_*`), OT PCAP enrichment (`tshark -T json`).
+- Provider: `PROXSYNTH_TOOL_PROVIDER=auto` picks `docker` when the container runs, else `local` (`docker|local|mock` explicit).
+- Auto-provision: in docker mode missing tools are installed on demand via `apt-get` / `pipx` inside the container
+  (`PROXSYNTH_TOOL_AUTOPROVISION` defaults true for docker, false for local; `PROXSYNTH_TOOL_OFFLINE=1` disables installs).
+  Bare image is bootstrapped once (`ca-certificates python3 python3-pip pipx curl file unzip jq`).
+- Execution bridge: `backend/worker_exec.py` runs `docker exec -i -w /work [-e ...] proxsynth-kali-worker ...`;
+  host `evidence/` is mounted at `/work/evidence`; external files are staged in `evidence/_worker_stage/<sha12>/<name>`.
+- Live mode: `PROXSYNTH_LIVE=1` enables domain live roles; `PROXSYNTH_OT_LIVE=1` for OT-specific live probes.
+- Mobile dynamic in Docker: run an adb server on host (`adb -a -P 5037 server nodaemon`) and set
+  `ADB_SERVER_SOCKET=tcp:host.docker.internal:5037`; Frida uses the same device connection.
 - Generic CLI: `proxsynth_execute(command="nmap ...")` runs inside the worker when Docker is active
-  (`PROXSYNTH_EXECUTE_VIA_WORKER=auto|0`; local scripts with `script_content` still run on host).
-- Diagnostics: `GET /api/tools/capabilities` includes `worker` status (`provider`, `container_running`, mount roots);
-  `proxsynth_autonomous_step(action="capabilities"|"provision", platform=...)` reports/provisions tools.
-- Optional production image: `docker/kali-worker.Dockerfile` (pinned packages) remains available for offline/prod builds,
-  but is not required for development.
+  (`PROXSYNTH_EXECUTE_VIA_WORKER=auto|0`; local `script_content` scripts still run on host).
+- Diagnostics: `GET /api/tools/capabilities` (includes `worker`, `version_lock`, `version_status`), `GET /api/worker/status`.
+- Optional production image: `docker/kali-worker.Dockerfile` remains for pinned offline builds; not required for development.
+
+### Environment variables (multi-domain)
+
+| Variable | Purpose |
+|---|---|
+| `PROXSYNTH_TOOL_PROVIDER` | `auto` / `docker` / `local` / `mock` |
+| `PROXSYNTH_KALI_CONTAINER` | Worker container name (default `proxsynth-kali-worker`) |
+| `PROXSYNTH_TOOL_AUTOPROVISION` | `1` / `0`; default true in docker mode |
+| `PROXSYNTH_TOOL_OFFLINE` | `1` disables installs |
+| `PROXSYNTH_TOOL_INSTALL_TIMEOUT` | apt/pipx install timeout seconds |
+| `PROXSYNTH_LIVE` | `1` enables live domain roles/probes |
+| `PROXSYNTH_OT_LIVE` | `1` enables OT live probes |
+| `PROXSYNTH_EXECUTE_VIA_WORKER` | `auto` / `0` / `force` for `proxsynth_execute` |
+| `PROXSYNTH_CLI_SCOPE_ENFORCE` | `0` opts out of CLI target scope enforcement |
+| `PROXSYNTH_AD_USER/PASS/DOMAIN/DC/CCACHE` | AD credentials/ticket fallback (or use session vault) |
+| `PROXSYNTH_AD_LIVE_WRITE` | `1` permits controlled ACL LDAP write verification (scope still enforced) |
+| `PROXSYNTH_EVIDENCE_MAX_AGE_DAYS` / `PROXSYNTH_EVIDENCE_MAX_TOTAL_MB` | Evidence retention limits |
+| `PROXSYNTH_EVIDENCE_DIR` / `PROXSYNTH_EVIDENCE_MAX_MB` | Evidence root / max blob size |
+| `ADB_SERVER_SOCKET` | Host adb server for containerized dynamic mobile tests |

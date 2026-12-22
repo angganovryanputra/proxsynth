@@ -19,7 +19,9 @@ import struct
 import subprocess
 import time
 import urllib.parse
+import uuid
 import xml.etree.ElementTree as ET
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from backend import scope_policy
@@ -36,7 +38,7 @@ from backend.domain_coverage import (
     ensure_cells,
     update_domain_cell,
 )
-from backend.evidence_store import store_blob, store_exchange, verify_evidence
+from backend.evidence_store import EVIDENCE_ROOT, store_blob, store_exchange, verify_evidence
 from backend.finding_store import record_finding
 from backend.target_manager import add_or_update_service, upsert_target_asset
 
@@ -198,7 +200,13 @@ def parse_snmp_sysdescr(text: str) -> str:
     if not raw:
         return ""
     m = re.search(r"sysDescr(?:\.0)?\s*=\s*(.*)", raw, re.IGNORECASE | re.DOTALL)
-    val = m.group(1).strip() if m else raw
+    if m:
+        val = m.group(1).strip()
+    elif "=" in raw:
+        # Numeric-OID output (snmpwalk -On): iso.3.6.1.2.1.1.1.0 = STRING: "..."
+        val = raw.split("=", 1)[1].strip()
+    else:
+        val = raw
     val = re.sub(r"^STRING:\s*", "", val, flags=re.IGNORECASE).strip()
     val = val.splitlines()[0].strip() if val else ""
     val = val.strip('"').strip("'").strip()
@@ -877,8 +885,479 @@ def _fixture_summary(fixture: Dict[str, Any], category: str, host: str, port: in
     return summary_out
 
 
-def _live_probe(host: str, port: int, service: str, category: str) -> Tuple[Dict[str, Any], bool, Any]:
+def _env_flag(name: str) -> bool:
+    return os.getenv(name, "0").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _network_live_enabled() -> bool:
+    return _env_flag("PROXSYNTH_LIVE") or _env_flag("PROXSYNTH_NETWORK_LIVE")
+
+
+def _ensure_tool_capability(capability_id: str, project: str) -> Optional[Dict[str, Any]]:
+    """Ensures a catalog capability; returns the ensure() result only if ready/installed."""
+    try:
+        from backend.tool_provisioner import ensure as ensure_cap
+        cap = ensure_cap(capability_id, project=project)
+    except Exception:
+        return None
+    if isinstance(cap, dict) and cap.get("status") in ("ready", "installed"):
+        return cap
+    return None
+
+
+def _worker_run(argv: List[str], timeout: int = 30) -> Optional[Dict[str, Any]]:
+    """Short-timeout worker execution; never raises, returns None on transport failure."""
+    try:
+        from backend import worker_exec
+        res = worker_exec.run([str(a) for a in argv], timeout=timeout)
+        return res if isinstance(res, dict) else None
+    except Exception:
+        return None
+
+
+def _parse_nxc_signing(text: str) -> Optional[bool]:
+    """Returns True when SMB signing is required/enabled, False when disabled, None unknown."""
+    m = re.search(r"signing\s*:\s*(true|false)", text or "", re.IGNORECASE)
+    if not m:
+        return None
+    return m.group(1).lower() == "true"
+
+
+def _parse_smbclient_list(text: str) -> Tuple[bool, List[str]]:
+    """Parses `smbclient -N -L` output into (anonymous_login_successful, shares)."""
+    anonymous = False
+    shares: List[str] = []
+    for line in (text or "").splitlines():
+        low = line.strip().lower()
+        if "anonymous login successful" in low:
+            anonymous = True
+        m = re.match(
+            r"^\s*([A-Za-z0-9$._-]+)\s+(Disk|IPC|Printer|CD-ROM|Special)\b",
+            line,
+            re.IGNORECASE,
+        )
+        if m:
+            name = m.group(1)
+            if name.lower() not in ("sharename", "server", "workgroup") and name not in shares:
+                shares.append(name)
+    return anonymous, shares
+
+
+_TESTSSL_WEAK_IDS = {"ssl2", "sslv2", "ssl3", "sslv3", "tls1", "tls1_0", "tls1_1"}
+_TESTSSL_PROTOCOL_ORDER = [
+    ("ssl2", "SSLv2"), ("sslv2", "SSLv2"),
+    ("ssl3", "SSLv3"), ("sslv3", "SSLv3"),
+    ("tls1", "TLSv1.0"), ("tls1_0", "TLSv1.0"),
+    ("tls1_1", "TLSv1.1"),
+    ("tls1_2", "TLSv1.2"),
+    ("tls1_3", "TLSv1.3"),
+]
+
+
+def _parse_testssl_json(payload: Any) -> Dict[str, Any]:
+    """Pure parser for testssl.sh --jsonfile output (list of {id, severity, finding})."""
+    out: Dict[str, Any] = {
+        "ok": False,
+        "tls_weak": False,
+        "tls_version": "",
+        "cipher": "",
+        "findings": [],
+    }
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except Exception:
+            return out
+    if isinstance(payload, dict):
+        for key in ("scanResult", "results", "findings"):
+            if isinstance(payload.get(key), list):
+                payload = payload[key]
+                break
+        else:
+            return out
+    if not isinstance(payload, list):
+        return out
+    entries = [e for e in payload if isinstance(e, dict)]
+    out["ok"] = True
+
+    proto_rank = {}
+    for idx, (pid, _label) in enumerate(_TESTSSL_PROTOCOL_ORDER):
+        proto_rank.setdefault(pid, idx)
+    offered: Dict[str, int] = {}
+    weak = False
+    cipher = ""
+    findings: List[Dict[str, str]] = []
+
+    for e in entries:
+        eid = str(e.get("id") or "").strip().lower()
+        sev = str(e.get("severity") or "").strip().upper()
+        finding = str(e.get("finding") or "").strip()
+        flow = finding.lower()
+        findings.append({"id": eid, "severity": sev, "finding": finding})
+
+        if sev in ("HIGH", "CRITICAL") and (
+            eid in _TESTSSL_WEAK_IDS
+            or any(w in flow for w in ("weak", "vulnerable", "offered"))
+        ):
+            weak = True
+
+        if eid in proto_rank and "not offered" not in flow and "not supported" not in flow:
+            if "offered" in flow or sev in ("HIGH", "CRITICAL"):
+                offered[eid] = proto_rank[eid]
+
+        if "cipher" in eid or "cipher" in flow:
+            if finding and "not offered" not in flow:
+                if sev in ("HIGH", "CRITICAL", "WARN", "LOW") or eid.startswith("cipher"):
+                    if not cipher:
+                        cipher = finding[:160]
+
+    if offered:
+        best = min(offered.items(), key=lambda kv: kv[1])[0]
+        for pid, label in _TESTSSL_PROTOCOL_ORDER:
+            if pid == best:
+                out["tls_version"] = label
+                break
+
+    out["tls_weak"] = bool(weak)
+    out["cipher"] = cipher
+    out["findings"] = findings
+    return out
+
+
+def _tool_first_probe(
+    host: str,
+    port: int,
+    service: str,
+    category: str,
+    project: str,
+) -> Optional[Tuple[Dict[str, Any], bool, Any]]:
+    """Tool-first live probe via catalog capabilities + worker_exec. None => Python fallback."""
+    p = int(port or 0)
+
+    if category == "SMB_SIGNING":
+        if not _ensure_tool_capability("net.smb", project):
+            return None
+        target = f"{host}:{p}" if p and p != 445 else host
+        res = _worker_run(["nxc", "smb", target], timeout=30)
+        if not res or int(res.get("returncode", 1)) == 127:
+            return None
+        text = f"{res.get('stdout', '')}\n{res.get('stderr', '')}"
+        signing_required = _parse_nxc_signing(text)
+        if signing_required is None:
+            return None
+        signing = "enabled" if signing_required else "disabled"
+        positive = not signing_required
+        summary = {
+            "smb_signing": signing,
+            "signing_required": bool(signing_required),
+            "ok": True,
+            "verified": positive,
+            "source": "nxc",
+        }
+        return summary, positive, text
+
+    if category == "NULL_SESSION":
+        if not _ensure_tool_capability("net.smb", project):
+            return None
+        argv = ["smbclient", "-N", "-L", f"//{host}"]
+        if p and p != 445:
+            argv += ["-p", str(p)]
+        res = _worker_run(argv, timeout=20)
+        if not res or int(res.get("returncode", 1)) == 127:
+            return None
+        text = f"{res.get('stdout', '')}\n{res.get('stderr', '')}"
+        low = text.lower()
+        if "command not found" in low or "no such file" in low:
+            return None
+        anon, shares = _parse_smbclient_list(text)
+        login_fail = any(x in low for x in ("logon_failure", "access_denied", "session setup failed"))
+        null_ok = bool((anon or (shares and int(res.get("returncode", 1)) == 0)) and not login_fail)
+        summary = {
+            "null_session": null_ok,
+            "shares": shares,
+            "ok": bool(res.get("ok")) or bool(anon) or bool(shares),
+            "verified": null_ok,
+            "source": "smbclient",
+        }
+        return summary, null_ok, text
+
+    if category == "SNMP_COMMUNITY":
+        if not _ensure_tool_capability("net.snmp", project):
+            return None
+        community = "public"
+        res = _worker_run(
+            ["snmpwalk", "-v2c", "-c", community, "-t", "3", "-Oe", "-On",
+             host, "1.3.6.1.2.1.1.1.0"],
+            timeout=20,
+        )
+        if not res or int(res.get("returncode", 1)) == 127:
+            return None
+        text = res.get("stdout", "") or ""
+        if not text.strip() and not res.get("ok"):
+            return None
+        sysdescr = parse_snmp_sysdescr(text)
+        readable = bool(sysdescr.strip())
+        summary = {
+            "snmp_community_readable": readable,
+            "sysdescr": sysdescr,
+            "ok": readable,
+            "verified": readable,
+            "source": "snmpwalk",
+        }
+        return summary, readable, (text + "\n" + (res.get("stderr", "") or "")).strip()
+
+    if category == "NFS_EXPORT":
+        if not _ensure_tool_capability("net.nfs", project):
+            return None
+        res = _worker_run(["showmount", "-e", host], timeout=20)
+        if not res or int(res.get("returncode", 1)) == 127:
+            return None
+        if int(res.get("returncode", 1)) == 124:
+            return None
+        text = res.get("stdout", "") or ""
+        exports = parse_showmount(text)
+        positive = bool(exports)
+        summary = {
+            "nfs_exports": exports,
+            "ok": positive,
+            "verified": positive,
+            "source": "showmount",
+        }
+        return summary, positive, (text + "\n" + (res.get("stderr", "") or "")).strip()
+
+    if category == "TLS_WEAK":
+        if not _ensure_tool_capability("net.tls", project):
+            return None
+        out_dir = EVIDENCE_ROOT / "_worker_out"
+        fname = f"tls_{uuid.uuid4().hex[:10]}.json"
+        host_path = out_dir / fname
+        try:
+            out_dir.mkdir(parents=True, exist_ok=True)
+        except Exception:
+            return None
+        worker_path = ""
+        try:
+            from backend import worker_exec
+            worker_path = worker_exec.to_worker_path(str(host_path)) or (
+                f"{worker_exec.worker_evidence_root()}/_worker_out/{fname}"
+            )
+        except Exception:
+            worker_path = f"/work/evidence/_worker_out/{fname}"
+        try:
+            res = _worker_run(
+                ["testssl.sh", "--quiet", "--jsonfile", worker_path, f"{host}:{int(p or 443)}"],
+                timeout=60,
+            )
+            payload: Any = None
+            try:
+                if host_path.exists():
+                    payload = host_path.read_text(encoding="utf-8", errors="replace")
+            except Exception:
+                payload = None
+            if not res or int(res.get("returncode", 1)) == 127:
+                return None
+            parsed = _parse_testssl_json(payload or "")
+            if not parsed.get("ok"):
+                return None
+            positive = bool(parsed.get("tls_weak"))
+            summary = {
+                "tls_weak": positive,
+                "tls_version": parsed.get("tls_version", ""),
+                "cipher": parsed.get("cipher", ""),
+                "ok": True,
+                "verified": positive,
+                "source": "testssl",
+            }
+            return summary, positive, payload
+        finally:
+            try:
+                host_path.unlink()
+            except Exception:
+                pass
+
+    if category == "DNS_ZONE_TRANSFER":
+        if not _ensure_tool_capability("net.dns_axfr", project):
+            return None
+        res = _worker_run(
+            ["dig", "+time=2", "+tries=1", "AXFR", host, f"@{host}"],
+            timeout=20,
+        )
+        if not res or int(res.get("returncode", 1)) == 127:
+            return None
+        if int(res.get("returncode", 1)) == 124:
+            return None
+        text = res.get("stdout", "") or ""
+        combined = f"{text}\n{res.get('stderr', '') or ''}".strip()
+        records = parse_dig_axfr(text)
+        failed = ("transfer failed" in combined.lower()) or (
+            "failed" in combined.lower() and not records
+        )
+        if failed or not records:
+            records = []
+            positive = False
+        else:
+            positive = True
+        summary = {
+            "axfr_records": records,
+            "zone_transfer": positive,
+            "ok": positive,
+            "verified": positive,
+            "source": "dig",
+        }
+        return summary, positive, combined
+
+    if category == "UDP_EXPOSURE":
+        if not _ensure_tool_capability("net.udp_probe", project):
+            return None
+        p_udp = p or 161
+        res = _worker_run(
+            ["nmap", "-sU", "-oX", "-", "-Pn", "-p", str(p_udp), host],
+            timeout=40,
+        )
+        if not res or "<nmaprun" not in (res.get("stdout", "") or ""):
+            return None
+        entries = parse_nmap_xml(res.get("stdout", "") or "")
+        udp_ports = sorted({
+            int(e["port"]) for e in entries if (e.get("protocol") or "tcp") == "udp"
+        })
+        positive = bool(udp_ports)
+        summary = {
+            "udp_ports": udp_ports,
+            "ok": positive,
+            "verified": positive,
+            "source": "nmap",
+        }
+        return summary, positive, res.get("stdout", "")
+
+    if category in (
+        "SERVICE_EXPOSURE", "MANAGEMENT_PORT", "RDP_EXPOSURE",
+        "UNAUTH_SERVICE", "DEFAULT_CREDS",
+    ):
+        if not _ensure_tool_capability("net.banner", project):
+            return None
+        p_tcp = p or DEFAULT_PORTS.get(category, 80)
+        res = _worker_run(
+            ["nmap", "-oX", "-", "-Pn", "-sV", "-p", str(p_tcp), host],
+            timeout=40,
+        )
+        if not res or "<nmaprun" not in (res.get("stdout", "") or ""):
+            return None
+        xml_out = res.get("stdout", "") or ""
+        entries = parse_nmap_xml(xml_out)
+        matches = [
+            e for e in entries
+            if int(e.get("port") or 0) == int(p_tcp) and (e.get("protocol") or "tcp") == "tcp"
+        ]
+        open_now = bool(matches)
+        ent = matches[0] if matches else {}
+        svc_name = (ent.get("service") or "").lower()
+        product = ent.get("product") or ""
+        version = ent.get("version") or ""
+        banner = ent.get("banner") or " ".join(x for x in (product, version) if x).strip()
+        svc_item = {
+            "port": int(p_tcp), "service": svc_name,
+            "product": product, "version": version,
+        }
+        if category == "SERVICE_EXPOSURE":
+            summary = {
+                "open_ports": [int(p_tcp)] if open_now else [],
+                "banner": banner,
+                "services": [svc_item] if open_now else [],
+                "ok": open_now,
+                "verified": open_now,
+                "source": "nmap",
+            }
+            return summary, open_now, xml_out
+        if category == "RDP_EXPOSURE":
+            summary = {
+                "rdp_exposed": open_now,
+                "open_ports": [int(p_tcp)] if open_now else [],
+                "banner": banner,
+                "ok": open_now,
+                "verified": open_now,
+                "source": "nmap",
+            }
+            return summary, open_now, xml_out
+        if category == "MANAGEMENT_PORT":
+            summary = {
+                "management_port": open_now,
+                "open_ports": [int(p_tcp)] if open_now else [],
+                "banner": banner,
+                "ok": open_now,
+                "verified": open_now,
+                "source": "nmap",
+            }
+            return summary, open_now, xml_out
+        # DEFAULT_CREDS / UNAUTH_SERVICE — optional nxc anonymous probe for common protocols.
+        anon = False
+        proto = {
+            "microsoft-ds": "smb", "smb": "smb", "netbios-ssn": "smb",
+            "ssh": "ssh", "ftp": "ftp", "ms-wbt-server": "rdp", "rdp": "rdp",
+        }.get(svc_name, "")
+        if open_now and proto and _ensure_tool_capability("net.smb", project):
+            nres = _worker_run(["nxc", proto, host, "-u", "", "-p", ""], timeout=25)
+            if nres:
+                ntext = f"{nres.get('stdout', '')}\n{nres.get('stderr', '')}"
+                if "STATUS_SUCCESS" in ntext or re.search(r"\[\+\]", ntext):
+                    anon = True
+        if category == "DEFAULT_CREDS":
+            positive = bool(open_now and anon)
+            summary = {
+                "default_creds": positive,
+                "banner": banner,
+                "services": [svc_item] if open_now else [],
+                "open_ports": [int(p_tcp)] if open_now else [],
+                "ok": open_now,
+                "verified": positive,
+                "source": "nmap",
+            }
+            return summary, positive, xml_out
+        positive = bool(open_now)
+        summary = {
+            "unauth_service": positive,
+            "anonymous_login": anon,
+            "banner": banner,
+            "services": [svc_item] if open_now else [],
+            "open_ports": [int(p_tcp)] if open_now else [],
+            "ok": open_now,
+            "verified": positive,
+            "source": "nmap",
+        }
+        return summary, positive, xml_out
+
+    return None
+
+
+def _live_probe(
+    host: str,
+    port: int,
+    service: str,
+    category: str,
+    project: str = "default",
+) -> Tuple[Dict[str, Any], bool, Any]:
     """Performs a real (short-timeout) probe for the category. Returns (summary, positive, raw)."""
+    proj = _project(project)
+    scope_res = scope_policy.check(
+        proj, host, f"network_{str(category or '').lower()}", port=int(port or 0) or None
+    )
+    if not scope_res.get("allowed"):
+        reason = scope_res.get("reason", "OUT_OF_SCOPE")
+        summary = {
+            "ok": False,
+            "verified": False,
+            "skipped_out_of_scope": True,
+            "reason": reason,
+        }
+        return summary, False, json.dumps({"scope": scope_res}, default=str)
+
+    if _network_live_enabled():
+        try:
+            tool_res = _tool_first_probe(host, int(port or 0), service or "", category, proj)
+        except Exception:
+            tool_res = None
+        if tool_res is not None:
+            return tool_res
+
     if category in ("SMB_SIGNING", "NULL_SESSION"):
         r = smb_negotiate_fallback(host, port=port or 445)
         if category == "SMB_SIGNING":
@@ -1241,7 +1720,7 @@ def audit_service(
             )
 
         # No fixture: only touch the network when explicitly enabled.
-        if os.getenv("PROXSYNTH_LIVE", "0") != "1":
+        if not _network_live_enabled():
             return {
                 "status": "SKIPPED_OFFLINE",
                 "findings": [],
@@ -1254,7 +1733,9 @@ def audit_service(
                 "note": "No fixture supplied and PROXSYNTH_LIVE!=1; cell left UNTESTED.",
             }
 
-        summary, positive, raw = _live_probe(clean_host, int(port), service or "", cat)
+        summary, positive, raw = _live_probe(
+            clean_host, int(port), service or "", cat, project=proj
+        )
         summary = dict(summary)
         summary.update({
             "category": cat,
@@ -1318,16 +1799,20 @@ async def execute_role(
             target = str(inputs.get("host") or inputs.get("target") or (inputs.get("fixture") or {}).get("host") or "").strip()
             if target:
                 try:
-                    from backend.tool_provisioner import ensure as ensure_cap
-                    from backend import worker_exec
-                    cap = ensure_cap("net.port_scan", project=proj)
-                    if cap.get("status") in ("ready", "installed"):
-                        nmap_args = inputs.get("nmap_args") or ["-oX", "-", "-Pn", "-sV", "--top-ports", "100", target]
-                        nres = worker_exec.run(["nmap"] + [str(a) for a in nmap_args], timeout=int(inputs.get("timeout", 120)))
-                        if nres.get("ok") and (nres.get("stdout") or "").strip():
-                            xml_text = nres.get("stdout")
-                            entries = parse_nmap_xml(xml_text or "")
-                            inputs["_tool_provider"] = nres.get("provider")
+                    scope_res = scope_policy.check(proj, target, "network_discover")
+                    if scope_res.get("allowed"):
+                        from backend.tool_provisioner import ensure as ensure_cap
+                        from backend import worker_exec
+                        cap = ensure_cap("net.port_scan", project=proj)
+                        if cap.get("status") in ("ready", "installed"):
+                            nmap_args = inputs.get("nmap_args") or ["-oX", "-", "-Pn", "-sV", "--top-ports", "100", target]
+                            nres = worker_exec.run(["nmap"] + [str(a) for a in nmap_args], timeout=int(inputs.get("timeout", 120)))
+                            if nres.get("ok") and (nres.get("stdout") or "").strip():
+                                xml_text = nres.get("stdout")
+                                entries = parse_nmap_xml(xml_text or "")
+                                inputs["_tool_provider"] = nres.get("provider")
+                    else:
+                        inputs["_live_error"] = scope_res.get("reason", "OUT_OF_SCOPE")
                 except Exception as ex:
                     inputs["_live_error"] = str(ex)
         if not entries:

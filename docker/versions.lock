@@ -1,8 +1,11 @@
-# Pinned critical tool versions for reproducible fixture parsing.
-# The Dockerfile installs from kalilinux/kali-rolling; bump pins intentionally and
-# re-run tests/fixtures after an upgrade.
+# Pinned baseline minimum tool versions for reproducible capability evaluation.
+# Values are the minimum tested baselines: an installed tool satisfies the lock
+# when its version is greater than or equal to the locked version (numeric
+# prefix comparison, so wildcard suffixes like 1.4.x compare as 1.4).
+# The Dockerfile/worker installs from kalilinux/kali-rolling (or pipx) on demand;
+# bump baselines intentionally and re-run tests/fixtures after an upgrade.
 #
-# Format: <tool>==<version-or-commit>
+# Format: <tool>==<version>
 nmap==7.95
 netexec==1.4.x
 certipy-ad==5.x

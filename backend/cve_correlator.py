@@ -300,3 +300,292 @@ def match_components(project: str, image_id: Optional[int] = None, db=None) -> L
     finally:
         if close_db:
             db.close()
+
+
+# ---------------------------------------------------------------------------
+# Feed import helpers (OSV / NVD 2.0 / direct records)
+# ---------------------------------------------------------------------------
+
+_CVE_ID_RE = re.compile(r"CVE-\d{4}-\d{4,}", re.I)
+_SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "NONE", "UNKNOWN")
+
+
+def _severity_from_score(score: Any) -> str:
+    try:
+        s = float(score)
+    except Exception:
+        return ""
+    if s >= 9.0:
+        return "CRITICAL"
+    if s >= 7.0:
+        return "HIGH"
+    if s >= 4.0:
+        return "MEDIUM"
+    return "LOW"
+
+
+def _mk_record(cve_id: str, vendor: str, product: str, version_start: str,
+               version_end: str, severity: str, cvss: str, summary: str,
+               source: str, cpe: str = "") -> Dict[str, Any]:
+    sev = _clean_str(severity).upper()
+    if sev not in _SEVERITIES:
+        sev = _severity_from_score(severity) or "MEDIUM"
+    return {
+        "cve_id": _clean_str(cve_id).upper(),
+        "cpe": _clean_str(cpe),
+        "vendor": _clean_str(vendor),
+        "product": _clean_str(product),
+        "version_start": _clean_str(version_start),
+        "version_end": _clean_str(version_end),
+        "severity": sev or "MEDIUM",
+        "cvss": _clean_str(cvss),
+        "summary": _clean_str(summary),
+        "source": source or "local",
+    }
+
+
+def _osv_severity(vuln: Dict[str, Any]) -> str:
+    db_spec = vuln.get("database_specific")
+    if isinstance(db_spec, dict):
+        sev = _clean_str(db_spec.get("severity")).upper()
+        if sev in _SEVERITIES:
+            return sev
+    sev_raw = vuln.get("severity")
+    if isinstance(sev_raw, str):
+        sev = _clean_str(sev_raw).upper()
+        if sev in _SEVERITIES:
+            return sev
+    if isinstance(sev_raw, list):
+        for item in sev_raw:
+            if not isinstance(item, dict):
+                continue
+            for key in ("score", "value"):
+                val = _clean_str(item.get(key))
+                if not val:
+                    continue
+                if val.upper() in _SEVERITIES:
+                    return val.upper()
+                mapped = _severity_from_score(val)
+                if mapped:
+                    return mapped
+            label = _clean_str(item.get("type")).upper()
+            if label in _SEVERITIES:
+                return label
+    return "MEDIUM"
+
+
+def _osv_summary(vuln: Dict[str, Any]) -> str:
+    return _clean_str(
+        vuln.get("summary") or vuln.get("details") or vuln.get("description")
+    )[:4000]
+
+
+def _normalize_osv(vulns: Iterable[Any]) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    for vuln in vulns or []:
+        if not isinstance(vuln, dict):
+            continue
+        cve_id = _clean_str(vuln.get("id") or vuln.get("cve_id"))
+        aliases = vuln.get("aliases") or []
+        if isinstance(aliases, list):
+            for alias in aliases:
+                if re.match(r"^CVE-\d{4}-\d{4,}$", _clean_str(alias), re.I):
+                    cve_id = _clean_str(alias).upper()
+                    break
+        if not cve_id:
+            continue
+        severity = _osv_severity(vuln)
+        summary = _osv_summary(vuln)
+        affected = vuln.get("affected")
+        if not isinstance(affected, list):
+            affected = []
+
+        emitted = False
+        for aff in affected:
+            if not isinstance(aff, dict):
+                continue
+            pkg = aff.get("package")
+            if isinstance(pkg, dict):
+                product = _clean_str(pkg.get("name"))
+            else:
+                product = _clean_str(pkg or aff.get("product") or "")
+            if not product:
+                continue
+            ranges = aff.get("ranges")
+            if not isinstance(ranges, list) or not ranges:
+                out.append(_mk_record(cve_id, "", product, "", "", severity, "",
+                                      summary, "osv"))
+                emitted = True
+                continue
+            for rng in ranges:
+                if not isinstance(rng, dict):
+                    continue
+                events = rng.get("events")
+                if not isinstance(events, list):
+                    events = []
+                vstart = ""
+                vend = ""
+                for ev in events:
+                    if not isinstance(ev, dict):
+                        continue
+                    if "introduced" in ev and not vstart:
+                        intro = _clean_str(ev.get("introduced"))
+                        if intro and intro != "0":
+                            vstart = intro
+                    if not vend:
+                        fixed = _clean_str(ev.get("fixed") or ev.get("last_affected"))
+                        if fixed:
+                            vend = fixed
+                out.append(_mk_record(cve_id, "", product, vstart, vend, severity, "",
+                                      summary, "osv"))
+                emitted = True
+        if not emitted:
+            out.append(_mk_record(cve_id, "", "", "", "", severity, "", summary, "osv"))
+    return out
+
+
+def _nvd_record_for_item(item: Any) -> List[Dict[str, Any]]:
+    if not isinstance(item, dict):
+        return []
+    cve = item.get("cve") if isinstance(item.get("cve"), dict) else item
+    if not isinstance(cve, dict):
+        return []
+    cve_id = _clean_str(cve.get("id") or cve.get("cve_id"))
+    if not cve_id:
+        return []
+    summary = ""
+    descriptions = cve.get("descriptions") or []
+    if isinstance(descriptions, list):
+        for desc in descriptions:
+            if isinstance(desc, dict) and str(desc.get("lang", "")).lower().startswith("en"):
+                summary = _clean_str(desc.get("value"))
+                break
+        if not summary:
+            for desc in descriptions:
+                if isinstance(desc, dict) and desc.get("value"):
+                    summary = _clean_str(desc.get("value"))
+                    break
+    severity = ""
+    cvss = ""
+    metrics = cve.get("metrics")
+    if isinstance(metrics, dict):
+        for key in ("cvssMetricV40", "cvssMetricV31", "cvssMetricV30", "cvssMetricV2"):
+            arr = metrics.get(key)
+            if not isinstance(arr, list) or not arr:
+                continue
+            first = arr[0] if isinstance(arr[0], dict) else {}
+            cvss_data = first.get("cvssData") if isinstance(first.get("cvssData"), dict) else {}
+            sev = _clean_str(first.get("baseSeverity") or cvss_data.get("baseSeverity")).upper()
+            score = cvss_data.get("baseScore")
+            if score is not None:
+                cvss = _clean_str(score)
+                if not sev:
+                    sev = _severity_from_score(score)
+            if sev:
+                severity = sev
+                if cvss:
+                    break
+            if cvss and not severity:
+                severity = _severity_from_score(cvss) or "MEDIUM"
+    if not severity:
+        severity = "MEDIUM"
+
+    cpe_matches: List[Dict[str, Any]] = []
+    configurations = cve.get("configurations") or []
+    if isinstance(configurations, list):
+        for cfg in configurations:
+            if not isinstance(cfg, dict):
+                continue
+            for node in cfg.get("nodes") or []:
+                if not isinstance(node, dict):
+                    continue
+                for cm in node.get("cpeMatch") or []:
+                    if isinstance(cm, dict) and cm.get("criteria"):
+                        cpe_matches.append(cm)
+    out: List[Dict[str, Any]] = []
+    for cm in cpe_matches:
+        criteria = _clean_str(cm.get("criteria"))
+        parts = criteria.split(":")
+        vendor = parts[3] if len(parts) > 4 else ""
+        product = parts[4] if len(parts) > 4 else ""
+        if vendor in ("*", "-"):
+            vendor = ""
+        if product in ("*", "-"):
+            product = ""
+        vstart = _clean_str(cm.get("versionStartIncluding") or cm.get("versionStartExcluding"))
+        vend = _clean_str(cm.get("versionEndExcluding") or cm.get("versionEndIncluding"))
+        cpe = ":".join(parts[:6]) if len(parts) >= 6 else criteria
+        out.append(_mk_record(cve_id, vendor, product, vstart, vend, severity,
+                              cvss, summary, "nvd", cpe))
+    if not out:
+        out.append(_mk_record(cve_id, "", "", "", "", severity, cvss,
+                              summary, "nvd"))
+    return out
+
+
+def _normalize_feed(raw: Any) -> List[Dict[str, Any]]:
+    if isinstance(raw, list):
+        dict_items = [x for x in raw if isinstance(x, dict)]
+        if not dict_items:
+            return []
+        # NVD-style list of {"cve": {...}} entries
+        if any(isinstance(x.get("cve"), dict) for x in dict_items):
+            out: List[Dict[str, Any]] = []
+            for item in dict_items:
+                out.extend(_nvd_record_for_item(item))
+            return out
+        # OSV-style list of vulnerability objects
+        osv_like = any(
+            ("affected" in x or "database_specific" in x or "aliases" in x or
+             (isinstance(x.get("severity"), list)) or
+             ("id" in x and "product" not in x and "vendor" not in x and "cve_id" not in x))
+            for x in dict_items
+        )
+        if osv_like and not any(x.get("cve_id") or x.get("product") for x in dict_items):
+            return _normalize_osv(dict_items)
+        return load_cve_feed(raw)
+    if isinstance(raw, dict):
+        if isinstance(raw.get("vulns"), list):
+            return _normalize_osv(raw["vulns"])
+        if isinstance(raw.get("vulnerabilities"), list):
+            out = []
+            for item in raw["vulnerabilities"]:
+                out.extend(_nvd_record_for_item(item))
+            return out
+        return load_cve_feed(raw)
+    return []
+
+
+def import_feed_file(path: Union[str, os.PathLike], db=None) -> int:
+    """Imports a local CVE feed JSON file (direct / OSV / NVD 2.0)."""
+    try:
+        with open(str(path), "r", encoding="utf-8") as fh:
+            raw = json.load(fh)
+    except Exception:
+        return 0
+    records = _normalize_feed(raw)
+    if not records:
+        return 0
+    return import_cves(records, db=db)
+
+
+if __name__ == "__main__":
+    import sys
+
+    args = list(sys.argv[1:])
+    if args and args[0] == "import" and len(args) >= 2:
+        try:
+            count = import_feed_file(args[1])
+            print(json.dumps({"status": "ok", "inserted": count, "path": args[1]}))
+        except Exception as ex:
+            print(json.dumps({"status": "error", "error": str(ex), "path": args[1]}))
+            raise SystemExit(1)
+    elif args and args[0] == "count":
+        _db = SessionLocal()
+        try:
+            print(json.dumps({"count": _db.query(CveRecord).count()}))
+        finally:
+            _db.close()
+    else:
+        print(json.dumps({"usage": "python -m backend.cve_correlator import <file> | count"}))
+        raise SystemExit(2)

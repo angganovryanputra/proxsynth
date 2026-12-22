@@ -545,19 +545,29 @@ manage_session_vault(
 
 ---
 
-## Multi-Domain Platforms (Network · AD · Mobile · Firmware · OT)
+## Multi-Domain Platforms (Network Â· AD Â· Mobile Â· Firmware Â· OT)
 
 Use the `platform` parameter on `proxsynth_recon`, `proxsynth_audit`, `proxsynth_autonomous_step`, and `proxsynth_context`.
 Targets: CIDR/host/IP:port (`network`), `ad://<domain>` (`ad`), `.apk`/`.ipa`/`mobile://<package>` (`mobile`), `firmware://<path>` or `.bin/.img/.trx/.squashfs/.ubi` (`firmware`), `ot://<host>` or `.pcap` (`ot`).
 
 Workflow:
-1. Capabilities: `proxsynth_autonomous_step(action="capabilities", platform="ad")` → status per capability; `action="provision"` installs missing tools in the Kali worker (when `PROXSYNTH_TOOL_PROVISIONER` container is reachable and autoprovision is enabled).
-2. Launch: `proxsynth_autonomous_step(action="engage", target="ad://corp.lab", platform="ad", project="<name>")`. The harness runs TARGET_CLASSIFICATION → CAPABILITY_PREFLIGHT → PLANNING → WORKER_POOL → VERIFICATION → REPORTING.
+1. Capabilities: `proxsynth_autonomous_step(action="capabilities", platform="ad")` â†’ status per capability; `action="provision"` installs missing tools in the Kali worker container (auto-provision active in docker mode).
+2. Launch: `proxsynth_autonomous_step(action="engage", target="ad://corp.lab", platform="ad", project="<name>", run_to_completion=true)`. Phases: TARGET_CLASSIFICATION â†’ CAPABILITY_PREFLIGHT â†’ PLANNING â†’ WORKER_POOL â†’ VERIFICATION â†’ REPORTING.
 3. Targeted checks: `proxsynth_audit(target_url="<target>", platform="ad", category="ADCS_ESC")`, `proxsynth_recon(target="10.10.0.0/24", platform="network")`.
-4. Context: `proxsynth_context(action="features", platform="firmware")` or resources `resource://surface/{network,ad,mobile,firmware,ot}`, `resource://tools/catalog`, `resource://campaigns/{cid}/capability-gaps`.
+4. Context: `proxsynth_context(action="features"|"behavior"|"capabilities", platform="firmware")` or resources `resource://surface/{network,ad,mobile,firmware,ot}`, `resource://tools/catalog`, `resource://campaigns/{cid}/capability-gaps`.
+
+Live execution:
+- Set `PROXSYNTH_LIVE=1` to let domain roles use real tools through the Kali worker (`backend/worker_exec.py` â†’ `docker exec proxsynth-kali-worker`); without it roles stay offline/fallback or accept fixtures in `inputs`.
+- Start the worker: `docker compose -f docker/docker-compose.yml up -d` (stock Kali image; no build). Missing tools are installed on demand (`apt-get`/`pipx`), and `/work/evidence` is the mounted `evidence/` host folder.
+- AD credentials: inputs (`username`/`password`/`dc_ip`), env `PROXSYNTH_AD_USER/PASS/DOMAIN/DC/CCACHE`, or the session vault (`ActiveSession` domain match). Kerberos ccache is supported (`ticket_path`/`ccache`). Controlled ACL write verification requires `verify_acl=true`, `allow_write=true`, `PROXSYNTH_AD_LIVE_WRITE=1`, and scope allowlist (or fixture `before`/`after`).
+- Mobile dynamic in Docker: run `adb -a -P 5037 server nodaemon` on the host and set `ADB_SERVER_SOCKET=tcp:host.docker.internal:5037`; Frida live hooks are executed inside the worker.
+- Firmware: live extraction (`unsquashfs`/`ubireader`/`binwalk -e`), `cve-bin-tool`, and QEMU emulation (`fw:emulate`, `emulate_image`) are opt-in via `PROXSYNTH_LIVE=1`. Import CVE feeds with `python -m backend.cve_correlator import <file>` (direct/OSV/NVD 2.0).
+- OT: live Modbus (worker Python), S7 COTP, DNP3, BACnet Who-Is, EtherNet/IP ListIdentity, OPC UA HEL/ACK (+ optional asyncua), default HMI web creds check (password redacted). Set `PROXSYNTH_OT_LIVE=1` or `PROXSYNTH_LIVE=1`. OT writes require `ot_write_policy="allowlist"` plus allowlisted endpoint/register range.
+- `proxsynth_execute` runs commands inside the worker when Docker is active and enforces `EngagementScope` on parsed targets (opt-out `PROXSYNTH_CLI_SCOPE_ENFORCE=0`).
 
 Evidence & verification rules for all domains:
 - Never register a non-HTTP finding without a hash-verified `evidence_id` (anti-hallucination gate accepts HTTP `log_id` OR `evidence_id`).
-- Domain findings are verified by the oracle registry (`backend/oracles/*`); verdicts are persisted as `VERIFIED_BY_ORACLE` / `FALSE_POSITIVE` / `MANUAL_REVIEW_REQUIRED`.
-- Scope is enforced by `backend/scope_policy.py` before every probe/tool call. OT writes require `ot_write_policy="allowlist"` plus allowlisted endpoint/register range.
-- Missing Kali tools fall back to pure-Python parsers; cells with no tool are marked `SKIPPED_NO_TOOL` and reported as capability gaps.
+- Domain findings are verified by the oracle registry (`backend/oracles/*`); verdicts persist as `VERIFIED_BY_ORACLE` / `FALSE_POSITIVE` / `MANUAL_REVIEW_REQUIRED`.
+- Scope is enforced by `backend/scope_policy.py` before every probe/tool call; TLS/HTTP tool traffic through the proxy is captured as `HttpLog`, raw protocol interactions as `ProtocolExchange`/`EvidenceRecord`.
+- Missing Kali tools fall back to pure-Python parsers; cells with no tool are marked `SKIPPED_NO_TOOL` and reported as capability gaps (`resource://campaigns/{cid}/capability-gaps`).
+- Evidence retention: `POST /api/evidence/prune` (dry-run by default) or `python -m backend.evidence_retention`.

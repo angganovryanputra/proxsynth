@@ -4711,9 +4711,16 @@ def get_tools_capabilities(project: str = Query("default"), platform: str = Quer
         r = probe(cid, project=project)
         statuses[cid] = {"status": r.get("status"), "binary": r.get("binary"),
                          "version": r.get("version"), "source": r.get("source")}
-    return {"platform": platform, "total": len(ids), "statuses": statuses,
-            "worker": worker_exec.status(),
-            "catalog": list_capabilities(platform if platform != "all" else None)}
+    out = {"platform": platform, "total": len(ids), "statuses": statuses,
+           "worker": worker_exec.status(),
+           "catalog": list_capabilities(platform if platform != "all" else None)}
+    try:
+        from backend.version_lock import version_report, evaluate_installed_capabilities
+        out["version_lock"] = version_report()
+        out["version_status"] = evaluate_installed_capabilities(project=project)
+    except Exception:
+        pass
+    return out
 
 
 @app.get("/api/engagements/{campaign_id}/report/sarif")
@@ -4726,3 +4733,48 @@ def get_engagement_sarif(campaign_id: str, project: str = Query("default")):
 def get_engagement_markdown(campaign_id: str, project: str = Query("default")):
     from backend.domain_report import build_markdown_multidomain
     return PlainTextResponse(build_markdown_multidomain(project), media_type="text/markdown")
+
+
+@app.get("/api/domains/summary")
+def get_domains_summary(project: str = Query("default")):
+    """Multi-domain summary for the dashboard (latest engagement / project wide)."""
+    from backend.domain_report import build_domain_report
+    return build_domain_report(project=project)
+
+
+@app.get("/api/domains/sarif")
+def get_domains_sarif(project: str = Query("default")):
+    from backend.domain_report import build_sarif_multidomain
+    return build_sarif_multidomain(project)
+
+
+@app.post("/api/evidence/prune")
+def prune_evidence_endpoint(
+    project: Optional[str] = Query(None),
+    max_age_days: Optional[float] = Query(None),
+    max_total_mb: Optional[float] = Query(None),
+    dry_run: bool = Query(True),
+):
+    """Prunes evidence artifacts by age/size (see backend.evidence_retention)."""
+    try:
+        from backend.evidence_retention import prune_evidence
+    except Exception as ex:
+        raise HTTPException(status_code=501, detail=f"Evidence retention unavailable: {ex}")
+    return prune_evidence(project=project, max_age_days=max_age_days,
+                          max_total_mb=max_total_mb, dry_run=dry_run)
+
+
+@app.get("/api/tools/versions")
+def get_tool_versions(project: str = Query("default")):
+    """Version-lock status against docker/versions.lock baselines."""
+    try:
+        from backend.version_lock import version_report, evaluate_installed_capabilities
+        return {"lock": version_report(), "installed": evaluate_installed_capabilities(project=project)}
+    except Exception as ex:
+        raise HTTPException(status_code=501, detail=f"Version lock unavailable: {ex}")
+
+
+@app.get("/api/worker/status")
+def get_worker_status():
+    from backend import worker_exec
+    return worker_exec.status()

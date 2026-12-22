@@ -230,6 +230,16 @@ def _first_field(mapping: Dict[str, Any], names: Tuple[str, ...]) -> Any:
     return None
 
 
+def _field_present(mapping: Any, names: Tuple[str, ...]) -> Tuple[Any, bool]:
+    if not isinstance(mapping, dict):
+        return None, False
+    lower = {str(k).lower(): v for k, v in mapping.items()}
+    for n in names:
+        if n.lower() in lower:
+            return lower[n.lower()], True
+    return None, False
+
+
 def _extract_candidate_edges(path: Any, maps: List[Dict[str, Any]]) -> List[Tuple[str, str, str]]:
     candidates: List[Tuple[str, str, str]] = []
 
@@ -349,6 +359,48 @@ def _check_kerberoast(ctx: Dict[str, Any]) -> Tuple[str, str]:
 
 def _check_acl(ctx: Dict[str, Any], finding: Any, evidence: Any, db) -> Tuple[str, str, Dict[str, Any]]:
     maps = ctx["maps"]
+    # Controlled live ACL-write verification evidence:
+    # {"acl_write_confirmed": True, "before" != "after", "verified": True}
+    if _has_truthy(maps, ["acl_write_confirmed"]):
+        before_val = None
+        after_val = None
+        have_before = False
+        have_after = False
+        for m in maps:
+            if not have_before:
+                v, ok = _field_present(m, ("before",))
+                if ok:
+                    before_val, have_before = v, True
+            if not have_after:
+                v, ok = _field_present(m, ("after",))
+                if ok:
+                    after_val, have_after = v, True
+        if have_before and have_after:
+            try:
+                b_txt = (
+                    json.dumps(before_val, default=str, sort_keys=True)
+                    if isinstance(before_val, (dict, list))
+                    else str(before_val)
+                )
+                a_txt = (
+                    json.dumps(after_val, default=str, sort_keys=True)
+                    if isinstance(after_val, (dict, list))
+                    else str(after_val)
+                )
+            except Exception:
+                b_txt, a_txt = str(before_val), str(after_val)
+            if b_txt != a_txt and _has_truthy(maps, ["verified"]):
+                meta: Dict[str, Any] = {
+                    "path_present": True,
+                    "acl_write_confirmed": True,
+                    "before_after_diff": True,
+                }
+                for m in maps:
+                    edge_val, edge_ok = _field_present(m, ("acl_edge",))
+                    if edge_ok and edge_val:
+                        meta["acl_edge"] = edge_val
+                        break
+                return "VERIFIED", "ACL_WRITE_CONFIRMED", meta
     path = None
     path_found = False
     for m in maps:

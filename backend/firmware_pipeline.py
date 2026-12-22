@@ -15,6 +15,7 @@ import hashlib
 import json
 import math
 import os
+import posixpath
 import re
 import shutil
 import struct
@@ -37,7 +38,7 @@ from backend.database import (
 from backend.domain_coverage import ensure_cells, update_domain_cell
 from backend.evidence_store import EVIDENCE_ROOT, store_blob
 from backend.finding_store import record_finding
-from backend.cve_correlator import match_components
+from backend.cve_correlator import import_cves, match_components
 
 try:
     from backend.oracles import verify_finding
@@ -519,6 +520,65 @@ def read_text_files(rootfs: Optional[str], max_files: int = 500, max_bytes: int 
     return out
 
 
+def _binwalk_extract(project: str, row: FirmwareImage, root: Path) -> Tuple[List[str], str]:
+    """Live binwalk automatic extraction fallback (only when PROXSYNTH_LIVE=1).
+
+    Returns ``(files, effective_root)``; empty list on any failure so callers
+    can keep the offline ``extract_unavailable`` status.
+    """
+    if not _live_enabled():
+        return [], ""
+    raw = row.path or ""
+    if not raw or not os.path.isfile(raw):
+        return [], ""
+    try:
+        from backend.tool_provisioner import ensure
+        from backend import worker_exec
+
+        cap = ensure("fw.identify", project=project)
+        if (cap or {}).get("status") not in ("ready", "installed"):
+            return [], ""
+        staged = worker_exec.stage_file(raw)
+        if not staged.get("ok") or not staged.get("worker_path"):
+            return [], ""
+        worker_file = str(staged.get("worker_path") or "")
+        worker_parent = posixpath.dirname(worker_file) or worker_exec.worker_evidence_root()
+        worker_exec.run(
+            ["binwalk", "-e", "--run-as=root", "-C", worker_parent, worker_file],
+            timeout=180,
+        )
+        host_staged = Path(str(staged.get("host_path") or ""))
+        if not host_staged.name:
+            return [], ""
+        extracted_dir = host_staged.parent / f"_{host_staged.name}.extracted"
+        if not extracted_dir.exists() or not extracted_dir.is_dir():
+            return [], ""
+        try:
+            root.mkdir(parents=True, exist_ok=True)
+            for child in extracted_dir.iterdir():
+                if child.is_symlink():
+                    continue
+                dest = root / child.name
+                if child.is_dir():
+                    shutil.copytree(child, dest, dirs_exist_ok=True, symlinks=False)
+                elif child.is_file():
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(child, dest)
+        except Exception:
+            ext_files = list_files(str(extracted_dir))
+            if ext_files:
+                return ext_files, str(extracted_dir)
+            return [], ""
+        files = list_files(str(root))
+        if not files:
+            ext_files = list_files(str(extracted_dir))
+            if ext_files:
+                return ext_files, str(extracted_dir)
+        return files, (str(root) if files else "")
+    except Exception:
+        return [], ""
+
+
 def extract_image(project: str, image_id: Optional[int] = None, campaign_id: str = "", dest_root=None, db=None) -> Dict[str, Any]:
     proj = _norm_project(project)
     close_db = db is None
@@ -611,6 +671,16 @@ def extract_image(project: str, image_id: Optional[int] = None, campaign_id: str
                     pass
             if status != "extracted":
                 status = "extract_unavailable"
+
+        if status != "extracted" and _live_enabled() and (
+            fmt in ("unknown", "binwalk")
+            or fmt in ("zip", "tar", "gzip", "squashfs", "ubifs", "cramfs", "jffs2")
+        ):
+            bw_files, bw_root = _binwalk_extract(proj, row, root)
+            if bw_files:
+                files = bw_files
+                status = "extracted"
+                effective_root = bw_root
 
         summary = {
             "verified": status == "extracted",
@@ -1610,31 +1680,162 @@ def _cve_category(component_name: str) -> str:
     return "OUTDATED_COMPONENT_CVE"
 
 
-def _correlate_and_find(db, project: str, image: FirmwareImage, campaign_id: str) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
-    vulns = match_components(project, image_id=image.id, db=db)
+_CVE_TOKEN_RE = re.compile(r"CVE-\d{4}-\d{4,}", re.I)
+
+
+def _norm_severity(value: Any) -> str:
+    s = str(value or "").strip().upper()
+    if s in ("CRITICAL", "HIGH", "MEDIUM", "LOW", "NONE", "UNKNOWN"):
+        return s
+    try:
+        score = float(value)
+    except Exception:
+        return "MEDIUM"
+    if score >= 9.0:
+        return "CRITICAL"
+    if score >= 7.0:
+        return "HIGH"
+    if score >= 4.0:
+        return "MEDIUM"
+    return "LOW"
+
+
+def _parse_cve_bin_tool_json(data: Any) -> List[Dict[str, Any]]:
+    """Tolerant parser for cve-bin-tool JSON output.
+
+    Accepts raw JSON text, a parsed object, or a file path; returns normalized
+    ``{cve_id, product, version, severity}`` records without duplicates.
+    """
+    obj: Any = data
+    if isinstance(data, (str, os.PathLike)):
+        text = str(data)
+        try:
+            obj = json.loads(text)
+        except Exception:
+            obj = None
+            if text and os.path.isfile(text):
+                try:
+                    with open(text, "r", encoding="utf-8", errors="replace") as fh:
+                        obj = json.load(fh)
+                except Exception:
+                    obj = None
+        if obj is None:
+            return []
+
+    out: List[Dict[str, Any]] = []
+    seen = set()
+
+    def add(cve_val: Any, product: str, version: str, severity: Any) -> None:
+        raw = str(cve_val or "").strip()
+        m = _CVE_TOKEN_RE.search(raw)
+        if not m:
+            return
+        cve_id = m.group(0).upper()
+        prod = str(product or "").strip()
+        ver = str(version or "").strip()
+        sev = _norm_severity(severity)
+        key = (cve_id, prod.lower(), ver)
+        if key in seen:
+            return
+        seen.add(key)
+        out.append({
+            "cve_id": cve_id, "product": prod, "version": ver, "severity": sev,
+        })
+
+    def walk(node: Any, ctx_product: str = "", ctx_version: str = "",
+             ctx_severity: Any = "", depth: int = 0) -> None:
+        if depth > 8:
+            return
+        if isinstance(node, list):
+            for item in node:
+                walk(item, ctx_product, ctx_version, ctx_severity, depth + 1)
+            return
+        if not isinstance(node, dict):
+            return
+        pkg_node = node.get("package")
+        if isinstance(pkg_node, dict):
+            product = str(
+                pkg_node.get("name") or pkg_node.get("product") or
+                node.get("product") or node.get("component") or
+                node.get("name") or ctx_product or ""
+            ).strip()
+            pkg_version = str(pkg_node.get("version") or "")
+        else:
+            product = str(
+                node.get("product") or pkg_node or
+                node.get("component") or node.get("name") or ctx_product or ""
+            ).strip()
+            pkg_version = ""
+        version = str(
+            node.get("version") or node.get("package_version") or
+            pkg_version or ctx_version or ""
+        ).strip()
+        severity = node.get("severity") or node.get("cvss_severity") or ctx_severity
+        cve = node.get("cve_number") or node.get("cve_id") or node.get("cve") or node.get("id")
+        if isinstance(cve, str):
+            add(cve, product, version, severity)
+        elif isinstance(cve, list):
+            for entry in cve:
+                if isinstance(entry, str):
+                    add(entry, product, version, severity)
+                elif isinstance(entry, dict):
+                    walk(entry, product, version, severity, depth + 1)
+        elif isinstance(cve, dict):
+            walk(cve, product, version, severity, depth + 1)
+        skip = {
+            "product", "package", "component", "name", "version", "package_version",
+            "severity", "cvss_severity", "cve_number", "cve_id", "cve", "id",
+        }
+        for key, val in node.items():
+            if key in skip:
+                continue
+            if isinstance(val, (list, dict)):
+                walk(val, product, version, severity, depth + 1)
+
+    walk(obj)
+    return out
+
+
+def _emit_cve_findings(
+    db,
+    project: str,
+    image: Optional[FirmwareImage],
+    campaign_id: str,
+    vulns: List[Dict[str, Any]],
+    *,
+    tool: str = "backend.cve_correlator.match_components",
+) -> List[Dict[str, Any]]:
     findings_out: List[Dict[str, Any]] = []
+    image_sha = (image.sha256 if image is not None else "") or ""
+    image_ref = image_sha or (str(image.id) if image is not None else "0")
+    seen_findings = set()
     for v in vulns:
-        cve_id = v.get("cve_id") or ""
-        comp_name = v.get("component_name") or ""
-        comp_version = v.get("component_version") or ""
-        severity = (v.get("severity") or "MEDIUM").upper()
+        cve_id = str(v.get("cve_id") or "")
+        comp_name = str(v.get("component_name") or "")
+        comp_version = str(v.get("component_version") or "")
+        severity = _norm_severity(v.get("severity") or "MEDIUM")
         category = _cve_category(comp_name)
+        fkey = (cve_id.upper(), comp_name.lower(), comp_version)
+        if fkey in seen_findings:
+            continue
+        seen_findings.add(fkey)
         ev = store_blob(
             project, kind="TOOL_OUTPUT",
             content=json.dumps({
                 "cve_id": cve_id, "component": comp_name,
                 "component_version": comp_version, "severity": severity,
                 "summary": v.get("summary", ""), "verified": True,
+                "project": project, "source": v.get("source", tool),
             }, default=str),
             filename=f"cve_{cve_id}_{_sha256_bytes(comp_name.encode())[:6]}.json",
             campaign_id=campaign_id, platform="FIRMWARE",
-            target_ref=image.sha256 or str(image.id),
+            target_ref=image_ref,
             summary={
                 "verified": True, "cve_id": cve_id, "component": comp_name,
                 "component_version": comp_version, "severity": severity,
+                "project": project,
             },
-            tool="backend.cve_correlator.match_components",
-            tool_version="1.0", db=db,
+            tool=tool, tool_version="1.0", db=db,
         )
         ev_id = ev["evidence_id"]
         rf = record_finding(
@@ -1662,7 +1863,561 @@ def _correlate_and_find(db, project: str, image: FirmwareImage, campaign_id: str
                 "status": rf.get("status"), "error": rf.get("error_code"),
                 "category": category, "cve_id": cve_id, "evidence_id": ev_id,
             })
+    return findings_out
+
+
+def cve_bin_tool_scan(
+    project: str,
+    image_id: Optional[int] = None,
+    rootfs: Optional[str] = None,
+    paths: Optional[List[str]] = None,
+    db=None,
+    campaign_id: str = "",
+) -> Dict[str, Any]:
+    """Live cve-bin-tool scan through the worker; persists CVEs/vulns/findings."""
+    proj = _norm_project(project)
+    empty: Dict[str, Any] = {
+        "status": "SKIPPED_OFFLINE", "scanned": 0, "records": [],
+        "vulnerabilities": [], "findings": [],
+    }
+    if not _live_enabled():
+        return empty
+    try:
+        from backend.tool_provisioner import ensure
+        from backend import worker_exec
+        cap = ensure("fw.cve", project=proj)
+    except Exception as ex:
+        return {**empty, "status": "SKIPPED_NO_TOOL", "reason": str(ex)}
+    if (cap or {}).get("status") not in ("ready", "installed"):
+        return {**empty, "status": "SKIPPED_NO_TOOL",
+                "tool_status": (cap or {}).get("status", "missing"),
+                "reason": "TOOL_UNAVAILABLE"}
+
+    close_db = db is None
+    if db is None:
+        db = SessionLocal()
+    try:
+        image: Optional[FirmwareImage] = None
+        if image_id is not None:
+            try:
+                image = _get_image(db, proj, int(image_id))
+            except Exception:
+                image = None
+        img_id = int(image.id) if image is not None else int(image_id or 0)
+        root = rootfs or (image.rootfs_path if image is not None else "") or ""
+        if not root and image is not None and image.path and os.path.isdir(image.path):
+            root = image.path
+
+        inputs: List[str] = []
+
+        def _add_input(host_path: str) -> None:
+            try:
+                if not host_path or not os.path.exists(host_path):
+                    return
+                wp = worker_exec.to_worker_path(host_path)
+                if not wp and os.path.isfile(host_path):
+                    staged = worker_exec.stage_file(host_path)
+                    if staged.get("ok"):
+                        wp = staged.get("worker_path") or ""
+                if not wp and os.path.isdir(host_path):
+                    for rel in list_files(host_path):
+                        fp = os.path.join(host_path, rel)
+                        if not os.path.isfile(fp):
+                            continue
+                        try:
+                            with open(fp, "rb") as fh:
+                                if fh.read(4) != _ELF_MAGIC:
+                                    continue
+                        except Exception:
+                            continue
+                        staged = worker_exec.stage_file(fp)
+                        if staged.get("ok"):
+                            wp = staged.get("worker_path") or ""
+                            break
+                if wp and wp not in inputs:
+                    inputs.append(wp)
+            except Exception:
+                pass
+
+        if root:
+            _add_input(str(root))
+        if isinstance(paths, (list, tuple)):
+            for p in paths:
+                _add_input(str(p))
+        elif paths:
+            _add_input(str(paths))
+        if not inputs:
+            return {**empty, "status": "SKIPPED_NO_INPUT"}
+
+        seed = "|".join([str(image_id or ""), str(root or "")] + inputs)
+        digest = _sha256_bytes(seed.encode("utf-8", errors="replace"))[:12]
+        out_dir = EVIDENCE_ROOT / "_worker_out"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        out_host = out_dir / f"cve_{digest}.json"
+        try:
+            if out_host.exists():
+                out_host.unlink()
+        except Exception:
+            pass
+        out_worker = worker_exec.to_worker_path(str(out_host)) or (
+            f"{worker_exec.worker_evidence_root()}/_worker_out/{out_host.name}"
+        )
+        cmd = [
+            "cve-bin-tool", "--format", "json", "--output-file", out_worker,
+            "-q", "--disable-version-check",
+        ] + inputs
+        run = worker_exec.run(cmd, timeout=300)
+        raw_json = ""
+        if out_host.exists() and out_host.is_file():
+            try:
+                raw_json = out_host.read_text(encoding="utf-8", errors="replace")
+            except Exception:
+                raw_json = ""
+        if not raw_json:
+            stdout = str((run or {}).get("stdout") or "").strip()
+            if stdout.startswith("[") or stdout.startswith("{"):
+                raw_json = stdout
+        if not raw_json:
+            return {
+                **empty, "status": "FAILED",
+                "reason": str((run or {}).get("stderr") or "NO_OUTPUT")[:500],
+                "tool_status": (cap or {}).get("status"),
+            }
+        records = _parse_cve_bin_tool_json(raw_json)
+        if records:
+            try:
+                cve_rows = [{
+                    "cve_id": r["cve_id"],
+                    "vendor": r["product"],
+                    "product": r["product"],
+                    "version_start": "",
+                    "version_end": "",
+                    "severity": r["severity"],
+                    "cvss": "",
+                    "summary": f"{r['product']} {r['version']} affected by {r['cve_id']}".strip(),
+                    "source": "cve-bin-tool",
+                } for r in records]
+                import_cves(cve_rows, db=db)
+            except Exception:
+                try:
+                    db.rollback()
+                except Exception:
+                    pass
+
+        vulns_out: List[Dict[str, Any]] = []
+        for r in records:
+            cve_id = r["cve_id"]
+            product = r["product"]
+            version = r["version"]
+            severity = r["severity"]
+            comp = None
+            if product:
+                comp = (
+                    db.query(FirmwareComponent)
+                    .filter(
+                        FirmwareComponent.project == proj,
+                        FirmwareComponent.image_id == img_id,
+                        FirmwareComponent.name == product,
+                    )
+                    .first()
+                )
+            row = (
+                db.query(FirmwareVulnerability)
+                .filter(
+                    FirmwareVulnerability.project == proj,
+                    FirmwareVulnerability.image_id == img_id,
+                    FirmwareVulnerability.component_name == product,
+                    FirmwareVulnerability.cve_id == cve_id,
+                )
+                .first()
+            )
+            if row is None:
+                row = FirmwareVulnerability(
+                    project=proj, image_id=img_id,
+                    component_id=int(comp.id) if comp is not None else 0,
+                    component_name=product, cve_id=cve_id,
+                    source="cve-bin-tool", severity=severity, cpe="",
+                )
+                db.add(row)
+            else:
+                row.source = "cve-bin-tool"
+                row.severity = severity or row.severity or "MEDIUM"
+                if comp is not None:
+                    row.component_id = int(comp.id)
+            db.flush()
+            vd = row.to_dict()
+            vd.update({
+                "component_name": product,
+                "component_version": version,
+                "severity": severity,
+                "source": "cve-bin-tool",
+                "summary": f"{product} {version} affected by {cve_id}".strip(),
+                "matched_by": "cve-bin-tool",
+            })
+            vulns_out.append(vd)
+        db.commit()
+        findings_out = _emit_cve_findings(
+            db, proj, image, campaign_id=campaign_id, vulns=vulns_out, tool="cve-bin-tool",
+        )
+        return {
+            "status": "COMPLETED",
+            "scanned": len(records),
+            "records": records,
+            "vulnerabilities": vulns_out,
+            "findings": findings_out,
+            "output_file": str(out_host),
+            "provider": (run or {}).get("provider"),
+        }
+    except Exception as ex:
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        return {**empty, "status": "FAILED", "reason": str(ex)}
+    finally:
+        if close_db:
+            db.close()
+
+
+def _correlate_and_find(
+    db, project: str, image: FirmwareImage, campaign_id: str,
+    rootfs: Optional[str] = None,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    if _live_enabled():
+        scan = cve_bin_tool_scan(
+            project, image_id=image.id, rootfs=rootfs, db=db,
+            campaign_id=campaign_id,
+        )
+        if scan.get("status") == "COMPLETED":
+            return scan.get("vulnerabilities") or [], scan.get("findings") or []
+    vulns = match_components(project, image_id=image.id, db=db)
+    findings_out = _emit_cve_findings(
+        db, project, image, campaign_id, vulns,
+        tool="backend.cve_correlator.match_components",
+    )
     return vulns, findings_out
+
+
+# ----------------------------------------------------------------------------
+# QEMU user-mode emulation
+# ----------------------------------------------------------------------------
+
+_QEMU_BY_MACHINE: Dict[int, Tuple[str, str]] = {
+    8: ("mips", "qemu-mips-static"),
+    10: ("mipsel", "qemu-mipsel-static"),
+    40: ("arm", "qemu-arm-static"),
+    183: ("aarch64", "qemu-aarch64-static"),
+    3: ("i386", "qemu-i386-static"),
+    62: ("x86_64", "qemu-x86_64-static"),
+}
+
+
+def _elf_machine(path: str) -> Optional[int]:
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(20)
+        if len(head) < 20 or head[:4] != _ELF_MAGIC:
+            return None
+        endian = "<" if head[5] == 1 else ">" if head[5] == 2 else "<"
+        return struct.unpack_from(endian + "H", head, 18)[0]
+    except Exception:
+        return None
+
+
+def _qemu_for_elf(path: str) -> Tuple[str, str]:
+    machine = _elf_machine(path)
+    if machine is None:
+        return "", ""
+    return _QEMU_BY_MACHINE.get(int(machine), ("", ""))
+
+
+def _find_emulation_candidate(
+    rootfs: str, binary: Optional[str] = None,
+) -> Tuple[str, str, str, str]:
+    """Returns ``(rel_path, host_path, arch, qemu_binary)`` for a rootfs ELF."""
+    if not rootfs or not os.path.isdir(rootfs):
+        return "", "", "", ""
+    if binary:
+        raw_bin = str(binary).replace("\\", "/")
+        candidates: List[Tuple[str, str]] = []
+        if os.path.isabs(str(binary)):
+            candidates.append((os.path.basename(raw_bin), str(binary)))
+        rel_guess = raw_bin.lstrip("/")
+        candidates.append((rel_guess, os.path.join(rootfs, rel_guess.replace("/", os.sep))))
+        for rel, fp in candidates:
+            if not os.path.isfile(fp):
+                continue
+            arch, qemu = _qemu_for_elf(fp)
+            if not qemu:
+                continue
+            try:
+                rel2 = os.path.relpath(fp, rootfs).replace("\\", "/")
+                if not rel2.startswith(".."):
+                    rel = rel2
+            except Exception:
+                pass
+            return rel.lstrip("/"), fp, arch, qemu
+        return "", "", "", ""
+    skip_ext = (".so", ".ko", ".a", ".o", ".png", ".jpg", ".jpeg", ".gz", ".xz", ".zip")
+    for rel in list_files(rootfs):
+        low = rel.lower()
+        if low.endswith(skip_ext):
+            continue
+        fp = os.path.join(rootfs, rel.replace("/", os.sep))
+        if not os.path.isfile(fp):
+            continue
+        arch, qemu = _qemu_for_elf(fp)
+        if arch and qemu:
+            return rel, fp, arch, qemu
+    return "", "", "", ""
+
+
+def emulate_image(
+    project: str,
+    image_id: Optional[int] = None,
+    campaign_id: str = "",
+    binary: Optional[str] = None,
+    rootfs: Optional[str] = None,
+    fixture: Optional[Dict[str, Any]] = None,
+    timeout: int = 20,
+    db=None,
+) -> Dict[str, Any]:
+    """Fixture replay or live qemu-user emulation of a firmware ELF binary."""
+    proj = _norm_project(project)
+    close_db = db is None
+    if db is None:
+        db = SessionLocal()
+    try:
+        fx = fixture if isinstance(fixture, dict) else None
+        image: Optional[FirmwareImage] = None
+        if image_id is not None:
+            image = _get_image(db, proj, int(image_id))
+            if image is None:
+                return {"status": "IMAGE_NOT_FOUND", "error": "IMAGE_NOT_FOUND",
+                        "image_id": image_id}
+        else:
+            image = _get_image(db, proj, None)
+
+        root = _clean_path(rootfs) if rootfs else ""
+        if not root and fx:
+            root = _clean_path(fx.get("rootfs") or fx.get("rootfs_path") or "")
+        if image is None and root and os.path.isdir(root):
+            image, info = _ensure_directory_image(db, proj, root, campaign_id)
+            if image is None:
+                return {**info, "status": info.get("status", "OUT_OF_SCOPE")}
+        if image is None and fx and fx.get("emulated") is True:
+            sha = _sha256_bytes(json.dumps({
+                "project": proj, "output": str(fx.get("output") or ""),
+                "arch": str(fx.get("arch") or ""),
+            }, sort_keys=True, default=str).encode("utf-8", errors="replace"))
+            image = FirmwareImage(
+                project=proj, campaign_id=campaign_id or "", path="fixture://emulate",
+                filename="emulate_fixture.bin", sha256=sha, format="fixture",
+                extraction_status="extracted", rootfs_path=root or "",
+            )
+            db.add(image)
+            db.commit()
+            db.refresh(image)
+        if image is None:
+            return {"status": "IMAGE_NOT_FOUND", "error": "IMAGE_NOT_FOUND",
+                    "image_id": image_id}
+        if not root:
+            root = image.rootfs_path or ""
+        if not root and image.path and os.path.isdir(image.path):
+            root = image.path
+
+        from backend.scope_policy import check
+        sc = check(proj, image.path or root or "", "firmware",
+                   firmware_hash=image.sha256 or "")
+        if not sc.get("allowed"):
+            reason = sc.get("reason") or "OUT_OF_SCOPE"
+            return {"status": "OUT_OF_SCOPE", "error": reason, "reason": reason,
+                    "image_id": image.id}
+
+        target_key = image.sha256 or image.filename or str(image.id)
+        fixture_mode = bool(fx and fx.get("emulated") is True)
+
+        if fixture_mode:
+            output = str(fx.get("output") or "")
+            arch = str(fx.get("arch") or "")
+            if not arch and root and os.path.isdir(root):
+                _rel, _fp, det_arch, _qemu = _find_emulation_candidate(root, binary)
+                arch = det_arch or ""
+            arch = arch or "unknown"
+            summary = {
+                "verified": True, "emulated": True, "arch": arch,
+                "output": output[:4000], "image_id": image.id,
+                "returncode": fx.get("returncode", 0),
+            }
+            ev = store_blob(
+                proj, kind="TOOL_OUTPUT",
+                content=json.dumps({
+                    "verified": True, "emulated": True, "arch": arch,
+                    "output": output[:20000], "image_id": image.id,
+                }, default=str),
+                filename=f"fw_emulate_{_sha256_bytes(target_key.encode())[:12]}.json",
+                campaign_id=campaign_id or image.campaign_id or "",
+                platform="FIRMWARE", target_ref=target_key, summary=summary,
+                tool="firmware_pipeline.emulate_image", tool_version="fixture",
+                created_by="firmware_pipeline", db=db,
+            )
+            ev_id = ev["evidence_id"]
+            low = output.lower()
+            category = "DEBUG_INTERFACE" if ("telnetd" in low or "shell" in low) else "CONFIG_SERVICE_AUDIT"
+            rf = record_finding(
+                proj,
+                title=f"Emulated firmware exposed {category.lower().replace('_', ' ')}",
+                severity="HIGH" if category == "DEBUG_INTERFACE" else "MEDIUM",
+                category=category, platform="FIRMWARE", evidence_id=ev_id,
+                evidence_text=output[:1500] or "fixture emulated=true",
+                description=f"QEMU emulation output indicates {category} behavior.",
+                remediation="Disable debug shells/services and restrict exposed interfaces.",
+                control_ref=std_control("FIRMWARE", category), db=db,
+            )
+            findings_out: List[Dict[str, Any]] = []
+            if rf.get("status") == "created":
+                fid = rf["finding"]["id"]
+                vr = verify_finding(finding_id=fid, project=proj, db=db)
+                findings_out.append({
+                    "finding_id": fid, "category": category,
+                    "evidence_id": ev_id, "verdict": vr.get("verdict"),
+                    "oracle_name": vr.get("oracle_name"),
+                })
+            else:
+                findings_out.append({
+                    "status": rf.get("status"), "error": rf.get("error_code"),
+                    "category": category, "evidence_id": ev_id,
+                })
+            ensure_cells(proj, campaign_id, "FIRMWARE", target_key,
+                         target_kind="image", db=db)
+            cell_upd = update_domain_cell(
+                project=proj, domain="FIRMWARE", target_id=target_key,
+                category=category, status="EMULATED", evidence_id=ev_id,
+                notes=f"emulated ({arch})", db=db,
+            )
+            return {
+                "status": "EMULATED", "emulated": True, "fixture": True,
+                "image_id": image.id, "rootfs_path": root, "arch": arch,
+                "output": output[:4000], "evidence_id": ev_id,
+                "category": category, "findings": findings_out,
+                "verdict": findings_out[0].get("verdict") if findings_out else None,
+                "cell": {"status": "EMULATED", "evidence_id": ev_id,
+                         "updated": bool(cell_upd.get("updated"))},
+            }
+
+        if not _live_enabled():
+            return {
+                "status": "SKIPPED_OFFLINE", "image_id": image.id,
+                "reason": "qemu-user live emulation is unavailable in offline mode",
+            }
+        try:
+            from backend.tool_provisioner import ensure
+            from backend import worker_exec
+            cap = ensure("fw.emulate", project=proj)
+        except Exception as ex:
+            return {"status": "SKIPPED_NO_TOOL", "reason": str(ex), "image_id": image.id}
+        if (cap or {}).get("status") not in ("ready", "installed"):
+            return {
+                "status": "SKIPPED_NO_TOOL", "image_id": image.id,
+                "tool_status": (cap or {}).get("status", "missing"),
+            }
+        if not root or not os.path.isdir(root):
+            return {"status": "SKIPPED_NO_ROOTFS", "image_id": image.id}
+        rel, _fp, arch, qemu_bin = _find_emulation_candidate(root, binary)
+        if not qemu_bin:
+            return {"status": "NO_EMULATABLE_ELF", "image_id": image.id,
+                    "rootfs_path": root}
+        worker_rootfs = worker_exec.to_worker_path(root)
+        if not worker_rootfs:
+            return {"status": "SKIPPED_PATH_NOT_MAPPED", "image_id": image.id,
+                    "rootfs_path": root}
+        worker_binary = posixpath.join(worker_rootfs, rel.replace("\\", "/").lstrip("/"))
+        try:
+            eff_timeout = max(1, int(float(timeout or 20)))
+        except Exception:
+            eff_timeout = 20
+        run = worker_exec.run(
+            [qemu_bin, "-L", worker_rootfs, worker_binary],
+            timeout=eff_timeout,
+        )
+        stdout = str((run or {}).get("stdout") or "")
+        stderr = str((run or {}).get("stderr") or "")
+        output = (stdout + ("\n" + stderr if stderr else "")).strip()
+        summary = {
+            "verified": True, "emulated": True, "arch": arch, "binary": rel,
+            "output": output[:4000], "image_id": image.id,
+            "returncode": (run or {}).get("returncode"),
+            "provider": (run or {}).get("provider"),
+        }
+        ev = store_blob(
+            proj, kind="TOOL_OUTPUT",
+            content=json.dumps({
+                "verified": True, "emulated": True, "arch": arch,
+                "binary": rel, "output": output[:20000],
+                "returncode": (run or {}).get("returncode"),
+                "image_id": image.id,
+            }, default=str),
+            filename=f"fw_emulate_{_sha256_bytes((target_key + rel).encode())[:12]}.json",
+            campaign_id=campaign_id or image.campaign_id or "",
+            platform="FIRMWARE", target_ref=target_key, summary=summary,
+            tool="firmware_pipeline.emulate_image", tool_version="qemu",
+            created_by="firmware_pipeline", db=db,
+        )
+        ev_id = ev["evidence_id"]
+        low = output.lower()
+        debug = ("telnetd" in low or "shell" in low)
+        service_tokens = ("service", "daemon", "telnetd", "httpd", "shell")
+        findings_out = []
+        category = ""
+        if any(tok in low for tok in service_tokens):
+            category = "DEBUG_INTERFACE" if debug else "CONFIG_SERVICE_AUDIT"
+            rf = record_finding(
+                proj,
+                title=f"Emulated binary {rel} exposed {category.lower().replace('_', ' ')}",
+                severity="HIGH" if debug else "MEDIUM",
+                category=category, platform="FIRMWARE", evidence_id=ev_id,
+                evidence_text=output[:1500],
+                description=f"QEMU emulation of {rel} ({arch}) produced service/debug output.",
+                remediation="Disable debug shells/services and restrict exposed interfaces.",
+                control_ref=std_control("FIRMWARE", category), db=db,
+            )
+            if rf.get("status") == "created":
+                fid = rf["finding"]["id"]
+                vr = verify_finding(finding_id=fid, project=proj, db=db)
+                findings_out.append({
+                    "finding_id": fid, "category": category,
+                    "evidence_id": ev_id, "verdict": vr.get("verdict"),
+                    "oracle_name": vr.get("oracle_name"),
+                })
+            else:
+                findings_out.append({
+                    "status": rf.get("status"), "error": rf.get("error_code"),
+                    "category": category, "evidence_id": ev_id,
+                })
+            ensure_cells(proj, campaign_id, "FIRMWARE", target_key,
+                         target_kind="image", db=db)
+            update_domain_cell(
+                project=proj, domain="FIRMWARE", target_id=target_key,
+                category=category, status="EMULATED", evidence_id=ev_id,
+                notes=f"emulated {rel} ({arch})", db=db,
+            )
+        return {
+            "status": "EMULATED", "emulated": True, "fixture": False,
+            "image_id": image.id, "rootfs_path": root, "arch": arch,
+            "binary": rel, "output": output[:4000], "evidence_id": ev_id,
+            "category": category, "findings": findings_out,
+            "returncode": (run or {}).get("returncode"),
+            "verdict": findings_out[0].get("verdict") if findings_out else None,
+        }
+    except Exception as ex:
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        return {"status": "ERROR", "error": str(ex)}
+    finally:
+        if close_db:
+            db.close()
 
 
 # ----------------------------------------------------------------------------
@@ -1728,7 +2483,9 @@ def audit_firmware_offline(project: str, path_or_dir: Optional[str] = None, imag
         update_res = audit_update_mechanism(proj, image.id, campaign_id, text_files=text_files, db=db)
         debug_res = audit_init_and_debug(proj, image.id, campaign_id, text_files=text_files, db=db)
         secure_res = audit_secure_boot(proj, image.id, campaign_id, text_files=text_files, db=db)
-        vulns, cve_findings = _correlate_and_find(db, proj, image, campaign_id)
+        vulns, cve_findings = _correlate_and_find(
+            db, proj, image, campaign_id, rootfs=rootfs or None,
+        )
 
         all_findings: List[Dict[str, Any]] = []
         for res in (secrets_res, update_res, debug_res, secure_res):
@@ -1808,11 +2565,30 @@ async def execute_role(role: str, inputs: Dict[str, Any], project: str, campaign
     inp = inputs or {}
     proj = _norm_project(project)
     if role_l == "fw:emulate":
-        return {
-            "status": "SKIPPED_OFFLINE",
-            "role": role,
-            "reason": "qemu-user live emulation is unavailable in offline mode",
-        }
+        fx = inp.get("fixture") if isinstance(inp.get("fixture"), dict) else None
+        emu_db = SessionLocal()
+        try:
+            emu_image_id = inp.get("image_id")
+            emu_rootfs = inp.get("rootfs") or inp.get("rootfs_path") or ""
+            if fx and not fx.get("emulated") and not emu_image_id:
+                files = fx.get("files") if isinstance(fx.get("files"), dict) else fx
+                image, info = _ensure_fixture_image(
+                    emu_db, proj, files, campaign_id,
+                    path_hint=_clean_path(inp.get("path") or inp.get("target") or ""),
+                )
+                if image is None:
+                    return {**info, "role": role}
+                emu_image_id = image.id
+            res = emulate_image(
+                proj, image_id=emu_image_id, campaign_id=campaign_id,
+                binary=inp.get("binary"), rootfs=emu_rootfs or None,
+                fixture=fx,
+                timeout=inp.get("timeout") or 20, db=emu_db,
+            )
+            res["role"] = role
+            return res
+        finally:
+            emu_db.close()
     if role_l not in _ROLE_OBJECTIVES:
         return {"status": "UNKNOWN_ROLE", "role": role, "reason": "UNKNOWN_ROLE"}
 
@@ -1938,7 +2714,9 @@ async def execute_role(role: str, inputs: Dict[str, Any], project: str, campaign
             if comp_count == 0:
                 build_sbom(proj, image.id, campaign_id, rootfs=rootfs or None, db=db,
                            text_files=text_files if fixture_mode else None)
-            vulns, findings_out = _correlate_and_find(db, proj, image, campaign_id)
+            vulns, findings_out = _correlate_and_find(
+                db, proj, image, campaign_id, rootfs=rootfs or None,
+            )
             return {
                 "status": "COMPLETED", "role": role, "image_id": image.id,
                 "vulnerabilities": vulns, "findings": findings_out,

@@ -676,6 +676,131 @@ async def mine_cli_output(
     )
     return json.dumps(res, separators=(",", ":"))
 
+_IPV4_OCTET = r"(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)"
+_IPV4_TARGET_RE = re.compile(
+    rf"(?<![\d.])((?:{_IPV4_OCTET}\.){{3}}{_IPV4_OCTET})(?:/(\d{{1,2}}))?(?::(\d{{1,5}}))?(?![\d.])"
+)
+_URL_TARGET_RE = re.compile(r"https?://[^\s'\"`<>]+", re.IGNORECASE)
+_HOSTNAME_TARGET_RE = re.compile(
+    r"(?<![A-Za-z0-9_.-])((?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,24})(?![A-Za-z0-9_.-])"
+)
+_CLI_NON_TARGET_EXTS = {
+    "py", "js", "mjs", "cjs", "ts", "tsx", "jsx", "json", "xml", "html", "htm", "css",
+    "txt", "md", "log", "csv", "yaml", "yml", "zip", "tar", "gz", "tgz", "bz2", "xz",
+    "apk", "ipa", "bin", "exe", "dll", "db", "sqlite", "sqlite3", "pcap", "pcapng",
+    "php", "sh", "ps1", "bat", "cmd", "rb", "pl", "go", "rs", "java", "class", "jar",
+    "lock", "toml", "ini", "cfg", "conf", "env", "pem", "crt", "key", "png", "jpg",
+    "jpeg", "gif", "svg", "pdf", "doc", "docx", "xls", "xlsx", "sarif", "har", "out",
+    "tmp", "bak", "war", "pyc", "so", "dylib",
+}
+
+
+def _find_cli_targets(cmd: str) -> List[Dict[str, Any]]:
+    """Extracts intended network targets from a CLI command string.
+
+    Returns a list of {"target", "port", "kind"} dicts for URLs, IPv4 addresses
+    (optionally with port), IPv4 CIDRs, and conservative hostname tokens. Numeric
+    fragments, flags, and common file names are not treated as targets.
+    """
+    text = str(cmd or "")
+    targets: List[Dict[str, Any]] = []
+    seen = set()
+    url_spans: List[Tuple[int, int]] = []
+    seen_url_hosts = set()
+
+    def _add(target: str, port: Optional[int], kind: str) -> None:
+        t = (target or "").strip().lower().strip(".")
+        if not t:
+            return
+        key = (t, port)
+        if key in seen:
+            return
+        seen.add(key)
+        targets.append({"target": t, "port": port, "kind": kind})
+
+    def _in_url_span(pos: int) -> bool:
+        return any(start <= pos < end for start, end in url_spans)
+
+    # 1. URLs
+    for m in _URL_TARGET_RE.finditer(text):
+        raw = m.group(0).rstrip(".,);]}")
+        url_spans.append((m.start(), m.end()))
+        try:
+            parsed = urllib.parse.urlparse(raw)
+            host = (parsed.hostname or "").strip().lower()
+            port = int(parsed.port) if parsed.port else None
+        except Exception:
+            continue
+        if host:
+            seen_url_hosts.add(host)
+            _add(host, port, "url")
+
+    # 2. IPv4 (with optional CIDR prefix and port)
+    for m in _IPV4_TARGET_RE.finditer(text):
+        if _in_url_span(m.start()):
+            continue
+        ip = m.group(1)
+        cidr = m.group(2)
+        port_s = m.group(3)
+        if cidr is not None:
+            try:
+                prefix = int(cidr)
+            except Exception:
+                continue
+            if prefix > 32:
+                continue
+            _add(f"{ip}/{prefix}", None, "cidr")
+            continue
+        port = None
+        if port_s:
+            try:
+                p = int(port_s)
+                if 1 <= p <= 65535:
+                    port = p
+            except Exception:
+                port = None
+        _add(ip, port, "ipv4")
+
+    # 3. Conservative hostname tokens (skip file-like tokens and URL interiors)
+    for m in _HOSTNAME_TARGET_RE.finditer(text):
+        if _in_url_span(m.start()):
+            continue
+        host = m.group(1).strip().lower().rstrip(".")
+        if not host or host in seen_url_hosts:
+            continue
+        ext = host.rsplit(".", 1)[-1]
+        if ext in _CLI_NON_TARGET_EXTS:
+            continue
+        _add(host, None, "hostname")
+
+    return targets
+
+
+def _cli_scope_block(project: str, cmd: str) -> Optional[Dict[str, Any]]:
+    """Returns a block descriptor when any CLI target is out of engagement scope."""
+    enforce = os.getenv("PROXSYNTH_CLI_SCOPE_ENFORCE", "1").strip().lower()
+    if enforce in ("0", "false", "no", "off"):
+        return None
+    try:
+        from backend import scope_policy
+        for item in _find_cli_targets(cmd):
+            res = scope_policy.check(
+                project,
+                item.get("target", ""),
+                "cli",
+                port=item.get("port"),
+            )
+            if not res.get("allowed"):
+                out = dict(item)
+                out["reason"] = res.get("reason", "OUT_OF_SCOPE")
+                out["scope"] = res
+                return out
+    except Exception:
+        diag.exc("report#cli-scope")
+        return None
+    return None
+
+
 @proxsynth_tool(name="run_pentest_command")
 async def run_pentest_command(
     command: str,
@@ -734,6 +859,37 @@ async def run_pentest_command(
             f"[!] BLOCKED BY PROXSYNTH CLI SAFE-MODE / SSRF GUARD (Command ID: {cmd_id_str}):\n"
             f"{block_reason}\n"
             f"Please restrict commands to authorized non-destructive reconnaissance and assessment utilities."
+        )
+
+    # Engagement scope guardrail: block CLI commands targeting out-of-scope assets.
+    scope_block = _cli_scope_block(target_project, cmd_clean)
+    if scope_block is not None:
+        try:
+            cleanup_temp(_rerun_tmp)
+        except Exception:
+            diag.exc("report#cli-scope-cleanup")
+        scope_reason = str(scope_block.get("reason") or "OUT_OF_SCOPE")
+        if not scope_reason.startswith("OUT_OF_SCOPE"):
+            scope_reason = f"OUT_OF_SCOPE: {scope_reason}"
+        scope_detail = f"{scope_reason} (target={scope_block.get('target', '')})"
+        blocked_payload = {
+            "project": target_project,
+            "agent_id": target_agent,
+            "command": cmd_clean,
+            "tool_name": tool_name or "terminal",
+            "reasoning": reasoning or "",
+            "exit_code": -1,
+            "stdout": "",
+            "stderr": scope_detail,
+            "duration_ms": 0,
+            "status": "BLOCKED"
+        }
+        cmd_id = await _persist_and_stream_command(blocked_payload)
+        cmd_id_str = f"#{cmd_id}" if cmd_id else "#untracked"
+        return (
+            f"[!] BLOCKED BY ENGAGEMENT SCOPE (Command ID: {cmd_id_str}):\n"
+            f"{scope_detail}\n"
+            f"Target is outside the project's EngagementScope allowlist; update scope before testing it."
         )
 
     # Resolve execution working directory

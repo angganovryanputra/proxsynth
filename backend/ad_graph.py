@@ -12,6 +12,7 @@ guarded, short-timeout, optional-tool wrappers).
 
 from __future__ import annotations
 
+import base64
 import io
 import json
 import os
@@ -29,6 +30,7 @@ from backend.database import (
     ADDomainInfo,
     ADEdge,
     ADObject,
+    ActiveSession,
     EvidenceRecord,
     SessionLocal,
 )
@@ -3001,6 +3003,384 @@ def _ad_live_enabled() -> bool:
     return os.getenv("PROXSYNTH_LIVE", "0").strip().lower() in ("1", "true", "yes", "on")
 
 
+# ---------------------------------------------------------------------------
+# Credential resolution, secret-safe execution and redaction
+# ---------------------------------------------------------------------------
+_AD_PLACEHOLDER_RE = re.compile(r"\{([a-z_]+)\}")
+_AD_ENV_VAR_MAP = {
+    "user": "PROXSYNTH_AD_USER",
+    "username": "PROXSYNTH_AD_USER",
+    "password": "PROXSYNTH_AD_PASS",
+    "pass": "PROXSYNTH_AD_PASS",
+    "domain": "PROXSYNTH_AD_DOMAIN",
+    "dc": "PROXSYNTH_AD_DC",
+    "ticket": "KRB5CCNAME",
+    "ccache": "KRB5CCNAME",
+}
+_SECRET_ARG_FLAGS = {
+    "-p", "--password", "-password", "--pass", "--passwd", "-w", "--secret",
+     "-w", "-pass", "-secret",
+}
+
+
+def _redact_text(text: Any, secrets: Optional[Iterable[str]] = None) -> str:
+    out = _as_text(text)
+    for sec in secrets or []:
+        if sec and isinstance(sec, str):
+            out = out.replace(sec, "***")
+    return out
+
+
+def redact_command_args(argv: Any, secrets: Optional[Iterable[str]] = None) -> List[str]:
+    """Returns a copy of ``argv`` with secret values masked for logging/evidence."""
+    if argv is None:
+        return []
+    if isinstance(argv, (str, bytes)):
+        items = [_as_text(argv)]
+    else:
+        items = [str(a) for a in argv]
+    secret_list = [str(s) for s in (secrets or []) if s]
+    out: List[str] = []
+    hide_next = False
+    for item in items:
+        if hide_next:
+            out.append("***")
+            hide_next = False
+            continue
+        low = item.strip().lower()
+        if low in _SECRET_ARG_FLAGS:
+            out.append(item)
+            hide_next = True
+            continue
+        s = item
+        for sec in secret_list:
+            if sec:
+                s = s.replace(sec, "***")
+        # Env-style assignments (docker exec -e PROXSYNTH_AD_PASS=...)
+        s = re.sub(r"(?i)\b(PROXSYNTH_AD_PASS=)([^\s]+)", r"\1***", s)
+        # --password=... / -p=...
+        s = re.sub(r"(?i)(--?pass(?:word)?=)([^\s]+)", r"\1***", s)
+        # user:pass@realm / user:pass@host
+        s = re.sub(r"(?i)^([^\s:@/\\]+):([^\s@]+)@", r"\1:***@", s)
+        # domain/user:password (no scheme URL)
+        if "://" not in s:
+            s = re.sub(r"(?i)^([^\s/\\]+[\\/][^\s:/\\@$]+):([^\s]+)$", r"\1:***", s)
+        out.append(s)
+    return out
+
+
+def _redact_result_secrets(res: Any, secrets: Optional[Iterable[str]] = None) -> Any:
+    if not isinstance(res, dict):
+        return res
+    red = dict(res)
+    for key in ("stdout", "stderr"):
+        if isinstance(red.get(key), str):
+            red[key] = _redact_text(red[key], secrets)
+    if isinstance(red.get("argv"), list):
+        red["argv"] = redact_command_args(red["argv"], secrets=secrets)
+    return red
+
+
+def _escape_shell_double_quoted(text: str) -> str:
+    return (
+        text.replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("`", "\\`")
+        .replace("$", "\\$")
+    )
+
+
+def _shell_word_with_env(token: str) -> str:
+    parts: List[str] = []
+    pos = 0
+    for m in _AD_PLACEHOLDER_RE.finditer(token):
+        parts.append(_escape_shell_double_quoted(token[pos:m.start()]))
+        var = _AD_ENV_VAR_MAP.get(m.group(1))
+        if var:
+            parts.append(f"${var}")
+        else:
+            parts.append(_escape_shell_double_quoted(m.group(0)))
+        pos = m.end()
+    parts.append(_escape_shell_double_quoted(token[pos:]))
+    return '"' + "".join(parts) + '"'
+
+
+def _substitute_placeholders(token: str, env: Dict[str, str]) -> str:
+    def repl(m: re.Match) -> str:
+        var = _AD_ENV_VAR_MAP.get(m.group(1))
+        if not var:
+            return m.group(0)
+        return str(env.get(var, "") or "")
+    return _AD_PLACEHOLDER_RE.sub(repl, token)
+
+
+def _parse_vault_state(state: Any) -> Dict[str, str]:
+    if not isinstance(state, dict):
+        return {}
+    user = ""
+    pwd = ""
+    for k in ("username", "user", "upn", "samaccountname", "account"):
+        v = state.get(k)
+        if v is not None and str(v).strip():
+            user = str(v).strip()
+            break
+    for k in ("password", "pass", "secret", "pwd"):
+        v = state.get(k)
+        if v is not None and str(v) != "":
+            pwd = str(v)
+            break
+    if not (user and pwd):
+        headers = state.get("auth_headers")
+        auth = ""
+        if isinstance(headers, dict):
+            for hk, hv in headers.items():
+                if str(hk).strip().lower() == "authorization":
+                    auth = str(hv or "")
+                    break
+        elif isinstance(headers, str):
+            auth = headers
+        if auth:
+            parts = auth.strip().split(None, 1)
+            b64 = parts[1].strip() if len(parts) == 2 and parts[0].lower() == "basic" else ""
+            if b64:
+                try:
+                    pad = "=" * (-len(b64) % 4)
+                    decoded = base64.b64decode(b64 + pad).decode("utf-8", errors="replace")
+                    if ":" in decoded:
+                        u2, p2 = decoded.split(":", 1)
+                        user = user or u2
+                        pwd = pwd or p2
+                except Exception:
+                    pass
+    out: Dict[str, str] = {}
+    if user:
+        out["username"] = user
+    if pwd:
+        out["password"] = pwd
+    for k in ("domain", "dc_ip", "dc", "ticket_path", "ccache", "ccache_path"):
+        if state.get(k):
+            out[k] = str(state.get(k)).strip()
+    return out
+
+
+def _resolve_ad_vault_credentials(project: str, domain: str) -> Dict[str, str]:
+    proj = _norm_project(project)
+    dom = _clean_domain(domain)
+    db = SessionLocal()
+    try:
+        rows = (
+            db.query(ActiveSession)
+            .filter(func.lower(ActiveSession.project) == proj, ActiveSession.is_active == True)  # noqa: E712
+            .order_by(ActiveSession.updated_at.desc(), ActiveSession.id.desc())
+            .all()
+        )
+        if not rows:
+            return {}
+
+        def _dom_match(row_dom: Any) -> bool:
+            rd = _clean_domain(row_dom or "")
+            if not rd:
+                return False
+            if not dom:
+                return True
+            return rd == dom or rd.endswith("." + dom) or dom.endswith("." + rd)
+
+        matched = [r for r in rows if _dom_match(getattr(r, "domain", ""))]
+        rest = [r for r in rows if r not in matched]
+
+        def _ordered(candidates: List[ActiveSession]) -> List[ActiveSession]:
+            primary = [r for r in candidates if str(getattr(r, "identity_role", "") or "").lower() == "primary"]
+            other = [r for r in candidates if r not in primary]
+            return primary + other
+
+        for row in _ordered(matched) + _ordered(rest):
+            try:
+                state = row.get_decrypted_state()
+            except Exception:
+                continue
+            parsed = _parse_vault_state(state)
+            if parsed.get("username") or parsed.get("password") or parsed.get("ticket_path") or parsed.get("ccache") or parsed.get("ccache_path"):
+                return {
+                    "username": parsed.get("username", ""),
+                    "password": parsed.get("password", ""),
+                    "domain": parsed.get("domain", "") or _clean_domain(getattr(row, "domain", "") or ""),
+                    "dc": parsed.get("dc_ip", "") or parsed.get("dc", ""),
+                    "ticket_path": (
+                        parsed.get("ticket_path", "")
+                        or parsed.get("ccache", "")
+                        or parsed.get("ccache_path", "")
+                    ),
+                }
+        return {}
+    except Exception:
+        return {}
+    finally:
+        db.close()
+
+
+def resolve_ad_credentials(
+    project: str,
+    domain: str,
+    inputs: Optional[Dict[str, Any]] = None,
+) -> Dict[str, str]:
+    """Resolve AD credentials with priority: inputs -> environment -> ActiveSession vault.
+
+    Returns ``{"username","password","domain","dc","source","ticket_path"}`` with
+    empty strings when a value is unavailable. The password is never logged.
+    """
+    proj = _norm_project(project)
+    inp = inputs if isinstance(inputs, dict) else {}
+    clean_dom = _clean_domain(domain)
+
+    def pick(mapping: Dict[str, Any], keys: Tuple[str, ...]) -> str:
+        for key in keys:
+            val = mapping.get(key)
+            if val is not None and str(val).strip() != "":
+                return str(val).strip()
+        return ""
+
+    in_user = pick(inp, ("username", "user", "upn", "samaccountname"))
+    in_pass = pick(inp, ("password", "pass"))
+    in_domain = _clean_domain(pick(inp, ("domain", "domain_name", "fqdn")))
+    in_dc = pick(inp, ("dc_ip", "dc"))
+    in_ticket = pick(inp, ("ticket_path", "ccache", "ccache_path"))
+
+    env_user = str(os.getenv("PROXSYNTH_AD_USER", "") or "").strip()
+    env_pass = str(os.getenv("PROXSYNTH_AD_PASS", "") or "")
+    env_domain = _clean_domain(os.getenv("PROXSYNTH_AD_DOMAIN", ""))
+    env_dc = str(os.getenv("PROXSYNTH_AD_DC", "") or "").strip()
+    env_ticket = str(os.getenv("PROXSYNTH_AD_CCACHE", "") or "").strip()
+
+    username = ""
+    password = ""
+    src_domain = ""
+    dc = ""
+    ticket = ""
+    source = ""
+
+    if in_user or in_pass or in_ticket:
+        username, password = in_user, in_pass
+        src_domain = in_domain
+        dc = in_dc
+        ticket = in_ticket
+        source = "inputs"
+    elif env_user or env_pass or env_ticket:
+        username, password = env_user, env_pass
+        src_domain = env_domain
+        dc = env_dc
+        ticket = env_ticket
+        source = "env"
+
+    if not src_domain:
+        src_domain = env_domain or clean_dom
+    if not dc:
+        dc = env_dc
+    if not ticket:
+        ticket = env_ticket
+
+    if not (username and (password or ticket)) and not ticket:
+        vault = _resolve_ad_vault_credentials(proj, clean_dom or src_domain)
+        if vault:
+            username = username or vault.get("username", "")
+            password = password or vault.get("password", "")
+            src_domain = src_domain or vault.get("domain", "")
+            dc = dc or vault.get("dc", "")
+            ticket = ticket or vault.get("ticket_path", "")
+            if not source:
+                source = "vault"
+
+    final_domain = _clean_domain(src_domain) or clean_dom
+    if not dc:
+        dc = ""
+    return {
+        "username": username or "",
+        "password": password or "",
+        "domain": final_domain or "",
+        "dc": dc or "",
+        "source": source or "none",
+        "ticket_path": ticket or "",
+    }
+
+
+def _run_secret_command(
+    base_args_template: List[str],
+    project: str,
+    extra_env: Optional[Dict[str, str]] = None,
+    timeout: int = 60,
+    *,
+    cwd: Optional[str] = None,
+    input_text: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Run a command whose template may reference ``{user}``/``{password}``.
+
+    In docker mode the password is passed exclusively via the
+    ``PROXSYNTH_AD_PASS`` environment variable to a ``sh -lc`` script that
+    expands ``$PROXSYNTH_AD_PASS``; the literal password never appears in
+    argv/script. Local mode falls back to argv substitution because the local
+    worker path does not pass env to subprocess; output is still redacted.
+    """
+    from backend import worker_exec
+
+    env: Dict[str, str] = {}
+    for k, v in (extra_env or {}).items():
+        if v is None:
+            continue
+        env[str(k)] = str(v)
+    secret_vals = [env.get("PROXSYNTH_AD_PASS", "")]
+    prov = "local"
+    try:
+        prov = worker_exec.resolve_provider()
+    except Exception:
+        prov = (os.getenv("PROXSYNTH_TOOL_PROVIDER", "local") or "local").strip().lower()
+    try:
+        if prov == "docker":
+            script = "exec " + " ".join(_shell_word_with_env(str(t)) for t in base_args_template)
+            kwargs: Dict[str, Any] = {"timeout": timeout, "env": env}
+            if cwd is not None:
+                kwargs["cwd"] = cwd
+            if input_text is not None:
+                kwargs["input_text"] = input_text
+            res = worker_exec.run(["sh", "-lc", script], **kwargs)
+            if isinstance(res, dict):
+                res = dict(res)
+                res["_provider"] = "docker"
+                res = _redact_result_secrets(res, secret_vals)
+            else:
+                res = {
+                    "ok": False, "returncode": 127, "stdout": "",
+                    "stderr": "invalid worker result", "provider": "docker",
+                    "_provider": "docker",
+                }
+            return res
+        argv = [_substitute_placeholders(str(t), env) for t in base_args_template]
+        kwargs = {"timeout": timeout}
+        if cwd is not None:
+            kwargs["cwd"] = cwd
+        if input_text is not None:
+            kwargs["input_text"] = input_text
+        res = worker_exec.run(argv, **kwargs)
+        if isinstance(res, dict):
+            res = dict(res)
+            res["_provider"] = prov or "local"
+            res = _redact_result_secrets(res, secret_vals)
+        else:
+            res = {
+                "ok": False, "returncode": 127, "stdout": "",
+                "stderr": "invalid worker result", "provider": prov or "local",
+                "_provider": prov or "local",
+            }
+        return res
+    except Exception as ex:
+        return {
+            "ok": False,
+            "returncode": 127,
+            "stdout": "",
+            "stderr": _redact_text(str(ex), secret_vals),
+            "provider": prov,
+            "_provider": prov,
+        }
+
+
 def _live_collect_ad(project: str, target: str, inputs: Dict[str, Any]) -> Dict[str, Any]:
     """Collects AD evidence with Kali tools executed in the worker container (or locally).
 
@@ -3020,11 +3400,34 @@ def _live_collect_ad(project: str, target: str, inputs: Dict[str, Any]) -> Dict[
     domain = raw.split("/")[0].split(":")[0].strip()
     if not domain:
         return {"_skipped": "SKIPPED_NO_TARGET"}
-    user = str(inputs.get("username") or inputs.get("user") or "").strip()
-    password = str(inputs.get("password") or inputs.get("pass") or "")
-    dc = str(inputs.get("dc_ip") or inputs.get("dc") or "").strip()
+    creds = resolve_ad_credentials(project, domain, inputs)
+    user = creds.get("username") or ""
+    password = creds.get("password") or ""
+    dc = creds.get("dc") or ""
+    if creds.get("domain"):
+        domain = creds["domain"]
     fx: Dict[str, Any] = {"domain": domain}
     warnings: List[str] = []
+    ticket_path = creds.get("ticket_path") or ""
+    ticket_worker_path = ""
+    if ticket_path:
+        try:
+            staged = worker_exec.stage_file(ticket_path)
+            if isinstance(staged, dict) and staged.get("ok") and staged.get("worker_path"):
+                ticket_worker_path = str(staged["worker_path"])
+            else:
+                warnings.append("kerberos_ticket_stage_failed")
+        except Exception as ex:
+            warnings.append(f"kerberos_ticket_stage_error: {ex}")
+    use_kerberos = bool(ticket_worker_path)
+    cred_env: Dict[str, str] = {
+        "PROXSYNTH_AD_USER": user,
+        "PROXSYNTH_AD_PASS": password,
+        "PROXSYNTH_AD_DOMAIN": domain,
+        "PROXSYNTH_AD_DC": dc,
+    }
+    if use_kerberos:
+        cred_env["KRB5CCNAME"] = ticket_worker_path
 
     # 1. DNS SRV discovery
     cap = ensure_cap("ad.discovery", project=project)
@@ -3042,6 +3445,7 @@ def _live_collect_ad(project: str, target: str, inputs: Dict[str, Any]) -> Dict[
                     dc = hosts[0]
     if not dc:
         dc = domain
+    cred_env["PROXSYNTH_AD_DC"] = dc
 
     # 2. Anonymous LDAP rootDSE + user enumeration
     cap = ensure_cap("ad.anon_enum", project=project)
@@ -3070,12 +3474,18 @@ def _live_collect_ad(project: str, target: str, inputs: Dict[str, Any]) -> Dict[
     # 3. NetExec SMB signing + password policy
     cap = ensure_cap("ad.smb_domain", project=project)
     if cap.get("status") in ("ready", "installed"):
-        args = ["nxc", "smb", dc]
-        if user and password:
-            args += ["-u", user, "-p", password, "--pass-pol"]
+        if use_kerberos:
+            nx = _run_secret_command(
+                ["nxc", "smb", "{dc}", "-u", "{user}", "-k", "--pass-pol"],
+                project, extra_env=cred_env, timeout=45,
+            )
+        elif user and password:
+            nx = _run_secret_command(
+                ["nxc", "smb", "{dc}", "-u", "{user}", "-p", "{password}", "--pass-pol"],
+                project, extra_env=cred_env, timeout=45,
+            )
         else:
-            args += ["-u", "", "-p", ""]
-        nx = worker_exec.run(args, timeout=45)
+            nx = worker_exec.run(["nxc", "smb", dc, "-u", "", "-p", ""], timeout=45)
         out = (nx.get("stdout") or "") + "\n" + (nx.get("stderr") or "")
         low = out.lower()
         if "signing:false" in low.replace(" ", "") or "signing: false" in low:
@@ -3098,14 +3508,21 @@ def _live_collect_ad(project: str, target: str, inputs: Dict[str, Any]) -> Dict[
             fx["password_policy"] = pol
 
     # 4. Authenticated collection (impacket, bloodhound, certipy)
-    if user and password:
+    if (user and password) or use_kerberos:
         cap = ensure_cap("ad.asrep_roast", project=project)
         if cap.get("status") in ("ready", "installed"):
-            np = worker_exec.run(
-                ["impacket-GetNPUsers", f"{domain}/{user}:{password}", "-dc-ip", dc,
-                 "-request", "-format", "hashcat"],
-                timeout=45,
-            )
+            if use_kerberos:
+                np = _run_secret_command(
+                    ["impacket-GetNPUsers", "{domain}/{user}", "-k", "-no-pass",
+                     "-dc-ip", "{dc}", "-request", "-format", "hashcat"],
+                    project, extra_env=cred_env, timeout=45,
+                )
+            else:
+                np = _run_secret_command(
+                    ["impacket-GetNPUsers", "{domain}/{user}:{password}", "-dc-ip", "{dc}",
+                     "-request", "-format", "hashcat"],
+                    project, extra_env=cred_env, timeout=45,
+                )
             if "$krb5asrep$" in (np.get("stdout") or ""):
                 fx["asrep_output"] = np.get("stdout")[:20000]
         cap = ensure_cap("ad.kerberoast", project=project)
@@ -3114,11 +3531,18 @@ def _live_collect_ad(project: str, target: str, inputs: Dict[str, Any]) -> Dict[
             out_dir.mkdir(parents=True, exist_ok=True)
             wdir = worker_exec.to_worker_path(str(out_dir)) or "/work/evidence"
             kpath = f"{wdir}/kerberoast.txt"
-            gp = worker_exec.run(
-                ["impacket-GetUserSPNs", f"{domain}/{user}:{password}", "-dc-ip", dc,
-                 "-request", "-outputfile", kpath],
-                timeout=60,
-            )
+            if use_kerberos:
+                gp = _run_secret_command(
+                    ["impacket-GetUserSPNs", "{domain}/{user}", "-k", "-no-pass", "-dc-ip", "{dc}",
+                     "-request", "-outputfile", kpath],
+                    project, extra_env=cred_env, timeout=60,
+                )
+            else:
+                gp = _run_secret_command(
+                    ["impacket-GetUserSPNs", "{domain}/{user}:{password}", "-dc-ip", "{dc}",
+                     "-request", "-outputfile", kpath],
+                    project, extra_env=cred_env, timeout=60,
+                )
             local_k = out_dir / "kerberoast.txt"
             if local_k.exists():
                 txt = local_k.read_text(encoding="utf-8", errors="ignore")
@@ -3134,20 +3558,30 @@ def _live_collect_ad(project: str, target: str, inputs: Dict[str, Any]) -> Dict[
             out_dir.mkdir(parents=True, exist_ok=True)
             wdir = worker_exec.to_worker_path(str(out_dir)) or "/work/evidence"
             if binary_label == "bloodhound":
-                bh = worker_exec.run(
-                    ["bloodhound-python", "-d", domain, "-u", user, "-p", password,
-                     "-dc", dc, "-c", "All", "--zip"],
-                    timeout=180, cwd=str(out_dir),
+                if use_kerberos:
+                    warnings.append("bloodhound_skipped_kerberos_ticket")
+                    continue
+                bh = _run_secret_command(
+                    ["bloodhound-python", "-d", "{domain}", "-u", "{user}", "-p", "{password}",
+                     "-dc", "{dc}", "-c", "All", "--zip"],
+                    project, extra_env=cred_env, timeout=180, cwd=str(out_dir),
                 )
                 zips = sorted(out_dir.glob("*.zip"), key=lambda p: p.stat().st_mtime)
                 if zips:
                     fx["bloodhound_zip"] = str(zips[-1])
             else:
-                cp = worker_exec.run(
-                    ["certipy", "find", "-u", f"{user}@{domain}", "-p", password,
-                     "-dc-ip", dc, "-json", "-output", f"{wdir}/certipy"],
-                    timeout=120,
-                )
+                if use_kerberos:
+                    cp = _run_secret_command(
+                        ["certipy", "find", "-u", "{user}@{domain}", "-k", "-no-pass",
+                         "-dc-ip", "{dc}", "-json", "-output", f"{wdir}/certipy"],
+                        project, extra_env=cred_env, timeout=120,
+                    )
+                else:
+                    cp = _run_secret_command(
+                        ["certipy", "find", "-u", "{user}@{domain}", "-p", "{password}",
+                         "-dc-ip", "{dc}", "-json", "-output", f"{wdir}/certipy"],
+                        project, extra_env=cred_env, timeout=120,
+                    )
                 jsons = sorted(out_dir.glob("*.json"), key=lambda p: p.stat().st_mtime)
                 if jsons:
                     fx["certipy_json"] = str(jsons[-1])
@@ -3157,6 +3591,301 @@ def _live_collect_ad(project: str, target: str, inputs: Dict[str, Any]) -> Dict[
     if warnings:
         fx["_warnings"] = warnings
     return fx
+
+
+def _lookup_ad_object_sid(project: str, label: str) -> Optional[str]:
+    if not label:
+        return None
+    proj = _norm_project(project)
+    key = str(label).strip().lower()
+    db = SessionLocal()
+    try:
+        rows = db.query(ADObject).filter(ADObject.project == proj).all()
+        for row in rows:
+            for val in (row.sid, row.name, row.samaccountname, row.dn):
+                if val and str(val).strip().lower() == key:
+                    if row.sid:
+                        return str(row.sid)
+        return None
+    except Exception:
+        return None
+    finally:
+        db.close()
+
+
+def _lookup_ad_object_dn(project: str, label: str) -> str:
+    if not label:
+        return ""
+    proj = _norm_project(project)
+    key = str(label).strip().lower()
+    db = SessionLocal()
+    try:
+        rows = db.query(ADObject).filter(ADObject.project == proj).all()
+        for row in rows:
+            if not row.dn:
+                continue
+            for val in (row.sid, row.name, row.samaccountname):
+                if val and str(val).strip().lower() == key:
+                    return str(row.dn)
+        return ""
+    except Exception:
+        return ""
+    finally:
+        db.close()
+
+
+def verify_acl_edge_live(
+    project: str,
+    src: str,
+    dst: str,
+    relation: str,
+    dc: Optional[str] = None,
+    port: int = 389,
+    allow_write: bool = False,
+    fixture: Optional[Any] = None,
+) -> Dict[str, Any]:
+    """Controlled, reversible live verification of an AD ACL abuse edge.
+
+    Write only happens when ``allow_write=True`` AND ``PROXSYNTH_AD_LIVE_WRITE=1``
+    AND credentials/provider are available. Evidence summaries never contain
+    raw secrets, only the edge/before/after observations.
+    """
+    proj = _norm_project(project)
+    src_s = str(src or "").strip()
+    dst_s = str(dst or "").strip()
+    rel_s = str(relation or "").strip()
+    target_host = str(dc or dst_s or "").strip()
+    fx = _coerce_fixture(fixture) if fixture is not None else {}
+    sid = _lookup_ad_object_sid(proj, dst_s) or (str(fx.get("sid")) if fx.get("sid") else None)
+    scope_res = scope_check(proj, target_host, "ad_acl_write", port=port, sid=sid)
+    base: Dict[str, Any] = {
+        "status": "UNVERIFIED",
+        "method": "none",
+        "evidence_id": "",
+        "before": "",
+        "after": "",
+        "reason": "",
+    }
+    if not scope_res.get("allowed"):
+        out = dict(base)
+        out["status"] = "DENIED"
+        out["method"] = "scope_policy"
+        out["reason"] = scope_res.get("reason") or "OUT_OF_SCOPE"
+        return out
+    if not allow_write:
+        out = dict(base)
+        out["status"] = "UNVERIFIED"
+        out["method"] = "policy"
+        out["reason"] = "WRITE_NOT_ALLOWED"
+        return out
+    live_write_env = os.getenv("PROXSYNTH_AD_LIVE_WRITE", "0").strip().lower() in ("1", "true", "yes", "on")
+    if not live_write_env:
+        out = dict(base)
+        out["status"] = "UNVERIFIED"
+        out["method"] = "policy"
+        out["reason"] = "LIVE_WRITE_ENV_DISABLED"
+        return out
+
+    acl_edge = {"src": src_s, "dst": dst_s, "relation": rel_s}
+    from backend.evidence_store import store_blob
+
+    # Fixture-driven verification (no network I/O).
+    if fx:
+        before = _as_text(fx.get("before"))
+        after = _as_text(fx.get("after"))
+        if not before and not after:
+            out = dict(base)
+            out["method"] = "fixture"
+            out["reason"] = "EMPTY_FIXTURE"
+            return out
+        if before == after:
+            out = dict(base)
+            out["method"] = "fixture"
+            out["before"] = before
+            out["after"] = after
+            out["reason"] = "NO_CHANGE_OBSERVED"
+            return out
+        try:
+            summary = {
+                "verified": True,
+                "acl_write_confirmed": True,
+                "acl_edge": acl_edge,
+                "before": before,
+                "after": after,
+                "method": "fixture_simulated_acl_write",
+                "platform": "AD",
+                "relation": rel_s,
+                "target": target_host,
+                "port": int(port or 389),
+            }
+            payload = {
+                "acl_edge": acl_edge,
+                "before": before,
+                "after": after,
+                "verified": True,
+                "acl_write_confirmed": True,
+            }
+            raw = json.dumps(payload, default=str, sort_keys=True)
+            ev = store_blob(
+                proj,
+                "TOOL_OUTPUT",
+                raw,
+                filename="ad_acl_write_verify.json",
+                campaign_id="",
+                platform="AD",
+                target_ref=target_host,
+                summary=summary,
+                raw_excerpt=raw,
+                tool="proxsynth-ad-acl-verify",
+                tool_version="proxsynth-ad",
+                created_by="ad_graph",
+                mime="application/json",
+            )
+            ev_id = ev.get("evidence_id", "")
+        except Exception as ex:
+            out = dict(base)
+            out["method"] = "fixture"
+            out["reason"] = f"EVIDENCE_STORE_ERROR: {ex}"
+            return out
+        return {
+            "status": "VERIFIED",
+            "method": "fixture_simulated_acl_write",
+            "evidence_id": ev_id,
+            "before": before,
+            "after": after,
+            "reason": "ACL_WRITE_CONFIRMED",
+        }
+
+    # Live controlled LDAP add/read/restore path.
+    from backend import worker_exec
+
+    domain = _clean_domain(target_host) or _clean_domain(dst_s)
+    creds = resolve_ad_credentials(proj, domain, fx)
+    user = creds.get("username") or ""
+    password = creds.get("password") or ""
+    ticket_path = creds.get("ticket_path") or ""
+    try:
+        prov = worker_exec.resolve_provider()
+    except Exception:
+        prov = (os.getenv("PROXSYNTH_TOOL_PROVIDER", "local") or "local").strip().lower()
+    if prov not in ("docker", "local") or not (user and password):
+        out = dict(base)
+        out["status"] = "SKIPPED_OFFLINE"
+        out["method"] = "ldap_write_restore"
+        out["reason"] = "NO_PROVIDER_OR_CREDENTIALS"
+        return out
+
+    dn = dst_s if "=" in dst_s else _lookup_ad_object_dn(proj, dst_s)
+    if not dn:
+        if domain:
+            dn = f"CN={dst_s}," + ",".join(f"DC={p}" for p in domain.split(".") if p)
+        else:
+            dn = dst_s
+    host = str(dc or dst_s or domain or "").strip()
+    if "://" in host:
+        host = host.split("://", 1)[1]
+    host = host.split("/")[0]
+    if host.count(":") == 1:
+        host = host.split(":")[0]
+    if not host:
+        host = domain
+    uri = f"ldap://{host}:{int(port or 389)}"
+    bind_dn = user if ("@" in user or "\\" in user or "=" in user) else (f"{user}@{domain}" if domain else user)
+    marker = f"proxsynth-acl-verify-{os.urandom(6).hex()}"
+    cred_env: Dict[str, str] = {
+        "PROXSYNTH_AD_USER": user,
+        "PROXSYNTH_AD_PASS": password,
+        "PROXSYNTH_AD_DOMAIN": domain,
+        "PROXSYNTH_AD_DC": host,
+    }
+    if ticket_path:
+        try:
+            st = worker_exec.stage_file(ticket_path)
+            if isinstance(st, dict) and st.get("ok") and st.get("worker_path"):
+                cred_env["KRB5CCNAME"] = str(st["worker_path"])
+        except Exception:
+            pass
+
+    def _search() -> Dict[str, Any]:
+        return _run_secret_command(
+            ["ldapsearch", "-x", "-H", uri, "-D", bind_dn, "-w", "{password}",
+             "-b", dn, "-s", "base", "-LLL", "(objectClass=*)", "description"],
+            proj, extra_env=cred_env, timeout=30,
+        )
+
+    before_res = _search()
+    before = (before_res.get("stdout") or "").strip()
+    add_ldif = f"dn: {dn}\nchangetype: modify\nadd: description\ndescription: {marker}\n"
+    add_res = _run_secret_command(
+        ["ldapmodify", "-x", "-H", uri, "-D", bind_dn, "-w", "{password}"],
+        proj, extra_env=cred_env, timeout=30, input_text=add_ldif,
+    )
+    after_res = _search()
+    after = (after_res.get("stdout") or "").strip()
+    del_ldif = f"dn: {dn}\nchangetype: modify\ndelete: description\ndescription: {marker}\n"
+    restore_res = _run_secret_command(
+        ["ldapmodify", "-x", "-H", uri, "-D", bind_dn, "-w", "{password}"],
+        proj, extra_env=cred_env, timeout=30, input_text=del_ldif,
+    )
+    changed = bool(before != after and marker in after)
+    summary = {
+        "verified": changed,
+        "acl_write_confirmed": changed,
+        "acl_edge": acl_edge,
+        "before": before,
+        "after": after,
+        "marker": marker,
+        "method": "ldap_write_restore",
+        "platform": "AD",
+        "target": host,
+        "port": int(port or 389),
+        "restored": bool(restore_res.get("ok")),
+    }
+    payload = {
+        "acl_edge": acl_edge,
+        "before": before,
+        "after": after,
+        "marker": marker,
+        "verified": changed,
+        "acl_write_confirmed": changed,
+        "add_ok": bool(add_res.get("ok")),
+        "restore_ok": bool(restore_res.get("ok")),
+    }
+    try:
+        raw = json.dumps(payload, default=str, sort_keys=True)
+        ev = store_blob(
+            proj,
+            "TOOL_OUTPUT",
+            raw,
+            filename="ad_acl_write_verify.json",
+            campaign_id="",
+            platform="AD",
+            target_ref=host,
+            summary=summary,
+            raw_excerpt=raw,
+            tool="proxsynth-ad-acl-verify",
+            tool_version="proxsynth-ad",
+            created_by="ad_graph",
+            mime="application/json",
+        )
+        ev_id = ev.get("evidence_id", "")
+    except Exception as ex:
+        return {
+            "status": "UNVERIFIED",
+            "method": "ldap_write_restore",
+            "evidence_id": "",
+            "before": before,
+            "after": after,
+            "reason": f"EVIDENCE_STORE_ERROR: {ex}",
+        }
+    return {
+        "status": "VERIFIED" if changed else "UNVERIFIED",
+        "method": "ldap_write_restore",
+        "evidence_id": ev_id,
+        "before": before,
+        "after": after,
+        "reason": "ACL_WRITE_CONFIRMED" if changed else "WRITE_NOT_OBSERVED",
+    }
 
 
 async def execute_role(
@@ -3232,6 +3961,55 @@ async def execute_role(
             only=ROLE_ONLY_CATEGORIES[role_l],
         )
         res["role"] = role_l
+        if role_l == "ad:acl_pathfind" and _truthy(raw_inputs.get("verify_acl")):
+            try:
+                acl_fx = raw_inputs.get("acl_fixture")
+                if acl_fx is None:
+                    acl_fx = fixture.get("acl_fixture")
+                verify_spec = raw_inputs.get("verify_acl")
+                if isinstance(verify_spec, dict) and ("before" in verify_spec or "after" in verify_spec):
+                    acl_fx = verify_spec
+                edges_in = raw_inputs.get("acl_edges") or fixture.get("acl_edges")
+                edges: List[Dict[str, Any]] = []
+                if isinstance(edges_in, list):
+                    for e in edges_in:
+                        if isinstance(e, dict) and e.get("src") and e.get("dst"):
+                            edges.append(e)
+                if not edges:
+                    edges = acl_abuse_paths(proj)
+                dc_in = (
+                    raw_inputs.get("dc_ip") or raw_inputs.get("dc")
+                    or fixture.get("dc_ip") or fixture.get("dc")
+                )
+                allow_w = bool(
+                    raw_inputs.get("allow_write")
+                    or (isinstance(verify_spec, dict) and verify_spec.get("allow_write"))
+                )
+                verifs: List[Dict[str, Any]] = []
+                for e in edges[:25]:
+                    try:
+                        verifs.append(verify_acl_edge_live(
+                            proj,
+                            e.get("src", ""),
+                            e.get("dst", ""),
+                            e.get("relation", ""),
+                            dc=dc_in,
+                            allow_write=allow_w,
+                            fixture=acl_fx,
+                        ))
+                    except Exception as ex:
+                        verifs.append({
+                            "status": "UNVERIFIED",
+                            "method": "error",
+                            "evidence_id": "",
+                            "before": "",
+                            "after": "",
+                            "reason": str(ex),
+                        })
+                res["acl_verification"] = verifs
+            except Exception as ex:
+                res.setdefault("warnings", []).append(f"acl_verification_error: {ex}")
+                res["acl_verification"] = []
         return res
 
     return {

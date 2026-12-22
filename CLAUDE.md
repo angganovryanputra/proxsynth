@@ -97,17 +97,17 @@ Runtime config is environment-driven (see `.env`, loaded by the runners). Common
 
 ## Multi-Domain Expansion (Network, AD, Mobile, Firmware, OT) — tool-first
 
-- MCP stays 8 hexagon tools; `proxsynth_recon`, `proxsynth_audit`, `proxsynth_autonomous_step`, `proxsynth_context` accept `platform: auto|web|network|ad|mobile|firmware|ot`. Actions: `proxsynth_autonomous_step(action="capabilities"|"provision")`, `proxsynth_context(action="capabilities")`. Resources: `resource://surface/{network,ad,mobile,firmware,ot}`, `resource://tools/catalog`, `resource://campaigns/{cid}/capability-gaps`.
-- Foundation: `backend/evidence_store.py`, `backend/scope_policy.py`, `backend/oracles/` (registry + per-domain oracles), `backend/domain_coverage.py` + `backend/coverage_taxonomy.py` (63 categories), `backend/target_classifier.py`, `backend/finding_store.py`, `backend/domain_intake.py`.
-- Tool layer: `backend/tool_catalog.py`, `backend/tool_provisioner.py` (`PROXSYNTH_TOOL_PROVIDER=docker|local|mock|auto`, `PROXSYNTH_TOOL_AUTOPROVISION`, `PROXSYNTH_KALI_CONTAINER`, `PROXSYNTH_TOOL_OFFLINE`), `docker/kali-worker.Dockerfile`, `docker/docker-compose.yml`, `docker/versions.lock`.
-- Domain packs: `backend/domain_network.py`, `backend/ad_graph.py`, `backend/mobile_static.py` + `backend/mobile_dynamic.py`, `backend/firmware_pipeline.py` + `backend/cve_correlator.py`, `backend/ot_pcap.py` + `backend/domain_ot.py`; oracles in `backend/oracles/<domain>_oracle.py`.
-- Orchestrator: `TARGET_CLASSIFICATION → CAPABILITY_PREFLIGHT → (domain) PLANNING → WORKER_POOL → VERIFICATION → REPORTING`; `_execute_task` dispatches `net:`, `ad:`, `mobile:`, `fw:`, `ot:` roles; `plan_tasks(platform=..., target=...)`.
-- Reporting/API: `backend/domain_report.py`; `POST /api/engagements/upload`, `GET /api/engagements/{cid}/domain-summary`, `GET /api/evidence/{id}`, `GET /api/tools/capabilities`, `GET /api/engagements/{cid}/report/sarif|markdown`; `frontend/js/domains.js`.
-
-## Docker Worker (zero-rebuild) & live tool execution
-
-- Long-lived stock Kali container (`docker compose -f docker/docker-compose.yml up -d`), app code on host; no rebuild on app updates.
-- `backend/worker_exec.py`: `docker exec` bridge + path mapping (`evidence/` -> `/work/evidence`, staged files under `/work/evidence/_worker_stage/...`).
-- Auto-provision in docker mode (`apt-get`/`pipx` in container, bootstrap python3/pipx on bare image); `PROXSYNTH_TOOL_PROVIDER=auto|docker|local|mock`.
-- Live routing: network nmap discovery, AD dig/ldapsearch/nxc/impacket/bloodhound/certipy, mobile aapt/jadx/adb (ADB_SERVER_SOCKET), firmware unsquashfs/ubireader, OT tshark; generic `proxsynth_execute` via worker (`PROXSYNTH_EXECUTE_VIA_WORKER=auto|0`).
-- `GET /api/tools/capabilities` returns `worker` status; docs in README.
+- **MCP**: 8 hexagon tools; `platform: auto|web|network|ad|mobile|firmware|ot` di `proxsynth_recon`/`proxsynth_audit`/`proxsynth_autonomous_step`/`proxsynth_context`; actions `proxsynth_autonomous_step(action="capabilities"|"provision")`, `proxsynth_context(action="capabilities")`; resources `resource://surface/{network,ad,mobile,firmware,ot}`, `resource://tools/catalog`, `resource://campaigns/{cid}/capability-gaps`.
+- **Foundation**: `backend/evidence_store.py` (EvidenceRecord/ProtocolExchange/hash), `backend/scope_policy.py`, `backend/oracles/` (registry + network/ad/mobile/firmware/ot oracles), `backend/domain_coverage.py` + `backend/coverage_taxonomy.py` (63 kategori), `backend/target_classifier.py`, `backend/finding_store.py`, `backend/domain_intake.py`, `backend/domain_report.py`.
+- **Tool layer**: `backend/tool_catalog.py` (capability allowlist), `backend/tool_provisioner.py` (auto-provision apt/pipx; bootstrap bare Kali; `PROXSYNTH_TOOL_PROVIDER=auto|docker|local|mock`), `backend/worker_exec.py` (docker exec bridge + `/work/evidence` path mapping/staging), `backend/version_lock.py`, `docker/docker-compose.yml` (stock `kalilinux/kali-rolling`, zero-rebuild), `docker/kali-worker.Dockerfile` (optional pinned prod).
+- **Domain packs**:
+  - `backend/domain_network.py`: nmap discovery, nxc smb, smbclient -N -L, snmpwalk, showmount, testssl.sh, dig AXFR, nmap -sU + pure-Python fallbacks.
+  - `backend/ad_graph.py`: BloodHound/Certipy/nxc/impacket importers; live collector with credentials from inputs/env/session vault; password via env (never argv/log), Kerberos ccache, `verify_acl_edge_live` (gated).
+  - `backend/mobile_static.py` + `mobile_dynamic.py`: aapt/jadx live, adb via worker, Frida live hooks.
+  - `backend/firmware_pipeline.py` + `cve_correlator.py`: unsquashfs/ubireader/binwalk, cve-bin-tool, QEMU emulation, OSV/NVD feed import CLI.
+  - `backend/ot_pcap.py` + `domain_ot.py`: tshark enrichment; Modbus worker, S7/DNP3/BACnet/EtherNet-IP/OPC-UA probes, default HMI creds check, Purdue map.
+- **Orchestrator**: `TARGET_CLASSIFICATION → CAPABILITY_PREFLIGHT → PLANNING → WORKER_POOL → VERIFICATION → REPORTING`; `ROLE_EXECUTORS` dispatch `net:/ad:/mobile:/fw:/ot:`; `plan_tasks(platform=..., target=...)`.
+- **Scope/safety/ops**: `run_pentest_command` enforces EngagementScope on CLI targets (`PROXSYNTH_CLI_SCOPE_ENFORCE`); `backend/evidence_retention.py` (+ `POST /api/evidence/prune`); live CI `.github/workflows/live-worker.yml` + `tests/live/test_live_worker.py` (skip unless `PROXSYNTH_LIVE=1`); `backend/version_lock.py` + `/api/tools/versions`.
+- **API/UI**: `POST /api/engagements/upload`, `GET /api/engagements/{cid}/domain-summary`, `GET /api/domains/summary|sarif`, `GET /api/evidence/{id}`, `GET /api/tools/capabilities|versions`, `GET /api/worker/status`, `GET /api/engagements/{cid}/report/sarif|markdown`; `frontend/js/domains.js` Multi-Domain Console (tabs WEB/NETWORK/AD/MOBILE/FIRMWARE/OT, coverage, findings, AD paths, mobile apps, firmware SBOM/CVE, Purdue, tools/worker, prune).
+- **Docker worker**: stock `kalilinux/kali-rolling` long-lived container (`docker compose -f docker/docker-compose.yml up -d`); app code on host, no rebuild on updates; missing tools auto-installed via apt/pipx inside container; live routing for network/AD/mobile/firmware/OT + generic `proxsynth_execute` (`PROXSYNTH_EXECUTE_VIA_WORKER=auto|0`).
+- **Tests**: 283 test OK (3 live worker tests skipped without `PROXSYNTH_LIVE=1`); `tests/live/test_live_worker.py` dijalankan workflow live-worker.

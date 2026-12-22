@@ -9,9 +9,11 @@ otherwise it returns SKIPPED_OFFLINE without touching any device/network.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from backend.database import (
@@ -19,7 +21,7 @@ from backend.database import (
     MobileApp,
     MobileSession,
 )
-from backend.evidence_store import store_blob
+from backend.evidence_store import EVIDENCE_ROOT, store_blob
 from backend.mobile_static import (
     _emit_finding,
     _norm_project,
@@ -49,6 +51,141 @@ def _adb(args: List[str], serial: Optional[str] = None, timeout: int = 8) -> sub
     except Exception:
         pass
     return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+
+
+_FRIDA_SCRIPT_TEMPLATE = """// Proxsynth generated Frida instrumentation script (package: {package})
+Java.perform(function () {{
+  console.log("[proxsynth] attached");
+  try {{
+    var ActivityThread = Java.use("android.app.ActivityThread");
+    console.log("[proxsynth] activity_thread_ready");
+  }} catch (e) {{
+    console.log("[proxsynth] activity_thread_unavailable: " + e);
+  }}
+  try {{
+    var X509TrustManager = Java.use("javax.net.ssl.X509TrustManager");
+    console.log("[proxsynth] trustmanager_handle_ready");
+    try {{
+      var TMImpl = Java.use("com.android.org.conscrypt.TrustManagerImpl");
+      TMImpl.checkTrustedRecursive.implementation = function () {{
+        console.log("[proxsynth] trustmanager_bypass_checkTrustedRecursive");
+        return Java.use("java.util.ArrayList").$new();
+      }};
+    }} catch (e2) {{
+      console.log("[proxsynth] trustmanager_impl_hook_skipped: " + e2);
+    }}
+    try {{
+      var OkHttpPinner = Java.use("okhttp3.CertificatePinner");
+      OkHttpPinner.check.overload("java.lang.String", "java.util.List").implementation = function (host, list) {{
+        console.log("[proxsynth] okhttp_pinner_bypass: " + host);
+      }};
+    }} catch (e3) {{
+      console.log("[proxsynth] okhttp_pinner_hook_skipped: " + e3);
+    }}
+  }} catch (e) {{
+    console.log("[proxsynth] trustmanager_hook_skipped: " + e);
+  }}
+  try {{
+    var WebView = Java.use("android.webkit.WebView");
+    WebView.loadUrl.overload("java.lang.String").implementation = function (url) {{
+      console.log("[proxsynth] webview_loadUrl: " + url);
+      return this.loadUrl(url);
+    }};
+  }} catch (e) {{
+    console.log("[proxsynth] webview_hook_skipped: " + e);
+  }}
+  try {{
+    var Activity = Java.use("android.app.Activity");
+    console.log("[proxsynth] activity_class_loaded");
+  }} catch (e) {{
+    console.log("[proxsynth] activity_class_unavailable: " + e);
+  }}
+}});
+"""
+
+
+def _frida_live(
+    project: str,
+    package: str,
+    serial: Optional[str] = None,
+    deeplink: Optional[str] = None,
+    timeout: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Runs a minimal Frida instrumentation session through the worker bridge.
+
+    Writes the generated JS script under ``EVIDENCE_ROOT/_worker_out`` (mounted
+    into the worker container) and invokes ``frida -U/-D ... -f package -l script``.
+    """
+    from backend.tool_provisioner import ensure
+
+    try:
+        cap = ensure("mob.frida", project=project)
+    except Exception as ex:
+        return {"ok": False, "reason": f"ENSURE_ERROR: {ex}", "output": "", "script": "", "script_path": ""}
+    status = (cap or {}).get("status")
+    if status not in ("ready", "installed"):
+        return {"ok": False, "reason": status or "TOOL_UNAVAILABLE",
+                "status": status or "missing", "output": "", "script": "", "script_path": ""}
+
+    script_text = _FRIDA_SCRIPT_TEMPLATE.format(package=json.dumps(str(package or "")))
+    sha12 = hashlib.sha256(f"{project}:{package}".encode("utf-8", errors="replace")).hexdigest()[:12]
+    out_dir = Path(EVIDENCE_ROOT) / "_worker_out"
+    host_path = out_dir / f"frida_{sha12}.js"
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        host_path.write_text(script_text, encoding="utf-8")
+    except Exception as ex:
+        return {"ok": False, "reason": f"SCRIPT_WRITE_ERROR: {ex}", "output": "",
+                "script": script_text, "script_path": str(host_path)}
+
+    try:
+        from backend import worker_exec
+        worker_script = worker_exec.to_worker_path(str(host_path))
+        if not worker_script:
+            staged = worker_exec.stage_file(str(host_path))
+            worker_script = staged.get("worker_path") or ""
+        if not worker_script:
+            return {"ok": False, "reason": "SCRIPT_NOT_MAPPED", "output": "",
+                    "script": script_text, "script_path": str(host_path)}
+    except Exception as ex:
+        return {"ok": False, "reason": f"WORKER_PATH_ERROR: {ex}", "output": "",
+                "script": script_text, "script_path": str(host_path)}
+
+    raw_timeout = timeout
+    if raw_timeout is None:
+        raw_timeout = os.getenv("PROXSYNTH_FRIDA_TIMEOUT", "25")
+    try:
+        seconds = max(1, int(float(raw_timeout)))
+    except Exception:
+        seconds = 25
+
+    cmd = ["frida"]
+    if serial:
+        cmd += ["-D", str(serial)]
+    else:
+        cmd += ["-U"]
+    cmd += ["-f", str(package), "-l", worker_script, "--no-pause", "-q", "-t", str(seconds)]
+
+    try:
+        from backend import worker_exec
+        res = worker_exec.run(cmd, timeout=seconds + 15)
+    except Exception as ex:
+        return {"ok": False, "reason": f"FRIDA_ERROR: {ex}", "output": "",
+                "script": script_text, "script_path": str(host_path)}
+    stdout = str((res or {}).get("stdout") or "")
+    stderr = str((res or {}).get("stderr") or "")
+    ok = bool((res or {}).get("ok")) or bool(stdout.strip())
+    out: Dict[str, Any] = {
+        "ok": ok,
+        "output": stdout[:20000],
+        "stderr": stderr[:4000],
+        "script_path": str(host_path),
+        "script": script_text,
+        "provider": (res or {}).get("provider"),
+    }
+    if not ok:
+        out["reason"] = stderr.strip()[:500] or f"FRIDA_RC_{(res or {}).get('returncode', 'UNKNOWN')}"
+    return out
 
 
 def _live_collect(project: str, package: str, deeplink: Optional[str], serial: Optional[str]) -> Dict[str, Any]:
@@ -88,11 +225,19 @@ def _live_collect(project: str, package: str, deeplink: Optional[str], serial: O
             out["logcat"] = ""
         out["frida_output"] = ""
         try:
-            fr = ensure("mob.frida", project=project)
-            if fr.get("status") == "ready":
-                out["frida_output"] = ""
-        except Exception:
-            pass
+            fr = _frida_live(project, package, serial=eff, deeplink=deeplink)
+            if fr.get("ok"):
+                out["frida_output"] = str(fr.get("output") or "")
+                if fr.get("script"):
+                    out["frida_script"] = str(fr.get("script") or "")
+                if fr.get("script_path"):
+                    out["frida_script_path"] = str(fr.get("script_path") or "")
+            else:
+                out["frida_skipped"] = fr.get("reason") or "FRIDA_UNAVAILABLE"
+                if fr.get("output"):
+                    out["frida_output"] = str(fr.get("output") or "")
+        except Exception as ex:
+            out["frida_skipped"] = f"FRIDA_ERROR: {ex}"
     except Exception as ex:
         out["_skipped"] = "SKIPPED_DYNAMIC_ERROR"
         out["_detail"] = str(ex)
@@ -207,6 +352,8 @@ def run_dynamic(
         "logcat": logcat[:4000],
         "content_query": content_query[:4000],
         "frida_output": frida_output[:4000],
+        "frida_script_path": str(fx.get("frida_script_path") or ""),
+        "frida_skipped": str(fx.get("frida_skipped") or ""),
         "screenshot_path": screenshot_path,
     }
 
@@ -371,6 +518,9 @@ def run_dynamic(
             "session_id": session.id,
             "evidence_id": tool_ev_id,
             "screenshot_evidence_id": screenshot_ev_id,
+            "frida_output": frida_output[:4000],
+            "frida_script_path": str(fx.get("frida_script_path") or ""),
+            "frida_skipped": str(fx.get("frida_skipped") or ""),
             "markers": summary,
             "findings": all_findings,
             "finding_categories": sorted(findings_by_cat),

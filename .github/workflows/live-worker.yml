@@ -1,0 +1,58 @@
+name: Live Kali Worker Tests
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 3 * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  live-worker:
+    name: Live worker integration (Docker Kali)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Start stock Kali worker container
+        run: |
+          mkdir -p evidence
+          docker run -d --name proxsynth-kali-worker \
+            -v "$PWD/evidence:/work/evidence" \
+            -w /work \
+            kalilinux/kali-rolling sleep infinity
+          for i in $(seq 1 30); do
+            if [ "$(docker inspect -f '{{.State.Running}}' proxsynth-kali-worker 2>/dev/null)" = "true" ]; then
+              echo "worker container running"
+              break
+            fi
+            sleep 1
+          done
+          docker inspect -f '{{.State.Running}}' proxsynth-kali-worker
+
+      - name: Run live worker tests
+        env:
+          PROXSYNTH_LIVE: "1"
+          PROXSYNTH_TOOL_PROVIDER: "docker"
+          PROXSYNTH_KALI_CONTAINER: proxsynth-kali-worker
+          PROXSYNTH_TOOL_INSTALL_TIMEOUT: "600"
+        run: |
+          python -m unittest discover -s tests/live -t . -v
+
+      - name: Stop worker container
+        if: always()
+        run: docker rm -f proxsynth-kali-worker || true
