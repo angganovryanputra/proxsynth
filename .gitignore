@@ -108,3 +108,4 @@ Desktop.ini
 .env
 .env.local
 .env.*.local
+docker/state/

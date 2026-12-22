@@ -1313,6 +1313,23 @@ async def execute_role(
         if not xml_text and isinstance(inputs.get("fixture"), str):
             xml_text = inputs.get("fixture")
         entries = parse_nmap_xml(xml_text or "")
+        if not xml_text and not entries and os.getenv("PROXSYNTH_LIVE", "0").strip().lower() in ("1", "true", "yes", "on"):
+            # Live tool-first discovery: run nmap inside the Kali worker (or locally if provider=local).
+            target = str(inputs.get("host") or inputs.get("target") or (inputs.get("fixture") or {}).get("host") or "").strip()
+            if target:
+                try:
+                    from backend.tool_provisioner import ensure as ensure_cap
+                    from backend import worker_exec
+                    cap = ensure_cap("net.port_scan", project=proj)
+                    if cap.get("status") in ("ready", "installed"):
+                        nmap_args = inputs.get("nmap_args") or ["-oX", "-", "-Pn", "-sV", "--top-ports", "100", target]
+                        nres = worker_exec.run(["nmap"] + [str(a) for a in nmap_args], timeout=int(inputs.get("timeout", 120)))
+                        if nres.get("ok") and (nres.get("stdout") or "").strip():
+                            xml_text = nres.get("stdout")
+                            entries = parse_nmap_xml(xml_text or "")
+                            inputs["_tool_provider"] = nres.get("provider")
+                except Exception as ex:
+                    inputs["_live_error"] = str(ex)
         if not entries:
             return {
                 "status": "DONE",

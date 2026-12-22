@@ -512,3 +512,37 @@ ProxSynth is released under the **MIT License**.
 - Domain packs: `backend/domain_network.py`, `backend/ad_graph.py`, `backend/mobile_static.py` + `backend/mobile_dynamic.py`, `backend/firmware_pipeline.py` + `backend/cve_correlator.py`, `backend/ot_pcap.py` + `backend/domain_ot.py`; oracles in `backend/oracles/<domain>_oracle.py`.
 - Orchestrator: `TARGET_CLASSIFICATION → CAPABILITY_PREFLIGHT → (domain) PLANNING → WORKER_POOL → VERIFICATION → REPORTING`; `_execute_task` dispatches `net:`, `ad:`, `mobile:`, `fw:`, `ot:` roles; `plan_tasks(platform=..., target=...)`.
 - Reporting/API: `backend/domain_report.py`; `POST /api/engagements/upload`, `GET /api/engagements/{cid}/domain-summary`, `GET /api/evidence/{id}`, `GET /api/tools/capabilities`, `GET /api/engagements/{cid}/report/sarif|markdown`; `frontend/js/domains.js`.
+
+---
+
+## Docker Worker (zero-rebuild) & live tool execution
+
+The Kali worker is a long-lived stock container; Proxsynth code stays on the host (Windows), so
+application updates never require an image rebuild.
+
+```powershell
+docker compose -f docker/docker-compose.yml up -d
+# equivalent one-liner:
+docker run -d --name proxsynth-kali-worker --restart unless-stopped `
+  -v "${PWD}/evidence:/work/evidence" -v "${PWD}/docker/state/pipx:/root/.local" `
+  -w /work kalilinux/kali-rolling sleep infinity
+```
+
+- Provider: `PROXSYNTH_TOOL_PROVIDER=auto` picks `docker` when the container is running, else `local`.
+- Auto-provision: in docker mode, missing tools are installed on demand via `apt-get` / `pipx` inside the container
+  (`PROXSYNTH_TOOL_AUTOPROVISION` defaults to true for docker, false for local; `PROXSYNTH_TOOL_OFFLINE=1` disables installs).
+  The bare image gets bootstrapped once (python3/pipx/curl/file/unzip/jq) before pipx installs.
+- Execution bridge: `backend/worker_exec.py` runs commands via `docker exec -i -w /work [-e ...] proxsynth-kali-worker ...`.
+  Host `evidence/` is mounted at `/work/evidence`; arbitrary host files are staged into
+  `evidence/_worker_stage/<sha12>/<name>` and passed as `/work/evidence/_worker_stage/...`.
+- Live adapters routed through the bridge (with `PROXSYNTH_LIVE=1`):
+  network discovery (`nmap -oX -`), AD collection (`dig`, `ldapsearch`, `nxc`, `impacket-GetNPUsers/GetUserSPUs`,
+  `bloodhound-python`, `certipy`), mobile static (`aapt`, optional `jadx` decompile), mobile dynamic (`adb`;
+  set `ADB_SERVER_SOCKET=tcp:host.docker.internal:5037` with a host `adb -a -P 5037 server nodaemon`),
+  firmware extraction (`unsquashfs`, `ubireader_extract_*`), OT PCAP enrichment (`tshark -T json`).
+- Generic CLI: `proxsynth_execute(command="nmap ...")` runs inside the worker when Docker is active
+  (`PROXSYNTH_EXECUTE_VIA_WORKER=auto|0`; local scripts with `script_content` still run on host).
+- Diagnostics: `GET /api/tools/capabilities` includes `worker` status (`provider`, `container_running`, mount roots);
+  `proxsynth_autonomous_step(action="capabilities"|"provision", platform=...)` reports/provisions tools.
+- Optional production image: `docker/kali-worker.Dockerfile` (pinned packages) remains available for offline/prod builds,
+  but is not required for development.

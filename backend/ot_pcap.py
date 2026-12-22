@@ -545,6 +545,89 @@ def _upsert_endpoint(db, project: str, device_id: int, ip: str, port: Optional[i
 # Analyzer
 # ---------------------------------------------------------------------------
 
+def _tshark_packets(path: str, project: str) -> List[Dict[str, Any]]:
+    """Live enrichment: parse the capture with tshark inside the Kali worker.
+
+    Handles protocol identification beyond pure-Python Modbus/TCP (S7comm, DNP3,
+    BACnet, EtherNet/IP, OPC-UA, etc.) and extracts Modbus function codes when
+    the dissector provides them.
+    """
+    from backend import worker_exec
+    from backend.tool_provisioner import ensure
+    cap = ensure("ot.pcap", project=project)
+    if cap.get("status") not in ("ready", "installed"):
+        return []
+    staged = worker_exec.stage_file(path)
+    if not staged.get("ok") or not staged.get("worker_path"):
+        return []
+    res = worker_exec.run(
+        ["tshark", "-r", staged["worker_path"], "-T", "json", "-c", "5000"],
+        timeout=120,
+    )
+    if not res.get("ok") or not (res.get("stdout") or "").strip():
+        return []
+    try:
+        raw = json.loads(res["stdout"])
+    except Exception:
+        return []
+
+    def _first(layer: Dict[str, Any], *keys: str) -> str:
+        for k in keys:
+            if k in layer:
+                val = layer[k]
+                if isinstance(val, list) and val:
+                    val = val[0]
+                return str(val)
+        return ""
+
+    out: List[Dict[str, Any]] = []
+    for entry in raw if isinstance(raw, list) else []:
+        try:
+            layers = ((entry.get("_source") or {}).get("layers") or {})
+            frame = layers.get("frame") or {}
+            eth = layers.get("eth") or {}
+            ip = layers.get("ip") or {}
+            tcp = layers.get("tcp") or {}
+            udp = layers.get("udp") or {}
+            protocols = _first(frame, "frame.protocols").lower()
+            proto = "TCP" if "tcp" in protocols else ("UDP" if "udp" in protocols else "OTHER")
+            if "arp" in protocols:
+                proto = "ARP"
+            src = _first(ip, "ip.src")
+            dst = _first(ip, "ip.dst")
+            sport = _first(tcp, "tcp.srcport") or _first(udp, "udp.srcport")
+            dport = _first(tcp, "tcp.dstport") or _first(udp, "udp.dstport")
+            fc = None
+            modbus = layers.get("modbus") or layers.get("mbtcp") or {}
+            if isinstance(modbus, dict):
+                fcv = _first(modbus, "modbus.func_code", "mbtcp.func_code")
+                if fcv:
+                    try:
+                        fc = int(fcv, 0)
+                    except Exception:
+                        fc = None
+            pkt = {
+                "ts": 0.0,
+                "src": src,
+                "dst": dst,
+                "src_mac": _first(eth, "eth.src"),
+                "dst_mac": _first(eth, "eth.dst"),
+                "proto": proto,
+                "sport": int(sport) if sport.isdigit() else None,
+                "dport": int(dport) if dport.isdigit() else None,
+                "payload_len": 0,
+                "payload_hex": "",
+                "protocol_name": protocols,
+            }
+            if fc is not None:
+                pkt["function_code"] = fc
+            if proto in ("TCP", "UDP") or proto == "ARP":
+                out.append(pkt)
+        except Exception:
+            continue
+    return out
+
+
 def analyze_pcap(
     path: str,
     project: str,
@@ -572,6 +655,21 @@ def analyze_pcap(
     is_ot_uri = path.lower().startswith("ot://")
     if path and not is_ot_uri and os.path.isfile(path):
         packets = pcap_parse_fallback(path)
+        if os.getenv("PROXSYNTH_LIVE", "0").strip().lower() in ("1", "true", "yes", "on") or \
+                os.getenv("PROXSYNTH_OT_LIVE", "0").strip().lower() in ("1", "true", "yes", "on"):
+            try:
+                tshark_pkts = _tshark_packets(path, proj)
+                if tshark_pkts:
+                    # keep tshark protocol view but retain pure-python Modbus detail where missing
+                    by_key = {}
+                    for p in tshark_pkts:
+                        by_key.setdefault((p.get("src"), p.get("dst"), p.get("function_code")), p)
+                    if not any(p.get("function_code") is not None for p in tshark_pkts):
+                        packets = packets
+                    else:
+                        packets = tshark_pkts
+            except Exception:
+                pass
     elif fixture_packets:
         for p in fixture_packets:
             if not isinstance(p, dict):

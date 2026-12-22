@@ -29,11 +29,25 @@ from backend.mobile_static import (
 from backend import scope_policy
 
 
+class _Completed:
+    def __init__(self, returncode: int = 0, stdout: str = "", stderr: str = ""):
+        self.returncode = returncode
+        self.stdout = stdout
+        self.stderr = stderr
+
+
 def _adb(args: List[str], serial: Optional[str] = None, timeout: int = 8) -> subprocess.CompletedProcess:
     cmd = ["adb"]
     if serial:
         cmd += ["-s", serial]
     cmd += args
+    try:
+        from backend import worker_exec
+        if worker_exec.resolve_provider() == "docker":
+            res = worker_exec.run(cmd, timeout=timeout, provider="docker")
+            return _Completed(res.get("returncode", 1), res.get("stdout", ""), res.get("stderr", ""))
+    except Exception:
+        pass
     return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
 
 

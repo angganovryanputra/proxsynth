@@ -569,17 +569,44 @@ def extract_image(project: str, image_id: Optional[int] = None, campaign_id: str
             if _live_enabled():
                 try:
                     from backend.tool_provisioner import ensure
+                    from backend import worker_exec
                     cap = ensure("fw.extract", project=proj)
-                    binary = cap.get("path") or shutil.which("unsquashfs") if cap.get("status") in ("ready", "installed") else shutil.which("unsquashfs")
-                    if cap.get("status") in ("ready", "installed") and binary and fmt == "squashfs":
-                        res = subprocess.run(
-                            [binary, "-f", "-d", str(root), row.path],
-                            capture_output=True, text=True, timeout=180,
-                        )
-                        if res.returncode == 0:
-                            files = list_files(str(root))
-                            status = "extracted"
-                            effective_root = str(root)
+                    if cap.get("status") in ("ready", "installed"):
+                        prov = worker_exec.resolve_provider()
+                        if prov == "docker":
+                            staged = worker_exec.stage_file(row.path or "")
+                            wroot = worker_exec.to_worker_path(str(root))
+                            if staged.get("ok") and wroot and fmt == "squashfs":
+                                wres = worker_exec.run(
+                                    ["unsquashfs", "-f", "-d", wroot, staged["worker_path"]],
+                                    timeout=180, provider="docker",
+                                )
+                                if wres.get("ok"):
+                                    files = list_files(str(root))
+                                    status = "extracted"
+                                    effective_root = str(root)
+                            elif staged.get("ok") and wroot and fmt == "ubifs":
+                                for binary in ("ubireader_extract_files", "ubireader_extract_images"):
+                                    wres = worker_exec.run(
+                                        [binary, "-o", wroot, staged["worker_path"]],
+                                        timeout=180, provider="docker",
+                                    )
+                                    if wres.get("ok"):
+                                        files = list_files(str(root))
+                                        status = "extracted"
+                                        effective_root = str(root)
+                                        break
+                        else:
+                            binary = cap.get("path") or shutil.which("unsquashfs")
+                            if binary and fmt == "squashfs":
+                                res = subprocess.run(
+                                    [binary, "-f", "-d", str(root), row.path],
+                                    capture_output=True, text=True, timeout=180,
+                                )
+                                if res.returncode == 0:
+                                    files = list_files(str(root))
+                                    status = "extracted"
+                                    effective_root = str(root)
                 except Exception:
                     pass
             if status != "extracted":

@@ -2987,6 +2987,178 @@ def _execute_discover(proj: str, campaign_id: str, fixture: Any) -> Dict[str, An
         db.close()
 
 
+_AD_FIXTURE_DATA_KEYS = {
+    "bloodhound_zip", "bloodhound", "bloodhound_path", "certipy_json", "certipy",
+    "nxc_json", "nxc", "asrep_output", "kerberoast_output", "kerberoast", "anon_ldap",
+    "anon_enum", "anonymous_bind", "ldap_rootdse", "usernames", "username_enum",
+    "users", "signing", "smb_signing", "signing_required", "password_policy",
+    "password_policy_json", "delegation", "delegation_findings", "delegation_json",
+    "trusts", "trusts_json", "functional_level", "domain_info",
+}
+
+
+def _ad_live_enabled() -> bool:
+    return os.getenv("PROXSYNTH_LIVE", "0").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _live_collect_ad(project: str, target: str, inputs: Dict[str, Any]) -> Dict[str, Any]:
+    """Collects AD evidence with Kali tools executed in the worker container (or locally).
+
+    Tools: dig (SRV), ldapsearch (anonymous rootDSE + user enum), nxc (signing /
+    pass-pol), impacket GetNPUsers/GetUserSPNs, bloodhound-python, certipy.
+    Authentication is optional and taken from inputs (username/password).
+    """
+    from backend import worker_exec
+    from backend.tool_provisioner import ensure as ensure_cap
+    from backend.evidence_store import EVIDENCE_ROOT
+
+    raw = str(target or inputs.get("domain") or inputs.get("target") or "").strip().lower()
+    for scheme in ("ad://", "ldap://", "ldaps://", "smb://", "kerberos://"):
+        if raw.startswith(scheme):
+            raw = raw[len(scheme):]
+            break
+    domain = raw.split("/")[0].split(":")[0].strip()
+    if not domain:
+        return {"_skipped": "SKIPPED_NO_TARGET"}
+    user = str(inputs.get("username") or inputs.get("user") or "").strip()
+    password = str(inputs.get("password") or inputs.get("pass") or "")
+    dc = str(inputs.get("dc_ip") or inputs.get("dc") or "").strip()
+    fx: Dict[str, Any] = {"domain": domain}
+    warnings: List[str] = []
+
+    # 1. DNS SRV discovery
+    cap = ensure_cap("ad.discovery", project=project)
+    if cap.get("status") in ("ready", "installed"):
+        res = worker_exec.run(["dig", "+short", "SRV", f"_ldap._tcp.dc._msdcs.{domain}"], timeout=15)
+        if res.get("ok") and (res.get("stdout") or "").strip():
+            hosts = []
+            for line in res["stdout"].splitlines():
+                parts = line.split()
+                if len(parts) >= 4:
+                    hosts.append(parts[-1].rstrip("."))
+            if hosts:
+                fx["dc_hosts"] = hosts
+                if not dc:
+                    dc = hosts[0]
+    if not dc:
+        dc = domain
+
+    # 2. Anonymous LDAP rootDSE + user enumeration
+    cap = ensure_cap("ad.anon_enum", project=project)
+    if cap.get("status") in ("ready", "installed", "fallback"):
+        ld = worker_exec.run(
+            ["ldapsearch", "-x", "-H", f"ldap://{dc}", "-s", "base", "-LLL", "-o", "nettimeout=3"],
+            timeout=20,
+        )
+        if ld.get("ok") and len((ld.get("stdout") or "").strip()) > 20:
+            fx["anon_ldap"] = (ld.get("stdout") or "")[:4000]
+            base_dn = ",".join(f"dc={p}" for p in domain.split(".") if p)
+            lu = worker_exec.run(
+                ["ldapsearch", "-x", "-H", f"ldap://{dc}", "-b", base_dn, "-LLL",
+                 "-o", "nettimeout=3", "(objectClass=user)", "sAMAccountName"],
+                timeout=25,
+            )
+            if lu.get("ok") and (lu.get("stdout") or "").strip():
+                names = []
+                for line in lu["stdout"].splitlines():
+                    m = re.match(r"^\s*sAMAccountName:\s*(.+?)\s*$", line)
+                    if m and m.group(1) not in names:
+                        names.append(m.group(1))
+                if names:
+                    fx["usernames"] = names[:500]
+
+    # 3. NetExec SMB signing + password policy
+    cap = ensure_cap("ad.smb_domain", project=project)
+    if cap.get("status") in ("ready", "installed"):
+        args = ["nxc", "smb", dc]
+        if user and password:
+            args += ["-u", user, "-p", password, "--pass-pol"]
+        else:
+            args += ["-u", "", "-p", ""]
+        nx = worker_exec.run(args, timeout=45)
+        out = (nx.get("stdout") or "") + "\n" + (nx.get("stderr") or "")
+        low = out.lower()
+        if "signing:false" in low.replace(" ", "") or "signing: false" in low:
+            fx["signing"] = "disabled"
+        elif "signing:true" in low.replace(" ", "") or "signing: true" in low:
+            fx["signing"] = "enabled"
+        elif re.search(r"smb\s+signing.*?(disabled|false|not required)", low):
+            fx["signing"] = "disabled"
+        pol = {}
+        for key, pat in (
+            ("min_password_length", r"Minimum password length:\s*(\d+)"),
+            ("password_complexity", r"Password complexity:\s*(.+?)\s*$"),
+            ("lockout_threshold", r"Lockout threshold:\s*(.+?)\s*$"),
+            ("max_password_age", r"Maximum password age:\s*(.+?)\s*$"),
+        ):
+            m = re.search(pat, out, re.I | re.M)
+            if m:
+                pol[key] = m.group(1).strip()
+        if pol:
+            fx["password_policy"] = pol
+
+    # 4. Authenticated collection (impacket, bloodhound, certipy)
+    if user and password:
+        cap = ensure_cap("ad.asrep_roast", project=project)
+        if cap.get("status") in ("ready", "installed"):
+            np = worker_exec.run(
+                ["impacket-GetNPUsers", f"{domain}/{user}:{password}", "-dc-ip", dc,
+                 "-request", "-format", "hashcat"],
+                timeout=45,
+            )
+            if "$krb5asrep$" in (np.get("stdout") or ""):
+                fx["asrep_output"] = np.get("stdout")[:20000]
+        cap = ensure_cap("ad.kerberoast", project=project)
+        if cap.get("status") in ("ready", "installed"):
+            out_dir = EVIDENCE_ROOT / "_worker_out" / f"ad_{abs(hash((domain, user))) % 100000}"
+            out_dir.mkdir(parents=True, exist_ok=True)
+            wdir = worker_exec.to_worker_path(str(out_dir)) or "/work/evidence"
+            kpath = f"{wdir}/kerberoast.txt"
+            gp = worker_exec.run(
+                ["impacket-GetUserSPNs", f"{domain}/{user}:{password}", "-dc-ip", dc,
+                 "-request", "-outputfile", kpath],
+                timeout=60,
+            )
+            local_k = out_dir / "kerberoast.txt"
+            if local_k.exists():
+                txt = local_k.read_text(encoding="utf-8", errors="ignore")
+                if "$krb5tgs$" in txt:
+                    fx["kerberoast_output"] = txt[:20000]
+            elif "$krb5tgs$" in (gp.get("stdout") or ""):
+                fx["kerberoast_output"] = gp.get("stdout")[:20000]
+        for cap_id, binary_label in (("ad.bloodhound", "bloodhound"), ("ad.certipy", "certipy")):
+            cap = ensure_cap(cap_id, project=project)
+            if cap.get("status") not in ("ready", "installed"):
+                continue
+            out_dir = EVIDENCE_ROOT / "_worker_out" / f"ad_{binary_label}_{abs(hash((domain, user))) % 100000}"
+            out_dir.mkdir(parents=True, exist_ok=True)
+            wdir = worker_exec.to_worker_path(str(out_dir)) or "/work/evidence"
+            if binary_label == "bloodhound":
+                bh = worker_exec.run(
+                    ["bloodhound-python", "-d", domain, "-u", user, "-p", password,
+                     "-dc", dc, "-c", "All", "--zip"],
+                    timeout=180, cwd=str(out_dir),
+                )
+                zips = sorted(out_dir.glob("*.zip"), key=lambda p: p.stat().st_mtime)
+                if zips:
+                    fx["bloodhound_zip"] = str(zips[-1])
+            else:
+                cp = worker_exec.run(
+                    ["certipy", "find", "-u", f"{user}@{domain}", "-p", password,
+                     "-dc-ip", dc, "-json", "-output", f"{wdir}/certipy"],
+                    timeout=120,
+                )
+                jsons = sorted(out_dir.glob("*.json"), key=lambda p: p.stat().st_mtime)
+                if jsons:
+                    fx["certipy_json"] = str(jsons[-1])
+
+    if len(fx) <= 1:
+        warnings.append("live collection returned no data")
+    if warnings:
+        fx["_warnings"] = warnings
+    return fx
+
+
 async def execute_role(
     role: str,
     inputs: Dict[str, Any],
@@ -3011,20 +3183,40 @@ async def execute_role(
         fixture[k] = v
 
     # A fixture is any supplied domain/target/data input; without it we stay offline.
+    has_data = any(k in fixture for k in _AD_FIXTURE_DATA_KEYS)
+    if not has_data and _ad_live_enabled():
+        target = (
+            raw_inputs.get("target") or raw_inputs.get("domain") or raw_inputs.get("host")
+            or fixture.get("domain") or ""
+        )
+        if target:
+            dom_clean = str(target).lower()
+            for scheme in ("ad://", "ldap://", "ldaps://", "smb://", "kerberos://"):
+                if dom_clean.startswith(scheme):
+                    dom_clean = dom_clean[len(scheme):]
+                    break
+            dom_clean = dom_clean.split("/")[0].split(":")[0].strip()
+            sc = scope_check(proj, str(target), "ad", domain=dom_clean)
+            if not sc.get("allowed"):
+                return {"status": "OUT_OF_SCOPE", "role": role_l, "reason": sc.get("reason", "OUT_OF_SCOPE"),
+                        "findings": [], "cells_updated": 0}
+            collected = _live_collect_ad(proj, str(target), raw_inputs)
+            if collected.get("_skipped"):
+                return {"status": collected["_skipped"], "role": role_l,
+                        "reason": collected.get("_detail", "LIVE_COLLECT_SKIPPED"),
+                        "findings": [], "cells_updated": 0}
+            for k, v in collected.items():
+                if k not in ("domain", "_warnings"):
+                    fixture[k] = v
+            fixture.setdefault("domain", dom_clean)
+            if not any(k in fixture for k in _AD_FIXTURE_DATA_KEYS):
+                return {"status": "SKIPPED_OFFLINE", "role": role_l, "reason": "LIVE_NO_DATA",
+                        "findings": [], "cells_updated": 0}
     if not fixture:
-        live = os.getenv("PROXSYNTH_LIVE", "0").strip().lower() in ("1", "true", "yes", "on")
-        if not live:
-            return {
-                "status": "SKIPPED_OFFLINE",
-                "role": role_l,
-                "reason": "NO_FIXTURE_OFFLINE",
-                "findings": [],
-                "cells_updated": 0,
-            }
         return {
-            "status": "SKIPPED_NO_TARGET",
+            "status": "SKIPPED_OFFLINE",
             "role": role_l,
-            "reason": "LIVE_MODE_NO_INPUTS",
+            "reason": "NO_FIXTURE_OFFLINE",
             "findings": [],
             "cells_updated": 0,
         }

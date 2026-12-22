@@ -902,25 +902,61 @@ def analyze_apk(
         json.dumps(fixture or {}, sort_keys=True, default=str).encode("utf-8")
     )
     tool = "mobile_static_offline"
+    decompiled_files: Dict[str, str] = {}
     if os.getenv("PROXSYNTH_LIVE") == "1":
         try:
             from backend.tool_provisioner import ensure
+            from backend import worker_exec
+            from backend.evidence_store import EVIDENCE_ROOT
+            staged = worker_exec.stage_file(app_path) if path_exists else {"ok": False}
             res = ensure("mob.aapt", project=proj)
-            if res.get("status") == "ready":
+            if res.get("status") in ("ready", "installed"):
                 tool = "mob.aapt"
-                if path_exists:
+                if staged.get("ok"):
                     try:
-                        subprocess.run(
-                            ["aapt", "dump", "badging", app_path],
-                            capture_output=True, timeout=10, check=False,
+                        worker_exec.run(
+                            ["aapt", "dump", "badging", staged["worker_path"]],
+                            timeout=30,
                         )
                     except Exception:
                         pass
+            # Optional deep static decompilation (jadx) executed in the worker.
+            jres = ensure("mob.jadx", project=proj)
+            if jres.get("status") in ("ready", "installed") and staged.get("ok"):
+                out_host = EVIDENCE_ROOT / "_worker_out" / f"jadx_{sha256[:12]}"
+                out_host.mkdir(parents=True, exist_ok=True)
+                wout = worker_exec.to_worker_path(str(out_host))
+                if wout:
+                    jr = worker_exec.run(
+                        ["jadx", "-d", wout, "--no-res", staged["worker_path"]],
+                        timeout=int(os.getenv("PROXSYNTH_JADX_TIMEOUT", "180")),
+                    )
+                    if jr.get("ok") or out_host.exists():
+                        count = 0
+                        for dirpath, _dirs, fnames in os.walk(out_host):
+                            for fn in fnames:
+                                if count >= 600:
+                                    break
+                                if not fn.lower().endswith((".java", ".json", ".xml", ".txt", ".smali", ".kt")):
+                                    continue
+                                fp = os.path.join(dirpath, fn)
+                                try:
+                                    if os.path.getsize(fp) > 512 * 1024:
+                                        continue
+                                    rel = os.path.relpath(fp, str(out_host)).replace("\\", "/")
+                                    decompiled_files[f"jadx/{rel}"] = open(fp, "r", encoding="utf-8", errors="ignore").read()
+                                    count += 1
+                                except Exception:
+                                    continue
+                        if decompiled_files:
+                            tool = "jadx"
         except Exception:
             pass
 
-    # Collect files (APK contents + fixture overrides)
+    # Collect files (APK contents + fixture overrides + optional jadx output)
     files: Dict[str, str] = _collect_apk_files(app_path) if path_exists else {}
+    if decompiled_files:
+        files.update(decompiled_files)
     fx_files = fixture.get("files")
     if isinstance(fx_files, dict):
         for k, v in fx_files.items():

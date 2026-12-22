@@ -103,3 +103,11 @@ Runtime config is environment-driven (see `.env`, loaded by the runners). Common
 - Domain packs: `backend/domain_network.py`, `backend/ad_graph.py`, `backend/mobile_static.py` + `backend/mobile_dynamic.py`, `backend/firmware_pipeline.py` + `backend/cve_correlator.py`, `backend/ot_pcap.py` + `backend/domain_ot.py`; oracles in `backend/oracles/<domain>_oracle.py`.
 - Orchestrator: `TARGET_CLASSIFICATION → CAPABILITY_PREFLIGHT → (domain) PLANNING → WORKER_POOL → VERIFICATION → REPORTING`; `_execute_task` dispatches `net:`, `ad:`, `mobile:`, `fw:`, `ot:` roles; `plan_tasks(platform=..., target=...)`.
 - Reporting/API: `backend/domain_report.py`; `POST /api/engagements/upload`, `GET /api/engagements/{cid}/domain-summary`, `GET /api/evidence/{id}`, `GET /api/tools/capabilities`, `GET /api/engagements/{cid}/report/sarif|markdown`; `frontend/js/domains.js`.
+
+## Docker Worker (zero-rebuild) & live tool execution
+
+- Long-lived stock Kali container (`docker compose -f docker/docker-compose.yml up -d`), app code on host; no rebuild on app updates.
+- `backend/worker_exec.py`: `docker exec` bridge + path mapping (`evidence/` -> `/work/evidence`, staged files under `/work/evidence/_worker_stage/...`).
+- Auto-provision in docker mode (`apt-get`/`pipx` in container, bootstrap python3/pipx on bare image); `PROXSYNTH_TOOL_PROVIDER=auto|docker|local|mock`.
+- Live routing: network nmap discovery, AD dig/ldapsearch/nxc/impacket/bloodhound/certipy, mobile aapt/jadx/adb (ADB_SERVER_SOCKET), firmware unsquashfs/ubireader, OT tshark; generic `proxsynth_execute` via worker (`PROXSYNTH_EXECUTE_VIA_WORKER=auto|0`).
+- `GET /api/tools/capabilities` returns `worker` status; docs in README.

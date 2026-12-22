@@ -1,25 +1,39 @@
+# Proxsynth Kali Worker — zero-rebuild development setup.
+#
+# Uses the stock Kali rolling image and installs tools on demand via the
+# Proxsynth provisioner (docker exec apt/pipx). Proxsynth application code lives
+# on the host, so updating the app never requires rebuilding an image.
+#
+#   docker compose -f docker/docker-compose.yml up -d
+#   (or without compose):
+#   docker run -d --name proxsynth-kali-worker --restart unless-stopped \
+#     -v "${PWD}/evidence:/work/evidence" -v "${PWD}/docker/state/pipx:/root/.local" \
+#     -w /work kalilinux/kali-rolling sleep infinity
+#
+# Optional: to move Android dynamic testing into the container, run an adb server
+# on the host (`adb -a -P 5037 server nodaemon`) and attach the host network or
+# set ADB_SERVER_SOCKET=tcp:host.docker.internal:5037 (see commented block).
 services:
   kali-worker:
-    build:
-      context: .
-      dockerfile: kali-worker.Dockerfile
-      args:
-        PROXYNTH_PROFILES: "network,ad,mobile,firmware,ot"
-    image: proxsynth-kali-worker:latest
+    image: kalilinux/kali-rolling:latest
     container_name: proxsynth-kali-worker
     restart: unless-stopped
     stdin_open: true
     tty: false
     command: ["sleep", "infinity"]
     volumes:
-      # Host evidence/workspace shared with the core (Windows path mounted via WSL2/docker desktop)
+      # Host evidence dir (contains uploads, extracted firmware, worker staging)
       - ../evidence:/work/evidence
+      # Persist pipx venvs across container re-creation (apt packages are re-provisioned on demand)
+      - ./state/pipx:/root/.local
     environment:
       PROXSYNTH_TOOL_AUTOPROVISION: "1"
       PROXSYNTH_TOOL_OFFLINE: "0"
-      HTTP_PROXY: "http://host.docker.internal:8088"
-      HTTPS_PROXY: "http://host.docker.internal:8088"
+      PATH: "/root/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+      # ADB_SERVER_SOCKET: "tcp:host.docker.internal:5037"
+      # HTTP_PROXY: "http://host.docker.internal:8088"
+      # HTTPS_PROXY: "http://host.docker.internal:8088"
     extra_hosts:
       - "host.docker.internal:host-gateway"
-    # Lab network access: adjust to the engagement segment(s)
+    # For lab segments reachable only from a specific network, attach compose to it:
     # networks: [lab]

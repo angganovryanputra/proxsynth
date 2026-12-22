@@ -825,13 +825,61 @@ async def run_pentest_command(
     try:
         if proxy_ctx:
             proxy_ctx.__enter__()
-        proc = await asyncio.create_subprocess_shell(
-            cmd_exec,
-            cwd=work_dir,
-            env=sub_env,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE
-        )
+        vw = os.getenv("PROXSYNTH_EXECUTE_VIA_WORKER", "auto").strip().lower()
+        use_worker = False
+        worker_name = ""
+        if vw not in ("0", "false", "no", "off") and not script_content:
+            try:
+                from backend import worker_exec
+                if worker_exec.resolve_provider() == "docker":
+                    use_worker = True
+                    worker_name = worker_exec.container_name()
+                    if vw != "force":
+                        pass
+            except Exception:
+                use_worker = False
+        if use_worker:
+            # Auto-provision the requested Kali tool inside the worker when possible.
+            try:
+                first_tok = (cmd_clean.strip().split() or [""])[0].strip("'\"").lower()
+                first_tok = os.path.basename(first_tok)
+                if first_tok in ("nxc", "netexec"):
+                    first_tok = "nxc"
+                from backend.tool_catalog import CAPABILITIES
+                from backend.tool_provisioner import ensure
+                for _cid, _spec in CAPABILITIES.items():
+                    if str(_spec.get("binary") or "").lower() == first_tok:
+                        ensure(_cid, project=target_project)
+                        break
+            except Exception:
+                diag.exc("report#worker-provision")
+            wenv = {
+                "HTTP_PROXY": f"http://host.docker.internal:{proxy_port}",
+                "HTTPS_PROXY": f"http://host.docker.internal:{proxy_port}",
+                "http_proxy": f"http://host.docker.internal:{proxy_port}",
+                "https_proxy": f"http://host.docker.internal:{proxy_port}",
+                "PROXSYNTH_PROJECT": target_project,
+                "PROXSYNTH_AGENT_ID": target_agent,
+                "PROXSYNTH_PROXY_PORT": str(proxy_port),
+                "PATH": "/root/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            }
+            doc_cmd = ["docker", "exec", "-i", "-w", "/work"]
+            for k, v in wenv.items():
+                doc_cmd += ["-e", f"{k}={v}"]
+            doc_cmd += [worker_name, "sh", "-lc", cmd_clean]
+            proc = await asyncio.create_subprocess_exec(
+                *doc_cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+        else:
+            proc = await asyncio.create_subprocess_shell(
+                cmd_exec,
+                cwd=work_dir,
+                env=sub_env,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE
+            )
         try:
             out_bytes, err_bytes = await asyncio.wait_for(proc.communicate(), timeout=float(timeout or 60))
             stdout_text = out_bytes.decode("utf-8", errors="replace")

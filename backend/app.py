@@ -4704,6 +4704,7 @@ def get_evidence_endpoint(evidence_id: str):
 def get_tools_capabilities(project: str = Query("default"), platform: str = Query("all")):
     from backend.tool_catalog import list_capabilities, capabilities_for_platform
     from backend.tool_provisioner import probe
+    from backend import worker_exec
     ids = capabilities_for_platform(platform)
     statuses = {}
     for cid in ids:
@@ -4711,6 +4712,7 @@ def get_tools_capabilities(project: str = Query("default"), platform: str = Quer
         statuses[cid] = {"status": r.get("status"), "binary": r.get("binary"),
                          "version": r.get("version"), "source": r.get("source")}
     return {"platform": platform, "total": len(ids), "statuses": statuses,
+            "worker": worker_exec.status(),
             "catalog": list_capabilities(platform if platform != "all" else None)}
 
 

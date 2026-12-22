@@ -43,25 +43,45 @@ def _norm_project(project: Optional[str]) -> str:
 
 
 def _provider() -> str:
-    prov = (os.getenv("PROXSYNTH_TOOL_PROVIDER", "auto") or "auto").strip().lower()
-    if prov in ("docker", "local", "mock"):
-        return prov
-    if _docker_container_running(_DEFAULT_CONTAINER):
-        return "docker"
-    return "local"
+    from backend.worker_exec import resolve_provider
+    try:
+        return resolve_provider()
+    except Exception:
+        prov = (os.getenv("PROXSYNTH_TOOL_PROVIDER", "auto") or "auto").strip().lower()
+        return prov if prov in ("docker", "local", "mock") else "local"
 
 
 def _docker_container_running(name: str) -> bool:
-    if not shutil.which("docker"):
-        return False
     try:
-        res = subprocess.run(
-            ["docker", "inspect", "-f", "{{.State.Running}}", name],
-            capture_output=True, text=True, timeout=8,
-        )
-        return res.returncode == 0 and "true" in (res.stdout or "").lower()
+        from backend.worker_exec import container_running
+        return container_running(name)
     except Exception:
         return False
+
+
+_container_bootstrapped: Dict[str, bool] = {}
+
+
+def _bootstrap_container(container: str) -> bool:
+    """Installs minimal runtime prerequisites inside a bare Kali container.
+
+    A long-lived ``kalilinux/kali-rolling`` container has no python3/pipx by
+    default; provisioner installs them once (under the apt lock) before any
+    pipx-based tool or python adapter runs. No image rebuild is required.
+    """
+    if _container_bootstrapped.get(container):
+        return True
+    script = (
+        "flock /tmp/proxsynth-apt.lock sh -lc '"
+        "if ! command -v pipx >/dev/null 2>&1 || ! command -v python3 >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1; then "
+        "DEBIAN_FRONTEND=noninteractive apt-get update -qq >/dev/null 2>&1; "
+        "DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates python3 python3-pip pipx curl file unzip jq >/dev/null 2>&1; "
+        "fi'"
+    )
+    res = _docker_exec(container, ["sh", "-lc", script], timeout=max(_INSTALL_TIMEOUT, 120))
+    ok = res.get("returncode") == 0
+    _container_bootstrapped[container] = ok
+    return ok
 
 
 def _run(cmd: List[str], timeout: int = 30) -> Dict[str, Any]:
@@ -104,14 +124,17 @@ def _probe_docker(container: str, spec: Dict[str, Any]) -> Dict[str, Any]:
     binary = spec.get("binary") or ""
     if not binary:
         return {"found": False, "binary": "", "version": "", "path": ""}
-    script = f"command -v {binary} || true"
+    # Probe across the image PATH plus the pipx user bin dir.
+    script = f"command -v {binary} 2>/dev/null || ([ -x /root/.local/bin/{binary} ] && echo /root/.local/bin/{binary}) || true"
     res = _docker_exec(container, ["sh", "-lc", script], timeout=10)
     path = (res.get("stdout") or "").strip().splitlines()
     path = path[0].strip() if path else ""
     if not path:
         return {"found": False, "binary": binary, "version": "", "path": ""}
     version = ""
-    vcmd = spec.get("version_cmd") or []
+    vcmd = list(spec.get("version_cmd") or [])
+    if vcmd and path.startswith("/root/.local/bin/") and vcmd[0] == binary:
+        vcmd[0] = path
     if vcmd:
         vres = _docker_exec(container, vcmd, timeout=15)
         out = (vres.get("stdout") or vres.get("stderr") or "").strip().splitlines()
@@ -187,9 +210,10 @@ def _install_apt(container: str, apt_pkg: str) -> Dict[str, Any]:
 
 
 def _install_pipx(container: str, pipx_pkg: str) -> Dict[str, Any]:
+    _bootstrap_container(container)
     lock_cmd = (
         f"flock /tmp/proxsynth-apt.lock sh -lc "
-        f"'PIP_NO_INPUT=1 pipx install --force {pipx_pkg}'"
+        f"'export PATH=/root/.local/bin:$PATH; PIP_NO_INPUT=1 pipx install --force {pipx_pkg}'"
     )
     return _docker_exec(container, ["sh", "-lc", lock_cmd], timeout=_INSTALL_TIMEOUT)
 
@@ -221,12 +245,17 @@ def ensure(
                      res.get("version", ""), res.get("path", ""))
         return res
 
-    autoprovision = os.getenv("PROXSYNTH_TOOL_AUTOPROVISION", "0").strip().lower() in ("1", "true", "yes", "on")
+    _raw_auto = os.getenv("PROXSYNTH_TOOL_AUTOPROVISION")
+    if _raw_auto is None or _raw_auto == "":
+        autoprovision = (prov == "docker")
+    else:
+        autoprovision = _raw_auto.strip().lower() in ("1", "true", "yes", "on")
     if allow_install is None:
         allow_install = autoprovision
     offline = os.getenv("PROXSYNTH_TOOL_OFFLINE", "0").strip().lower() in ("1", "true", "yes", "on")
 
     if prov == "docker" and allow_install and not offline:
+        _bootstrap_container(_DEFAULT_CONTAINER)
         installed = False
         source = ""
         if spec.get("apt_pkg"):
@@ -238,6 +267,7 @@ def ensure(
             installed = ires.get("returncode") == 0
             source = "pipx"
         if installed:
+            _PROBE_CACHE.pop(capability_id, None)
             res2 = probe(capability_id, project=proj, provider="docker")
             if res2.get("status") == "ready":
                 res2["source"] = source
