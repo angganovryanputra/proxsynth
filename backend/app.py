@@ -17,7 +17,7 @@ from typing import List, Optional, Dict, Any, Tuple
 warnings.filterwarnings("ignore", message=r".*eof_received.*")
 warnings.filterwarnings("ignore", message=r".*Duplicate Operation ID.*")
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Depends, Query, HTTPException, BackgroundTasks, Response, Request
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Depends, Query, HTTPException, BackgroundTasks, Response, Request, UploadFile, File, Form
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
@@ -25,6 +25,7 @@ from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from pydantic import BaseModel
 import ipaddress
+import re
 import urllib.parse
 from sqlalchemy.orm import Session, defer
 from sqlalchemy import desc, func, or_
@@ -3359,10 +3360,22 @@ async def cli_telemetry_endpoint(req: CliTelemetryEvent, db: Session = Depends(g
 
 
 @app.get("/api/ws-frames")
-def get_ws_frames_endpoint(project: str = "default", url: Optional[str] = None, limit: int = 50):
-    """Retrieves logged WebSocket frames."""
+def get_ws_frames_endpoint(
+    project: str = "default",
+    url: Optional[str] = None,
+    search: Optional[str] = None,
+    direction: Optional[str] = None,
+    opcode: Optional[str] = None,
+    limit: int = 200,
+):
+    """Retrieves logged WebSocket frames scoped by project with optional filters."""
     from backend.ws_manager import list_ws_frames
-    return {"frames": list_ws_frames(project=project, url=url, limit=limit)}
+    frames = list_ws_frames(
+        project=project, url=url, limit=limit,
+        search=search, direction=direction, opcode=opcode,
+    )
+    return {"status": "success", "project": (project or "default").strip().lower(),
+            "count": len(frames), "frames": frames}
 
 
 class WsFrameRecordRequest(BaseModel):
@@ -5046,6 +5059,7 @@ async def decide_hitl_approval(request_id: str, req: HitlDecideRequest):
 
 class ManualFindingRequest(BaseModel):
     project: str = "default"
+    log_id: Optional[int] = None
     title: str
     severity: str = "MEDIUM"
     category: str = "MANUAL"
@@ -5086,8 +5100,15 @@ def _finding_project(db, f: Finding) -> str:
 @app.post("/api/findings/manual")
 async def create_manual_finding(req: ManualFindingRequest, db: Session = Depends(get_db)):
     proj = (req.project or "default").strip().lower() or "default"
+    linked_log_id = None
+    if req.log_id:
+        log_row = db.query(HttpLog).filter(HttpLog.id == req.log_id).first()
+        log_project = ((log_row.project or "default").strip().lower() if log_row is not None else "")
+        if log_row is None or log_project != proj:
+            raise HTTPException(status_code=400, detail="log_id does not belong to target project")
+        linked_log_id = log_row.id
     f = Finding(
-        log_id=None, evidence_id=None, platform=(req.platform or "WEB").upper(),
+        log_id=linked_log_id, evidence_id=None, platform=(req.platform or "WEB").upper(),
         project=proj,
         title=(req.title or "Manual finding")[:255], severity=(req.severity or "MEDIUM").upper()[:32],
         category=(req.category or "MANUAL")[:255],
@@ -5259,7 +5280,22 @@ def verify_audit_log_endpoint(project: str = Query("default")):
 
 
 @app.get("/api/projects/{name}/bundle/export")
-def export_project_bundle_endpoint(name: str, include_http_logs: bool = False):
+def export_project_bundle_endpoint(name: str, include_http_logs: bool = False, format: str = "json"):
+    fmt = (format or "json").strip().lower()
+    if fmt in ("zip", "application/zip"):
+        from backend.project_bundle import export_bundle_zip
+        zip_bytes = export_bundle_zip(name, include_http_logs=include_http_logs)
+        try:
+            from backend.audit_log import append_entry
+            append_entry(name, "OPERATOR", "api", "BUNDLE_EXPORTED", "project", name,
+                         {"include_http_logs": include_http_logs, "format": "zip", "bytes": len(zip_bytes)})
+        except Exception:
+            pass
+        safe_name = re.sub(r"[^a-zA-Z0-9._-]+", "_", (name or "default").strip().lower()).strip("._") or "default"
+        return Response(content=zip_bytes, media_type="application/zip",
+                        headers={"Content-Disposition": f'attachment; filename="proxsynth-bundle-{safe_name}.zip"'})
+    if fmt not in ("json", "application/json", ""):
+        raise HTTPException(status_code=400, detail="format must be json or zip")
     from backend.project_bundle import export_bundle
     data = export_bundle(name, include_http_logs=include_http_logs)
     try:
@@ -5269,8 +5305,9 @@ def export_project_bundle_endpoint(name: str, include_http_logs: bool = False):
     except Exception:
         pass
     body = json.dumps(data, default=str, indent=2)
+    safe_name = re.sub(r"[^a-zA-Z0-9._-]+", "_", (name or "default").strip().lower()).strip("._") or "default"
     return Response(content=body, media_type="application/json",
-                    headers={"Content-Disposition": f'attachment; filename="proxsynth-bundle-{name}.json"'})
+                    headers={"Content-Disposition": f'attachment; filename="proxsynth-bundle-{safe_name}.json"'})
 
 
 class ProjectBundleImportRequest(BaseModel):
@@ -5285,6 +5322,57 @@ async def import_project_bundle_endpoint(req: ProjectBundleImportRequest):
     if res.get("status") == "error":
         raise HTTPException(status_code=400, detail=res.get("message"))
     await ws_manager.broadcast({"type": "PROJECT_BUNDLE_IMPORTED", "project": res.get("project")})
+    return res
+
+
+@app.post("/api/projects/bundle/import-zip")
+async def import_project_bundle_zip_endpoint(
+    file: UploadFile = File(...),
+    project: Optional[str] = Form(None),
+):
+    """Imports a secure .zip bundle (bundle.json + confined/hash-verified evidence)."""
+    from backend.project_bundle import import_bundle_zip, _zip_limits
+    max_bytes = _zip_limits()["max_compressed"]
+    chunks = []
+    total = 0
+    while True:
+        chunk = await file.read(1024 * 1024)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            raise HTTPException(status_code=400, detail="Zip bundle exceeds maximum compressed size")
+        chunks.append(chunk)
+    raw = b"".join(chunks)
+    res = import_bundle_zip(raw, project_override=(project or None))
+    if res.get("status") == "error":
+        raise HTTPException(status_code=400, detail=res.get("message") or "Zip bundle import failed")
+    try:
+        from backend.audit_log import append_entry
+        append_entry(
+            res.get("project") or (project or "default").lower(),
+            "OPERATOR", "bundle_import_zip", "BUNDLE_IMPORTED", "project", res.get("project"),
+            {
+                "format": "zip", "findings": res.get("findings_imported", 0),
+                "evidence": res.get("evidence_imported", 0),
+                "extracted_evidence": res.get("extracted_evidence", 0),
+                "hash_mismatch": res.get("hash_mismatch", 0),
+                "skipped_evidence": res.get("skipped_evidence", 0),
+                "rejected_entries": res.get("rejected_entries", 0),
+            },
+        )
+    except Exception:
+        pass
+    await ws_manager.broadcast({
+        "type": "PROJECT_BUNDLE_IMPORTED",
+        "project": res.get("project"),
+        "format": "zip",
+        "summary": {
+            "findings_imported": res.get("findings_imported", 0),
+            "evidence_imported": res.get("evidence_imported", 0),
+            "extracted_evidence": res.get("extracted_evidence", 0),
+        },
+    })
     return res
 
 

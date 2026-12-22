@@ -41,7 +41,7 @@ def _unique(prefix: str) -> str:
 
 
 _TEST_PREFIXES = ("find-", "bundle-", "imported-", "strict-", "lab-", "mtls-",
-                  "audit-", "wsrelay-", "engproj-", "eng-", "hitl-", "ci-")
+                  "audit-", "wsrelay-", "wsview-", "engproj-", "eng-", "hitl-", "ci-")
 
 
 def _cleanup_test_artifacts() -> None:
@@ -330,6 +330,102 @@ class P1BackendHardeningTests(unittest.TestCase):
         for fmt in ("sarif", "markdown", "nuclei"):
             r = self.client.get(f"/api/findings/export?project=default&format={fmt}")
             self.assertEqual(r.status_code, 200, fmt)
+
+    def test_manual_finding_cross_project_log_id_rejected(self):
+        proj_a = _unique("find")
+        proj_b = _unique("find")
+        db = SessionLocal()
+        try:
+            log_a = HttpLog(project=proj_a, agent_id="primary_agent", source="FORWARD_PROXY",
+                            method="GET", url="http://127.0.0.1:8000/api/a/1", host="127.0.0.1",
+                            path="/api/a/1", status_code=200, duration_ms=1,
+                            request_headers="{}", request_body="", response_headers="{}",
+                            response_body="{}", flag_status="CLEAN")
+            db.add(log_a)
+            db.commit()
+            db.refresh(log_a)
+            log_a_id = log_a.id
+        finally:
+            db.close()
+        # Cross-project linkage must be rejected with a clear 400 error.
+        r = self.client.post("/api/findings/manual", json={
+            "project": proj_b, "log_id": log_a_id, "title": "Cross Tenant Link", "severity": "HIGH",
+            "platform": "WEB", "evidence_text": "should fail",
+        })
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("log_id does not belong to target project", r.json().get("detail", ""))
+        # Missing log_id must also be rejected when explicitly supplied.
+        r_missing = self.client.post("/api/findings/manual", json={
+            "project": proj_b, "log_id": 99999999, "title": "Missing Link", "severity": "HIGH",
+        })
+        self.assertEqual(r_missing.status_code, 400)
+        # Same-project linkage succeeds.
+        r_ok = self.client.post("/api/findings/manual", json={
+            "project": proj_a, "log_id": log_a_id, "title": "Same Project Link", "severity": "HIGH",
+            "platform": "WEB", "evidence_text": "same project ok",
+        })
+        self.assertEqual(r_ok.status_code, 200)
+        self.assertEqual(r_ok.json()["finding"]["log_id"], log_a_id)
+
+    def test_manual_finding_context_links_httplog_and_requires_concrete_project(self):
+        proj = _unique("find")
+        db = SessionLocal()
+        try:
+            log = HttpLog(project=proj, agent_id="primary_agent", source="FORWARD_PROXY",
+                          method="POST", url="http://127.0.0.1:8000/api/items/1", host="127.0.0.1",
+                          path="/api/items/1", status_code=200, duration_ms=5,
+                          request_headers="{}", request_body='{"id":1}', response_headers="{}",
+                          response_body='{"item":"ok"}', flag_status="CLEAN")
+            db.add(log)
+            db.commit()
+            db.refresh(log)
+            log_id = log.id
+        finally:
+            db.close()
+        r = self.client.post("/api/findings/manual", json={
+            "project": proj, "log_id": log_id, "title": "Promoted BOLA", "severity": "HIGH",
+            "platform": "WEB", "evidence_text": "POST /api/items/1\nStatus: 200",
+            "description": "Manual promote from inspector",
+        })
+        self.assertEqual(r.status_code, 200)
+        finding = r.json()["finding"]
+        self.assertEqual(finding["log_id"], log_id)
+        self.assertEqual(finding["project"], proj)
+        self.assertEqual(finding["verification_status"], "MANUAL_OPERATOR")
+        # Viewing the linked log still works
+        self.assertEqual(self.client.get(f"/api/logs/{log_id}").status_code, 200)
+
+    def test_ws_frames_endpoint_project_scoped_and_filtered(self):
+        p1 = _unique("wsview"); p2 = _unique("wsview")
+        db = SessionLocal()
+        try:
+            db.add_all([
+                WebSocketFrameLog(project=p1, url="ws://target/a", direction="CLIENT_TO_SERVER", opcode="TEXT", payload="hello-one"),
+                WebSocketFrameLog(project=p1, url="ws://target/a", direction="SERVER_TO_CLIENT", opcode="TEXT", payload="reply-one"),
+                WebSocketFrameLog(project=p1, url="ws://target/b", direction="CLIENT_TO_SERVER", opcode="PING", payload="ping-one"),
+                WebSocketFrameLog(project=p2, url="ws://other/x", direction="CLIENT_TO_SERVER", opcode="TEXT", payload="other-project"),
+            ])
+            db.commit()
+        finally:
+            db.close()
+        r = self.client.get(f"/api/ws-frames?project={p1}&limit=200")
+        self.assertEqual(r.status_code, 200)
+        data = r.json()
+        self.assertEqual(data["project"], p1)
+        self.assertEqual(data["count"], 3)
+        self.assertEqual({f["project"] for f in data["frames"]}, {p1})
+        self.assertEqual(len(data["frames"]), 3)
+        r = self.client.get(f"/api/ws-frames?project={p1}&direction=SERVER_TO_CLIENT")
+        self.assertEqual(r.json()["count"], 1)
+        self.assertEqual(r.json()["frames"][0]["payload"], "reply-one")
+        r = self.client.get(f"/api/ws-frames?project={p1}&opcode=PING")
+        self.assertEqual(r.json()["count"], 1)
+        self.assertEqual(r.json()["frames"][0]["opcode"], "PING")
+        r = self.client.get(f"/api/ws-frames?project={p1}&search=hello")
+        self.assertEqual(r.json()["count"], 1)
+        self.assertEqual(r.json()["frames"][0]["payload"], "hello-one")
+        r = self.client.get(f"/api/ws-frames?project=does-not-exist-{uuid.uuid4().hex[:6]}")
+        self.assertEqual(r.json()["count"], 0)
 
     def test_payload_vault_endpoint_filters(self):
         db = SessionLocal()
@@ -919,6 +1015,9 @@ class P3FrontendModularizationTests(unittest.TestCase):
         cls.domains = (FRONTEND / "js" / "domains.js").read_text(encoding="utf-8")
         cls.ds_css = (FRONTEND / "css" / "design-system.css").read_text(encoding="utf-8")
 
+    def tearDown(self):
+        _cleanup_test_artifacts()
+
     def test_modular_js_files_exist_and_are_loaded(self):
         for rel in ("js/core/api.js", "js/core/store.js", "js/views/proxy.js", "js/views/findings.js",
                     "js/views/repeater.js", "js/views/fuzzer.js", "js/views/campaigns.js",
@@ -1009,6 +1108,487 @@ class P3FrontendModularizationTests(unittest.TestCase):
         # Glow classes are neutralized and no longer present in the shell markup.
         self.assertNotIn("glow-rose", shell)
         self.assertIn("glow-rose, .glow-sky, .glow-amber { box-shadow: none !important; }", self.ds_css)
+
+    def test_vault_fuzzer_uses_section_marker_not_corrupted_a1a(self):
+        vault_js = (FRONTEND / "js" / "views" / "vault.js").read_text(encoding="utf-8")
+        fuzzer_js = (FRONTEND / "js" / "views" / "fuzzer.js").read_text(encoding="utf-8")
+        self.assertNotIn("A1A", vault_js)
+        self.assertNotIn("A1A", fuzzer_js)
+        self.assertIn("\\u00a7PAYLOAD\\u00a7", vault_js)
+        self.assertIn("ensureFuzzerMarker", vault_js)
+        self.assertIn("\\u00a7PAYLOAD\\u00a7", fuzzer_js)
+        # No corrupted replacement chars in any frontend JS module.
+        for p in (FRONTEND / "js").rglob("*.js"):
+            txt = p.read_text(encoding="utf-8")
+            self.assertNotIn("\ufffd", txt, f"replacement char in {p}")
+
+    def test_agent_controls_rest_single_dispatch(self):
+        ac_js = (FRONTEND / "js" / "agent_controls.js").read_text(encoding="utf-8")
+        self.assertNotIn("termSocket.send", ac_js)
+        self.assertNotIn('type: "ENGAGEMENT_CONTROL"', ac_js)
+        self.assertIn("/api/engagements/", ac_js)
+        self.assertIn("REST POST is the single authoritative dispatch path", ac_js)
+
+    def test_hitl_trigger_in_header_drawer_top_right_with_history(self):
+        hitl_js = (FRONTEND / "js" / "modals" / "hitl.js").read_text(encoding="utf-8")
+        self.assertIn("headerRightControls", hitl_js)
+        self.assertIn("hitlHeaderMount", hitl_js)
+        self.assertIn('top: "56px"', hitl_js)
+        self.assertIn('right: "16px"', hitl_js)
+        self.assertNotIn('left: "12px"', hitl_js)
+        self.assertNotIn('bottom: "12px"', hitl_js)
+        self.assertIn("History", hitl_js)
+        self.assertIn("/api/hitl/approvals?limit=30", hitl_js)
+        self.assertIn("CONSUMED", hitl_js)
+        self.assertIn('id="headerRightControls"', self.html)
+        self.assertNotIn("window.alert", hitl_js)
+
+    def test_settings_frida_proxy_selector_dynamic(self):
+        settings_js = (FRONTEND / "js" / "views" / "settings.js").read_text(encoding="utf-8")
+        self.assertIn("proxyPort", settings_js)
+        self.assertIn("fridaHostInput", settings_js)
+        self.assertIn("10.0.2.2", settings_js)
+        self.assertIn("Custom LAN IP", settings_js)
+        self.assertIn("/api/ca/frida-snippet?host=", settings_js)
+        self.assertNotIn("frida-snippet?host=127.0.0.1&port=8088", settings_js)
+        self.assertIn("encodeURIComponent(host)", settings_js)
+
+    def test_wizard_direct_wiring_and_quick_blank_project(self):
+        self.assertIn("proxsynthWizard ? window.proxsynthWizard.open()", self.html)
+        self.assertIn("act_new_engagement", self.html)
+        self.assertIn("proxsynth-open-wizard", self.html)
+        wizard_js = (FRONTEND / "js" / "modals" / "wizard.js").read_text(encoding="utf-8")
+        self.assertIn("Quick Blank Project", wizard_js)
+        self.assertIn("quickBlankProject", wizard_js)
+        # Quick blank must still send fail-closed strict flags.
+        fn = wizard_js[wizard_js.index("function quickBlankProject()"):wizard_js.index("function render()")]
+        self.assertIn("strict_mode: true", fn)
+        self.assertIn("lab_permissive: false", fn)
+
+    def test_promote_to_finding_in_inspector_and_repeater(self):
+        proxy_js = (FRONTEND / "js" / "views" / "proxy.js").read_text(encoding="utf-8")
+        findings_js = (FRONTEND / "js" / "views" / "findings.js").read_text(encoding="utf-8")
+        self.assertIn("Promote to Finding", proxy_js)
+        self.assertIn("promoteToFinding", proxy_js)
+        self.assertIn("openManualWithContext", findings_js)
+        self.assertIn("buildEvidenceExcerpt", findings_js)
+        self.assertIn("log_id: state.manualLogId", findings_js)
+        self.assertIn("Global scope (ALL PROJECTS) is active", findings_js)
+        self.assertIn("openManualWithContext", self.html)
+        self.assertIn("Promote to Finding", self.html)
+        self.assertIn("promoteToFinding", self.html)
+        self.assertIn("promoteToFinding", (FRONTEND / "js" / "views" / "repeater.js").read_text(encoding="utf-8"))
+        self.assertIn("log_id: Optional[int] = None", Path("backend/app.py").read_text(encoding="utf-8"))
+
+    def test_websocket_frames_viewer_wired(self):
+        ws_js = (FRONTEND / "js" / "views" / "websockets.js").read_text(encoding="utf-8")
+        self.assertIn("/api/ws-frames", ws_js)
+        self.assertIn("CLIENT → SERVER", ws_js)
+        self.assertIn("webSocketFramesMount" if False else "websocketFramesMount", ws_js)
+        self.assertIn("WS_FRAME", ws_js)
+        self.assertIn("Copy Payload", ws_js)
+        self.assertIn("websocket_frames", self.store)
+        self.assertIn("websocketFramesMount", self.html)
+        self.assertIn("/static/js/views/websockets.js", self.html)
+        app_py = Path("backend/app.py").read_text(encoding="utf-8")
+        self.assertIn("search: Optional[str] = None", app_py)
+        self.assertIn("direction: Optional[str] = None", app_py)
+
+    def test_proxy_static_filter_pretty_raw_decoder_and_diff(self):
+        self.assertIn("Hide Static Assets", self.html)
+        self.assertIn("toggleHideStaticAssets", self.html)
+        self.assertIn("proxsynth_hide_static_assets", self.html)
+        self.assertIn("method || '').toUpperCase() === 'OPTIONS'", self.html)
+        proxy_js = (FRONTEND / "js" / "views" / "proxy.js").read_text(encoding="utf-8")
+        self.assertIn("renderJsonHighlight", proxy_js)
+        self.assertIn("ds-json-key", proxy_js)
+        self.assertIn("Pretty", proxy_js)
+        self.assertIn("Raw", proxy_js)
+        self.assertIn("collectDecoders", proxy_js)
+        self.assertIn("JWT", proxy_js)
+        self.assertIn("Base64", proxy_js)
+        self.assertIn("URL-encoded", proxy_js)
+        self.assertIn("INLINE DECODERS", proxy_js)
+        repeater_js = (FRONTEND / "js" / "views" / "repeater.js").read_text(encoding="utf-8")
+        self.assertIn("lineDiff", repeater_js)
+        self.assertIn("renderSideBySide", repeater_js)
+        self.assertIn("ds-diff-add", repeater_js)
+        self.assertIn("ds-diff-del", repeater_js)
+        self.assertNotIn("innerHTML", repeater_js)
+        self.assertIn("repeaterDomDiffMount", self.html)
+        self.assertIn("Pin Baseline", self.html)
+        self.assertIn("setRepeaterBaseline", self.html)
+        self.assertIn(".ds-diff-add", self.ds_css)
+        self.assertIn(".ds-diff-del", self.ds_css)
+        self.assertIn(".ds-json-key", self.ds_css)
+
+    def test_all_projects_banner_across_mutating_views(self):
+        ui_js = (FRONTEND / "js" / "core" / "ui.js").read_text(encoding="utf-8")
+        self.assertIn("renderAllProjectBanner", ui_js)
+        self.assertIn("isGlobalProject", ui_js)
+        self.assertIn("Global scope (ALL PROJECTS) is selected", ui_js)
+        self.assertIn("apply to project 'default'", ui_js)
+        for rel in ("js/views/settings.js", "js/views/audit.js", "js/views/vault.js",
+                    "js/agent_controls.js", "js/views/scope.js"):
+            txt = (FRONTEND / rel).read_text(encoding="utf-8")
+            self.assertRegex(txt, r"renderAllProjectBanner|renderBanner|renderScopeBanner", f"missing ALL banner usage in {rel}")
+        self.assertIn("scopeAllProjectBanner", self.html)
+        self.assertIn("/static/js/core/ui.js", self.html)
+
+    def test_ui_core_shared_and_modules_refactored(self):
+        ui_path = FRONTEND / "js" / "core" / "ui.js"
+        self.assertTrue(ui_path.exists())
+        ui_js = ui_path.read_text(encoding="utf-8")
+        for symbol in ("el", "clear", "api", "getApp", "currentProject", "isGlobalProject",
+                       "toast", "copyText", "badge", "renderAllProjectBanner", "confirmDialog"):
+            self.assertIn(symbol, ui_js, f"ui.js missing {symbol}")
+        self.assertIn("window.proxsynthUi", ui_js)
+        api_pos = self.html.index("/static/js/core/api.js")
+        ui_pos = self.html.index("/static/js/core/ui.js")
+        store_pos = self.html.index("/static/js/core/store.js")
+        self.assertLess(api_pos, ui_pos)
+        self.assertLess(ui_pos, store_pos)
+        for rel in ("js/views/findings.js", "js/views/vault.js", "js/views/proxy.js",
+                    "js/views/settings.js", "js/views/audit.js", "js/modals/wizard.js",
+                    "js/modals/hitl.js", "js/agent_controls.js", "js/core/store.js"):
+            txt = (FRONTEND / rel).read_text(encoding="utf-8")
+            self.assertIn("window.proxsynthUi", txt, f"{rel} does not consume proxsynthUi")
+            self.assertRegex(txt, r"return window\.proxsynthUi\.", f"{rel} missing delegated helper alias")
+        self.assertIn("confirmDialog", (FRONTEND / "js" / "views" / "findings.js").read_text(encoding="utf-8"))
+
+    def test_template_balance_and_single_hide_static_button(self):
+        import re
+        opens = len(re.findall(r"<template\b", self.html))
+        closes = len(re.findall(r"</template>", self.html))
+        self.assertEqual(opens, closes, f"unbalanced <template>: {opens} opens vs {closes} closes")
+        self.assertEqual(opens, 123)
+        self.assertEqual(self.html.count('id="hideStaticToggle"'), 1)
+        self.assertEqual(self.html.count('<span>Hide Static Assets</span>'), 1)
+        self.assertNotIn('@click="applyFilterPreset(\'hide_static\')"', self.html)
+        self.assertIn("repeaterDomDiffMount", self.html)
+
+    def test_zero_xss_sinks_native_dialogs_repo_wide(self):
+        banned = ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write",
+                  "window.alert(", "window.confirm(", "window.prompt(",
+                  "alert(", "confirm(", "prompt(")
+        # Stronger targeted tokens to avoid false positives on words like "promptTarget".
+        strict_banned = ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write",
+                         "window.alert(", "window.confirm(", "window.prompt(")
+        js_files = sorted((FRONTEND / "js").rglob("*.js"))
+        self.assertGreaterEqual(len(js_files), 20)
+        for p in js_files:
+            txt = p.read_text(encoding="utf-8")
+            for token in strict_banned:
+                self.assertNotIn(token, txt, f"forbidden XSS/dialog sink {token} in {p}")
+        # Confirm the harness component was refactored safely and labels are no longer stale.
+        harness = (FRONTEND / "js" / "components" / "harness-token-monitor.js").read_text(encoding="utf-8")
+        self.assertIn("Cognitive Hexagon (8 Super-Tools)", harness)
+        self.assertNotIn("Cognitive Hexagon (7 Tools)", harness)
+        self.assertIn("Example Distillation Preview", harness)
+        self.assertIn("fetchLiveStats", harness)
+        self.assertIn("/api/stats", harness)
+        self.assertNotIn("148250", harness)
+        self.assertIn("proxsynthUi", harness)
+
+    def test_zero_xss_sinks_alerts_and_shared_css_utilities(self):
+        import re
+        check_dirs = [FRONTEND / "js" / "views", FRONTEND / "js" / "modals", FRONTEND / "js" / "core"]
+        targets = []
+        for d in check_dirs:
+            targets.extend(d.rglob("*.js"))
+        targets.append(FRONTEND / "js" / "agent_controls.js")
+        for p in targets:
+            txt = p.read_text(encoding="utf-8")
+            self.assertNotIn("innerHTML", txt, f"innerHTML sink in {p}")
+            self.assertNotIn("outerHTML", txt, f"outerHTML sink in {p}")
+            self.assertNotIn("insertAdjacentHTML", txt, f"insertAdjacentHTML sink in {p}")
+            self.assertIsNone(re.search(r"window\.(alert|confirm|prompt)\s*\(", txt), f"native dialog in {p}")
+        for cls in (".ds-toolbar", ".ds-input", ".ds-select", ".ds-textarea", ".ds-banner--warn",
+                    ".ds-diff-add", ".ds-diff-del", ".ds-json-key", ".ds-json-str", ".ds-json-num"):
+            self.assertIn(cls, self.ds_css, f"missing design-system utility {cls}")
+
+    def test_zero_external_cdn_in_frontend_and_all_js_assets_200(self):
+        for p in FRONTEND.rglob("*"):
+            if not p.is_file() or p.suffix.lower() not in (".html", ".js", ".css"):
+                continue
+            txt = p.read_text(encoding="utf-8", errors="ignore").lower()
+            for dom in ("unpkg.com", "cdn.jsdelivr.net", "cdnjs.cloudflare.com",
+                        "fonts.googleapis.com", "fonts.gstatic.com", "cdn.tailwindcss.com"):
+                self.assertNotIn(dom, txt, f"external CDN reference {dom} in {p}")
+        client = TestClient(app_module.app)
+        js_root = FRONTEND / "js"
+        files = sorted(js_root.rglob("*.js"))
+        self.assertGreaterEqual(len(files), 12)
+        for p in files:
+            rel = p.relative_to(FRONTEND).as_posix()
+            r = client.get("/static/" + rel)
+            self.assertEqual(r.status_code, 200, f"/static/{rel} -> {r.status_code}")
+
+    def test_bundle_export_zip_includes_only_safe_verified_evidence(self):
+        import io
+        import shutil
+        import tempfile
+        import zipfile
+        from backend.evidence_store import EVIDENCE_ROOT, sha256_file
+        client = TestClient(app_module.app)
+        proj = _unique("bundle")
+        client.post("/api/projects", json={"name": proj, "lab_permissive": True})
+        safe_dir = EVIDENCE_ROOT / proj / "adhoc" / "abc123abc123"
+        safe_dir.mkdir(parents=True, exist_ok=True)
+        safe_file = safe_dir / "safe-artifact.txt"
+        safe_file.write_text("safe-evidence-content", encoding="utf-8")
+        safe_sha = sha256_file(str(safe_file))
+        outside = tempfile.NamedTemporaryFile("w", delete=False, suffix=".txt")
+        outside.write("outside-secret")
+        outside.close()
+        outside_sha = sha256_file(outside.name)
+        db = SessionLocal()
+        try:
+            db.add(EvidenceRecord(
+                evidence_id="zip-safe-" + uuid.uuid4().hex[:8], project=proj, campaign_id="adhoc",
+                kind="TOOL_OUTPUT", platform="WEB", sha256=safe_sha, path=str(safe_file),
+                size_bytes=safe_file.stat().st_size, mime="text/plain",
+            ))
+            db.add(EvidenceRecord(
+                evidence_id="zip-evil-" + uuid.uuid4().hex[:8], project=proj, campaign_id="adhoc",
+                kind="TOOL_OUTPUT", platform="WEB", sha256=outside_sha, path=outside.name,
+                size_bytes=14, mime="text/plain",
+            ))
+            db.add(EvidenceRecord(
+                evidence_id="zip-traversal-" + uuid.uuid4().hex[:8], project=proj, campaign_id="adhoc",
+                kind="TOOL_OUTPUT", platform="WEB", sha256="deadbeef", path="../../etc/passwd",
+                size_bytes=10, mime="text/plain",
+            ))
+            db.commit()
+        finally:
+            db.close()
+        try:
+            r = client.get(f"/api/projects/{proj}/bundle/export?format=zip")
+            self.assertEqual(r.status_code, 200)
+            self.assertIn("application/zip", r.headers.get("content-type", ""))
+            zf = zipfile.ZipFile(io.BytesIO(r.content))
+            names = zf.namelist()
+            self.assertIn("bundle.json", names)
+            safe_names = [n for n in names if n.endswith("safe-artifact.txt")]
+            self.assertEqual(len(safe_names), 1)
+            self.assertTrue(safe_names[0].startswith("evidence/" + proj + "/"))
+            self.assertEqual(zf.read(safe_names[0]).decode("utf-8"), "safe-evidence-content")
+            self.assertFalse(any("passwd" in n or "outside" in n or "etc" in n for n in names))
+            self.assertEqual(len(names), 2, f"only bundle.json + safe evidence expected, got {names}")
+            bundle = json.loads(zf.read("bundle.json").decode("utf-8"))
+            self.assertEqual(bundle["format"], "proxsynth-project-bundle")
+            # JSON default is unchanged / backward compatible.
+            r2 = client.get(f"/api/projects/{proj}/bundle/export")
+            self.assertEqual(r2.status_code, 200)
+            self.assertEqual(r2.headers.get("content-type", "").split(";")[0], "application/json")
+            self.assertEqual(r2.json()["format"], "proxsynth-project-bundle")
+            settings_js = (FRONTEND / "js" / "views" / "settings.js").read_text(encoding="utf-8")
+            self.assertIn("format=zip", settings_js)
+        finally:
+            try:
+                os.unlink(outside.name)
+            except Exception:
+                pass
+            shutil.rmtree(EVIDENCE_ROOT / proj, ignore_errors=True)
+
+    def test_bundle_export_header_sanitized_for_malicious_project_name(self):
+        import re
+        import urllib.parse
+        client = TestClient(app_module.app)
+        crafted = 'bundle-bad"name;evil'
+        quoted = urllib.parse.quote(crafted, safe="")
+        for fmt, ext in (("zip", "zip"), ("json", "json")):
+            r = client.get(f"/api/projects/{quoted}/bundle/export?format={fmt}")
+            self.assertEqual(r.status_code, 200, f"{fmt}: {r.text[:100]}")
+            cd = r.headers.get("content-disposition", "")
+            self.assertRegex(cd, rf'^attachment; filename="proxsynth-bundle-bundle-bad_name_evil\.{ext}"$')
+            self.assertNotIn('"evil"', cd)
+            self.assertNotIn("\r", cd)
+            self.assertNotIn("\n", cd)
+
+    def test_bundle_zip_import_roundtrip_and_malicious_zip_rejection(self):
+        import hashlib
+        import io
+        import shutil
+        import zipfile
+        from backend.evidence_store import EVIDENCE_ROOT, sha256_file
+        client = TestClient(app_module.app)
+
+        # ---- Round-trip: export project (with real evidence file) as .zip -> import into new project ----
+        src_proj = _unique("bundle")
+        client.post("/api/projects", json={"name": src_proj, "description": "zip source"})
+        safe_dir = EVIDENCE_ROOT / src_proj / "adhoc" / "abc123def456"
+        safe_dir.mkdir(parents=True, exist_ok=True)
+        safe_file = safe_dir / "evidence-note.txt"
+        safe_file.write_text("roundtrip-evidence-content", encoding="utf-8")
+        safe_sha = sha256_file(str(safe_file))
+        db = SessionLocal()
+        try:
+            db.add(EvidenceRecord(
+                evidence_id="zip-roundtrip-" + uuid.uuid4().hex[:8], project=src_proj,
+                campaign_id="adhoc", kind="TOOL_OUTPUT", platform="WEB", sha256=safe_sha,
+                path=str(safe_file), size_bytes=safe_file.stat().st_size, mime="text/plain",
+            ))
+            db.commit()
+        finally:
+            db.close()
+        client.post("/api/findings/manual", json={
+            "project": src_proj, "title": "Zip Roundtrip Finding", "severity": "HIGH",
+            "platform": "WEB", "evidence_text": "zip evidence",
+        })
+        r_exp = client.get(f"/api/projects/{src_proj}/bundle/export?format=zip")
+        self.assertEqual(r_exp.status_code, 200)
+        self.assertIn("application/zip", r_exp.headers.get("content-type", ""))
+        dst_proj = _unique("imported")
+        r_imp = client.post(
+            "/api/projects/bundle/import-zip",
+            files={"file": ("bundle.zip", r_exp.content, "application/zip")},
+            data={"project": dst_proj},
+        )
+        self.assertEqual(r_imp.status_code, 200, r_imp.text[:300])
+        imp = r_imp.json()
+        self.assertEqual(imp["project"], dst_proj)
+        self.assertEqual(imp["findings_imported"], 1)
+        self.assertGreaterEqual(imp["evidence_imported"], 1)
+        self.assertGreaterEqual(imp["extracted_evidence"], 1)
+        db = SessionLocal()
+        try:
+            p = db.query(Project).filter(Project.name == dst_proj).first()
+            self.assertIsNotNone(p)
+            self.assertTrue(p.strict_mode)
+            self.assertFalse(p.lab_permissive)
+            ev = db.query(EvidenceRecord).filter(EvidenceRecord.project == dst_proj).first()
+            self.assertIsNotNone(ev)
+            self.assertEqual(ev.sha256.lower(), safe_sha.lower())
+            self.assertTrue(ev.path)
+            extracted = (EVIDENCE_ROOT / ev.path).resolve()
+            self.assertTrue(str(extracted).lower().startswith(str((EVIDENCE_ROOT / dst_proj).resolve()).lower()))
+            self.assertTrue(extracted.exists())
+            self.assertEqual(sha256_file(str(extracted)).lower(), safe_sha.lower())
+            self.assertEqual(extracted.read_text(encoding="utf-8"), "roundtrip-evidence-content")
+            # Imported finding must reference target-project evidence or none (never foreign evidence).
+            f = db.query(Finding).filter(Finding.project == dst_proj, Finding.title == "Zip Roundtrip Finding").first()
+            self.assertIsNotNone(f)
+            self.assertIn(f.evidence_id, (None, ev.evidence_id))
+            # Audit log records BUNDLE_IMPORTED for the imported project.
+            from backend import audit_log
+            self.assertIn("BUNDLE_IMPORTED", [e["action"] for e in audit_log.list_entries(dst_proj)])
+        finally:
+            db.close()
+
+        # ---- Malicious zip: Zip Slip + symlink + hash-tampered evidence + fail-closed override attempt ----
+        evil_proj = _unique("imported")
+        tampered_path = f"{evil_proj}/adhoc/abc123abc123/tampered.txt"
+        bundle = {
+            "format": "proxsynth-project-bundle", "version": 1,
+            "project": {"name": evil_proj, "strict_mode": False, "lab_permissive": True},
+            "evidence": [{
+                "evidence_id": "evil-tampered-" + uuid.uuid4().hex[:8],
+                "path": tampered_path,
+                "sha256": hashlib.sha256(b"original-safe-content").hexdigest(),
+                "summary": {},
+            }],
+            "findings": [], "http_logs": [],
+        }
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("bundle.json", json.dumps(bundle))
+            zf.writestr("evidence/" + tampered_path, b"TAMPERED-CONTENT")
+            zf.writestr("../../evil.txt", b"zip-slip")
+            sym = zipfile.ZipInfo(f"evidence/{evil_proj}/adhoc/abc123abc123/link.txt")
+            sym.external_attr = (0o120777 << 16)
+            zf.writestr(sym, b"symlink-target")
+        r_bad = client.post(
+            "/api/projects/bundle/import-zip",
+            files={"file": ("evil.zip", buf.getvalue(), "application/zip")},
+            data={"project": evil_proj},
+        )
+        self.assertEqual(r_bad.status_code, 200, r_bad.text[:300])
+        bad = r_bad.json()
+        self.assertGreaterEqual(bad["hash_mismatch"], 1)
+        self.assertGreaterEqual(bad["rejected_entries"], 2)
+        self.assertEqual(bad["extracted_evidence"], 0)
+        self.assertFalse((EVIDENCE_ROOT / evil_proj / "adhoc" / "abc123abc123" / "tampered.txt").exists())
+        self.assertFalse((EVIDENCE_ROOT / evil_proj / "adhoc" / "abc123abc123" / "link.txt").exists())
+        self.assertFalse((ROOT / "evil.txt").exists())
+        self.assertFalse((EVIDENCE_ROOT.parent / "evil.txt").exists())
+        db = SessionLocal()
+        try:
+            p = db.query(Project).filter(Project.name == evil_proj).first()
+            self.assertIsNotNone(p)
+            self.assertTrue(p.strict_mode, "bundle must not relax strict_mode")
+            self.assertFalse(p.lab_permissive, "bundle must not enable lab_permissive")
+            ev = db.query(EvidenceRecord).filter(EvidenceRecord.project == evil_proj).first()
+            self.assertIsNotNone(ev)
+            self.assertEqual(ev.path, "")
+            summary = json.loads(ev.summary_json or "{}")
+            self.assertTrue(summary.get("_import_hash_mismatch"))
+        finally:
+            db.close()
+
+        # ---- Zip-bomb/limit guards ----
+        huge = io.BytesIO()
+        with zipfile.ZipFile(huge, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("bundle.json", json.dumps({"format": "proxsynth-project-bundle", "project": {"name": _unique("imported")}}))
+            zf.writestr("evidence/big/zeros.bin", b"\x00" * (3 * 1024 * 1024))
+        r_bomb = client.post(
+            "/api/projects/bundle/import-zip",
+            files={"file": ("bomb.zip", huge.getvalue(), "application/zip")},
+            data={"project": _unique("imported")},
+        )
+        self.assertEqual(r_bomb.status_code, 400)
+        self.assertIn("compression ratio", r_bomb.text.lower())
+
+        many = io.BytesIO()
+        with zipfile.ZipFile(many, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("bundle.json", json.dumps({"format": "proxsynth-project-bundle", "project": {"name": _unique("imported")}}))
+            for i in range(501):
+                zf.writestr(f"evidence/x/f{i}.txt", b"x")
+        r_many = client.post(
+            "/api/projects/bundle/import-zip",
+            files={"file": ("many.zip", many.getvalue(), "application/zip")},
+            data={"project": _unique("imported")},
+        )
+        self.assertEqual(r_many.status_code, 400)
+        self.assertIn("entry count", r_many.text.lower())
+
+        try:
+            shutil.rmtree(EVIDENCE_ROOT / src_proj, ignore_errors=True)
+            shutil.rmtree(EVIDENCE_ROOT / dst_proj, ignore_errors=True)
+            shutil.rmtree(EVIDENCE_ROOT / evil_proj, ignore_errors=True)
+        except Exception:
+            pass
+
+    def test_bola_diff_label_preserved_and_websocket_promote_actions(self):
+        rep_js = (FRONTEND / "js" / "views" / "repeater.js").read_text(encoding="utf-8")
+        fn = rep_js[rep_js.index("function showBolaDiff("):rep_js.index("window.proxsynthRepeater =")]
+        self.assertIn("diffHost", fn)
+        self.assertIn("body.appendChild(label)", fn)
+        self.assertIn("body.appendChild(diffHost)", fn)
+        self.assertIn("renderSideBySide(diffHost, baseline, current)", fn)
+        self.assertNotIn("renderSideBySide(body, baseline, current)", fn)
+        ws_js = (FRONTEND / "js" / "views" / "websockets.js").read_text(encoding="utf-8")
+        self.assertIn("wsSearchInput", ws_js)
+        self.assertIn("state.searchDebounce = null; refresh(); }, 300)", ws_js)
+        self.assertIn("Promote to Finding", ws_js)
+        self.assertIn("promoteFrame", ws_js)
+        self.assertIn('method: "WS " + (fr.direction || "FRAME")', ws_js)
+        self.assertIn('"WebSocket Finding on "', ws_js)
+        self.assertIn('"WebSocket Frames Viewer"', ws_js)
+        self.assertIn("openManualWithContext", ws_js)
+        settings_js = (FRONTEND / "js" / "views" / "settings.js").read_text(encoding="utf-8")
+        self.assertIn(".json,.zip,application/json,application/zip", settings_js)
+        self.assertIn("/api/projects/bundle/import-zip", settings_js)
+        self.assertIn("FormData", settings_js)
+        self.assertIn("extracted evidence file", settings_js)
+        self.assertNotIn("multipart/form-data", settings_js)
+
+    def test_bola_matrix_side_by_side_diff_wired(self):
+        self.assertIn("bolaDomDiffMount", self.html)
+        self.assertIn("showBolaDiff", (FRONTEND / "js" / "views" / "repeater.js").read_text(encoding="utf-8"))
+        bola_py = Path("backend/bola_matrix.py").read_text(encoding="utf-8")
+        self.assertIn('"response_body":', bola_py)
+        self.assertIn('"evidence":', bola_py)
 
     def test_token_migration_and_wcag_overrides(self):
         self.assertIn("P3.4 Token migration", self.ds_css)

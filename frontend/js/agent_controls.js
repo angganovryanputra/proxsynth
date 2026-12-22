@@ -4,6 +4,14 @@
 (function () {
   if (window.proxsynthAgentControls) return;
 
+  // Shared UI core (core/ui.js) — consume proxsynthUi instead of duplicating boilerplate.
+  function api(path, opts) { return window.proxsynthUi.api(path, opts); }
+  function getApp() { return window.proxsynthUi.getApp(); }
+  function currentProject() { return window.proxsynthUi.concreteProject(); }
+  function el(tag, attrs, children) { return window.proxsynthUi.el(tag, attrs, children); }
+  function clear(n) { return window.proxsynthUi.clear(n); }
+  function toast(title, message, type) { return window.proxsynthUi.toast(title, message, type); }
+
   var state = {
     open: false,
     campaignId: "",
@@ -13,42 +21,6 @@
   };
   var root = null;
 
-  function api(path, opts) {
-    if (window.proxsynthApi && window.proxsynthApi.apiFetch) return window.proxsynthApi.apiFetch(path, opts);
-    return fetch(path, opts);
-  }
-  function getApp() {
-    try { if (window.Alpine && Alpine.$data) return Alpine.$data(document.querySelector("[x-data]")); } catch (e) { }
-    return null;
-  }
-  function currentProject() {
-    var app = getApp();
-    var p = app ? app.selectedProject : "default";
-    return (!p || p === "ALL") ? "default" : p;
-  }
-  function el(tag, attrs, children) {
-    var node = document.createElement(tag);
-    Object.keys(attrs || {}).forEach(function (k) {
-      if (k === "class") node.className = attrs[k];
-      else if (k === "text") node.textContent = attrs[k];
-      else if (k === "style" && typeof attrs[k] === "object") Object.assign(node.style, attrs[k]);
-      else if (k.indexOf("on") === 0 && typeof attrs[k] === "function") node.addEventListener(k.slice(2), attrs[k]);
-      else if (k === "disabled") node.disabled = !!attrs[k];
-      else if (k === "value") node.value = attrs[k];
-      else if (attrs[k] !== null && attrs[k] !== undefined) node.setAttribute(k, attrs[k]);
-    });
-    (children || []).forEach(function (c) {
-      if (c === null || c === undefined) return;
-      if (typeof c === "string" || typeof c === "number") node.appendChild(document.createTextNode(String(c)));
-      else node.appendChild(c);
-    });
-    return node;
-  }
-  function clear(n) { while (n.firstChild) n.removeChild(n.firstChild); }
-  function toast(title, message, type) {
-    var app = getApp();
-    if (app && typeof app.showToast === "function") app.showToast({ title: title, message: message, type: type || "info" });
-  }
 
   function campaignId() {
     if (state.campaignId) return state.campaignId;
@@ -95,13 +67,9 @@
         body: JSON.stringify({ note: state.note.trim(), project: currentProject(), actor: "operator" }),
       });
     }
-    // Also notify the /ws/terminal channel when available (server supports ENGAGEMENT_CONTROL).
-    try {
-      var app = getApp();
-      if (app && app.termSocket && app.termSocket.readyState === 1 && action !== "kill") {
-        app.termSocket.send(JSON.stringify({ type: "ENGAGEMENT_CONTROL", action: action, campaign_id: cid, note: state.note, project: currentProject(), actor: "operator" }));
-      }
-    } catch (e) { }
+    // REST POST is the single authoritative dispatch path. The backend persists
+    // the action and broadcasts WebSocket state updates; never send a duplicate
+    // ENGAGEMENT_CONTROL message over /ws/terminal here.
     p.then(function (res) { return res.json().then(function (d) { return { ok: res.ok, data: d }; }); })
       .then(function (r) {
         state.busy = false;
@@ -157,6 +125,11 @@
     ]));
     head.appendChild(el("button", { class: "ds-btn", text: "✕", title: "Close (Alt+J / Esc)", onclick: close }));
     drawer.appendChild(head);
+    if (window.proxsynthUi && window.proxsynthUi.isGlobalProject()) {
+      var bannerHost = el("div");
+      window.proxsynthUi.renderAllProjectBanner(bannerHost);
+      drawer.appendChild(bannerHost);
+    }
 
     // Engagement controls
     var controls = el("div", { style: { padding: "10px 12px", borderBottom: "1px solid var(--ds-line)", display: "flex", flexDirection: "column", gap: "7px" } });
@@ -318,6 +291,10 @@
     if (msg.type === "ENGAGEMENT_CONTROL" || msg.type === "ENGAGEMENT_STEERING_NOTE") {
       if (state.open) render();
     }
+  });
+  window.addEventListener("proxsynth-project-changed", function () {
+    renderCampaignBar();
+    if (state.open) render();
   });
   document.addEventListener("DOMContentLoaded", function () { setTimeout(init, 800); });
 

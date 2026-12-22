@@ -7,12 +7,18 @@
 (function () {
   if (window.proxsynthStore) return;
 
+  // Shared UI core (core/ui.js) — consume proxsynthUi instead of duplicating boilerplate.
+  function getApp() { return window.proxsynthUi.getApp(); }
+  function el(tag, attrs, children) { return window.proxsynthUi.el(tag, attrs, children); }
+  function clear(n) { return window.proxsynthUi.clear(n); }
+
   var WORKSPACES = [
     {
       id: "traffic", label: "Traffic & Intercept", icon: "activity",
       tabs: [
         { tab: "proxy", label: "Proxy Traffic", icon: "activity" },
         { tab: "intercept", label: "Intercept Trap", icon: "crosshair" },
+        { tab: "websocket_frames", label: "WebSockets", icon: "radio" },
       ],
     },
     {
@@ -74,14 +80,6 @@
   var renderScheduled = false;
   var LAST_TAB_KEY = "proxsynth_workspace_last_tab";
 
-  function getApp() {
-    if (app) return app;
-    try {
-      if (window.Alpine && Alpine.$data) app = Alpine.$data(document.querySelector("[x-data]"));
-      if (!app && window.proxsynthAppInstance) app = window.proxsynthAppInstance;
-    } catch (e) { app = null; }
-    return app;
-  }
 
   function findWorkspaceByTab(tab) {
     for (var i = 0; i < WORKSPACES.length; i++) {
@@ -118,6 +116,7 @@
       try {
         if (tab === "findings" && window.proxsynthFindings) window.proxsynthFindings.refresh();
         if (tab === "payload_vault" && window.proxsynthVault) window.proxsynthVault.refresh();
+        if (tab === "websocket_frames" && window.proxsynthWebSockets) window.proxsynthWebSockets.refresh();
         if (tab === "audit_log" && window.proxsynthAudit) window.proxsynthAudit.refresh();
         if (tab === "settings" && window.proxsynthSettings) window.proxsynthSettings.refresh();
         if (tab === "campaign" && typeof a.fetchCampaignData === "function") a.fetchCampaignData();
@@ -181,23 +180,6 @@
     setTab(tab);
   }
 
-  function el(tag, attrs, children) {
-    var node = document.createElement(tag);
-    Object.keys(attrs || {}).forEach(function (k) {
-      if (k === "class") node.className = attrs[k];
-      else if (k === "text") node.textContent = attrs[k];
-      else if (k === "style" && typeof attrs[k] === "object") Object.assign(node.style, attrs[k]);
-      else if (k.indexOf("on") === 0 && typeof attrs[k] === "function") node.addEventListener(k.slice(2), attrs[k]);
-      else if (attrs[k] !== null && attrs[k] !== undefined) node.setAttribute(k, attrs[k]);
-    });
-    (children || []).forEach(function (c) {
-      if (c === null || c === undefined) return;
-      if (typeof c === "string" || typeof c === "number") node.appendChild(document.createTextNode(String(c)));
-      else node.appendChild(c);
-    });
-    return node;
-  }
-  function clear(n) { while (n.firstChild) n.removeChild(n.firstChild); }
 
   function navHost() {
     var mount = document.getElementById("proxsynth-nav-rail");
@@ -348,7 +330,7 @@
     var legacyLauncher = document.getElementById("pxd-launcher");
     if (legacyLauncher && legacyLauncher.parentNode) legacyLauncher.parentNode.removeChild(legacyLauncher);
     try {
-      var map = { proxy: "traffic", intercept: "traffic", repeater: "manual", fuzzer: "manual", rules: "manual", payload_vault: "manual", findings: "findings", attack_surface: "surface", domains: "surface", campaign: "autonomous", hypotheses: "autonomous", bola_matrix: "autonomous", ai_activity: "autonomous", oast: "auth", ci_audit: "audit", audit_log: "audit", scope: "settings", settings: "settings", openapi_explorer: "manual" };
+      var map = { proxy: "traffic", intercept: "traffic", websocket_frames: "traffic", repeater: "manual", fuzzer: "manual", rules: "manual", payload_vault: "manual", findings: "findings", attack_surface: "surface", domains: "surface", campaign: "autonomous", hypotheses: "autonomous", bola_matrix: "autonomous", ai_activity: "autonomous", oast: "auth", ci_audit: "audit", audit_log: "audit", scope: "settings", settings: "settings", openapi_explorer: "manual" };
       var wsId = map[a.currentAppTab];
       if (wsId) saveLastTab(wsId, a.currentAppTab);
     } catch (e) { }
@@ -386,6 +368,7 @@
     setTab: setTab,
     openWorkspace: openWorkspace,
     getApp: getApp,
+    afterTabSwitch: afterTabSwitch,
     currentWorkspace: function () { var a = getApp(); return a ? findWorkspaceByTab(a.currentAppTab) : null; },
     refreshNav: scheduleRender,
   };

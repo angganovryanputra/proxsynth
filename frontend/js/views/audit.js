@@ -1,39 +1,15 @@
 /* Proxsynth Engagement Audit Log view (P2.3): read-only table + SHA-256 hash-chain check. */
 (function () {
   if (window.proxsynthAudit) return;
+
+  // Shared UI core (core/ui.js) — consume proxsynthUi instead of duplicating boilerplate.
+  function api(path, opts) { return window.proxsynthUi.api(path, opts); }
+  function getApp() { return window.proxsynthUi.getApp(); }
+  function currentProject() { return window.proxsynthUi.concreteProject(); }
+  function el(tag, attrs, children) { return window.proxsynthUi.el(tag, attrs, children); }
+  function clear(n) { return window.proxsynthUi.clear(n); }
   var state = { entries: [], integrity: null, loading: false, error: "" };
 
-  function api(path, opts) {
-    if (window.proxsynthApi && window.proxsynthApi.apiFetch) return window.proxsynthApi.apiFetch(path, opts);
-    return fetch(path, opts);
-  }
-  function getApp() {
-    try { if (window.Alpine && Alpine.$data) return Alpine.$data(document.querySelector("[x-data]")); } catch (e) { }
-    return null;
-  }
-  function currentProject() {
-    var a = getApp();
-    var p = a ? a.selectedProject : "ALL";
-    return (!p || p === "ALL") ? "default" : p;
-  }
-  function el(tag, attrs, children) {
-    var node = document.createElement(tag);
-    Object.keys(attrs || {}).forEach(function (k) {
-      if (k === "class") node.className = attrs[k];
-      else if (k === "text") node.textContent = attrs[k];
-      else if (k === "style" && typeof attrs[k] === "object") Object.assign(node.style, attrs[k]);
-      else if (k.indexOf("on") === 0 && typeof attrs[k] === "function") node.addEventListener(k.slice(2), attrs[k]);
-      else if (k === "disabled") node.disabled = !!attrs[k];
-      else if (attrs[k] !== null && attrs[k] !== undefined) node.setAttribute(k, attrs[k]);
-    });
-    (children || []).forEach(function (c) {
-      if (c === null || c === undefined) return;
-      if (typeof c === "string" || typeof c === "number") node.appendChild(document.createTextNode(String(c)));
-      else node.appendChild(c);
-    });
-    return node;
-  }
-  function clear(n) { while (n.firstChild) n.removeChild(n.firstChild); }
 
   function refresh() {
     var mount = document.getElementById("auditLogMount");
@@ -69,6 +45,11 @@
     if (!mount) return;
     clear(mount);
     var wrap = el("div", { style: { display: "flex", flexDirection: "column", height: "100%", background: "var(--ds-void)", color: "var(--ds-ink)", fontFamily: "var(--ds-mono)" } });
+    if (window.proxsynthUi && window.proxsynthUi.isGlobalProject()) {
+      var bannerHost = el("div");
+      window.proxsynthUi.renderAllProjectBanner(bannerHost);
+      wrap.appendChild(bannerHost);
+    }
     var head = el("div", { style: { display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center", padding: "10px 12px", borderBottom: "1px solid var(--ds-line)", background: "var(--ds-raised)" } });
     head.appendChild(el("div", { style: { fontSize: "13px", fontWeight: "700" }, text: "Engagement Audit Log (append-only, hash-chained)" }));
     head.appendChild(el("span", { style: { fontSize: "11px", color: "var(--ds-ink-dim)" }, text: "project: " + currentProject() }));

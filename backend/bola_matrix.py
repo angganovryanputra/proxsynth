@@ -950,7 +950,8 @@ def get_bola_matrix_data(project: str = "default") -> Dict[str, Any]:
                         "status": 200,
                         "state": "VULNERABLE",
                         "summary": f"BOLA Confirmed ({matched_finding.severity})",
-                        "finding_id": matched_finding.id
+                        "finding_id": matched_finding.id,
+                        "evidence": (matched_finding.evidence or "")[:4000]
                     }
                 else:
                     access_map[r] = {
@@ -969,6 +970,7 @@ def get_bola_matrix_data(project: str = "default") -> Dict[str, Any]:
                 "resource_id": res_id,
                 "timestamp": l.timestamp.isoformat() if l.timestamp else "",
                 "status_code": l.status_code,
+                "response_body": (l.response_body or "")[:8000],
                 "access": access_map
             })
 

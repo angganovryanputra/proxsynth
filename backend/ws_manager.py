@@ -42,16 +42,34 @@ def record_ws_frame(
 def list_ws_frames(
     project: str = "default",
     url: Optional[str] = None,
-    limit: int = 50
+    limit: int = 50,
+    search: Optional[str] = None,
+    direction: Optional[str] = None,
+    opcode: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
-    """Retrieves logged WebSocket frames for analysis."""
+    """Retrieves logged WebSocket frames for analysis (optionally filtered)."""
+    from sqlalchemy import or_
     target_project = (project or "default").strip().lower()
     db = SessionLocal()
     try:
-        query = db.query(WebSocketFrameLog).filter(WebSocketFrameLog.project == target_project)
+        query = db.query(WebSocketFrameLog)
+        if target_project not in ("all", "*", "any"):
+            query = query.filter(WebSocketFrameLog.project == target_project)
         if url:
             query = query.filter(WebSocketFrameLog.url.ilike(f"%{url.strip()}%"))
-        frames = query.order_by(WebSocketFrameLog.id.desc()).limit(min(limit, 200)).all()
+        if direction and direction.strip().upper() not in ("ALL", "*"):
+            query = query.filter(WebSocketFrameLog.direction == direction.strip().upper())
+        if opcode and opcode.strip().upper() not in ("ALL", "*"):
+            query = query.filter(WebSocketFrameLog.opcode == opcode.strip().upper())
+        if search and search.strip():
+            pat = f"%{search.strip()}%"
+            query = query.filter(or_(
+                WebSocketFrameLog.payload.ilike(pat),
+                WebSocketFrameLog.url.ilike(pat),
+                WebSocketFrameLog.direction.ilike(pat),
+                WebSocketFrameLog.opcode.ilike(pat),
+            ))
+        frames = query.order_by(WebSocketFrameLog.id.desc()).limit(max(1, min(int(limit or 50), 500))).all()
         return [f.to_dict() for f in frames]
     finally:
         db.close()

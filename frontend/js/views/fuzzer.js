@@ -7,14 +7,22 @@
     return null;
   }
   function open() { var a = getApp(); if (a) a.currentAppTab = "fuzzer"; }
+  var FUZZ_MARKER = "\u00a7PAYLOAD\u00a7";
+
+  function ensureFuzzerMarker(url) {
+    var targetUrl = String(url || "").trim();
+    if (!targetUrl) return "https://target.local/search?q=" + FUZZ_MARKER;
+    if (targetUrl.indexOf(FUZZ_MARKER) !== -1) return targetUrl;
+    var first = targetUrl.indexOf("\u00a7");
+    if (first !== -1 && targetUrl.indexOf("\u00a7", first + 1) !== -1) return targetUrl;
+    if (targetUrl.indexOf("=") !== -1) return targetUrl.replace(/=([^&]+)/, "=" + FUZZ_MARKER);
+    return targetUrl + (targetUrl.indexOf("?") !== -1 ? "&" : "?") + "q=" + FUZZ_MARKER;
+  }
+
   function loadPayload(payload, category) {
     var a = getApp();
     if (!a) return;
-    if (!a.fuzzerForm.url) a.fuzzerForm.url = "https://target.local/search?q=A1A";
-    if (a.fuzzerForm.url.indexOf("A1A") === -1) {
-      if (a.fuzzerForm.url.indexOf("=") !== -1) a.fuzzerForm.url = a.fuzzerForm.url.replace(/=([^&]+)/, "=A1A");
-      else a.fuzzerForm.url += (a.fuzzerForm.url.indexOf("?") !== -1 ? "&" : "?") + "q=A1A";
-    }
+    a.fuzzerForm.url = ensureFuzzerMarker(a.fuzzerForm.url);
     a.fuzzerForm.category = category || "custom";
     a.fuzzerForm.payloadsRaw = String(payload || "");
     a.currentAppTab = "fuzzer";

@@ -1,4 +1,4 @@
-# Proxsynth
+# Proxsynth — AI Pentesting MITM Proxy & Multi-Domain MCP Security Testing Gateway
 
 [![ProxSynth CI Pipeline](https://github.com/angganovryanputra/proxsynth/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/angganovryanputra/proxsynth/actions/workflows/ci.yml)
 [![Live Kali Worker Tests](https://github.com/angganovryanputra/proxsynth/actions/workflows/live-worker.yml/badge.svg?branch=main)](https://github.com/angganovryanputra/proxsynth/actions/workflows/live-worker.yml)
@@ -7,21 +7,25 @@
 ![Kali Docker Worker](https://img.shields.io/badge/worker-kalilinux%2Fkali--rolling-2C3E50)
 ![License MIT](https://img.shields.io/badge/license-MIT-yellow)
 
-**Proxsynth** is an interception proxy and security-testing gateway built for **autonomous AI pentesting agents** over the **Model Context Protocol (MCP)**. It combines a classic HTTP intercepting proxy with a multi-domain offensive testing harness: **Network, Active Directory, Mobile, Firmware, and OT/ICS**.
+**Proxsynth** is an open-source, air-gapped **HTTP/WebSocket/SSE MITM intercepting proxy** and **autonomous AI penetration testing gateway** powered by the **Model Context Protocol (MCP)**. Built for security researchers, red teams, and AI pentesting agents, it unites a modern web proxy workbench with a multi-domain offensive security harness covering **Web/API, Network, Active Directory, Mobile (Android/iOS), Firmware, and OT/ICS**.
 
-Key principles:
+> **New to Proxsynth?** Read the complete **[End-to-End Workflow & Architecture Guide](docs/WORKFLOW.md)** for visual Mermaid flowcharts covering the 8-phase autonomous orchestrator, HITL approval gate, anti-hallucination verification, and portable `.zip` handoff bundles.
 
-- **Evidence-first truthfulness** — every non-HTTP finding is bound to a hash-verified `EvidenceRecord`; deterministic domain oracles decide `VERIFIED` / `REFUTED` / `INCONCLUSIVE`; the anti-hallucination gate rejects ungrounded findings.
-- **Tool-first execution** — domain workers call real Kali Linux tools (`nmap`, `nxc`, `ldapsearch`, `impacket`, `bloodhound-python`, `certipy`, `aapt`, `jadx`, `adb`, `frida`, `unsquashfs`, `binwalk`, `cve-bin-tool`, `tshark`, …) inside a long-lived `kalilinux/kali-rolling` container, with on-demand apt/pipx provisioning and pure-Python fallbacks.
-- **Zero-rebuild development** — Proxsynth code runs on the host; the Kali worker is a stock container. Updating the application never requires rebuilding an image.
-- **Scope & safety** — per-domain `EngagementScope` allowlists (CIDR, ports, domains, SIDs, packages, firmware hashes, OT endpoints/registers, device serials) enforced before probes and CLI execution. OT writes require `ot_write_policy=allowlist` plus an allowlisted register range.
-- **Token-efficient MCP** — the default **hexagon** surface exposes **8 super-tools** (11,221 schema chars ≈ 2,805 tokens) instead of 106 granular tools (89,335 chars ≈ 22,334 tokens).
+### Why Proxsynth?
+
+- **Evidence-first anti-hallucination gate** — every finding is bound to a same-project `HttpLog` or SHA-256 verified `EvidenceRecord`; deterministic domain oracles decide `VERIFIED` / `REFUTED` / `INCONCLUSIVE` and reject ungrounded AI claims.
+- **Tool-first Kali Linux execution** — domain workers invoke real offensive tools (`nmap`, `nxc`, `ldapsearch`, `impacket`, `bloodhound-python`, `certipy`, `aapt`, `jadx`, `adb`, `frida`, `unsquashfs`, `binwalk`, `cve-bin-tool`, `tshark`, …) inside a long-lived `kalilinux/kali-rolling` container with on-demand apt/pipx provisioning and pure-Python fallbacks.
+- **Zero-rebuild architecture** — Proxsynth runs on the host while the Kali worker stays a stock container, so code updates never require rebuilding Docker images.
+- **Fail-closed scope & HITL safety** — per-domain `EngagementScope` allowlists default to `strict_mode=true`, while high-risk actions (OT writes, live AD ACL edits, destructive CLI) pause at a SHA-256 fingerprinted, TTL-bound, single-use **Human-in-the-Loop (HITL)** approval gate.
+- **Token-efficient MCP Hexagon** — the default **hexagon** surface exposes **8 super-tools** (11,221 schema chars ≈ 2,805 tokens) instead of 106 granular tools (89,335 chars ≈ 22,334 tokens), saving ~87% context window overhead.
+- **100% air-gapped & portable** — zero external CDN dependencies, tamper-evident SHA-256 hash-chained audit logs, and secure `.zip` project bundle export/import with Zip Slip and zip-bomb protections.
 
 ---
 
 ## Table of Contents
 
-- [Architecture](#architecture)
+- [Architecture & Workflow](#architecture)
+- [Complete Workflow Guide (`docs/WORKFLOW.md`)](docs/WORKFLOW.md)
 - [Feature Overview](#feature-overview)
 - [Quick Start](#quick-start)
 - [Kali Docker Worker (Zero-Rebuild)](#kali-docker-worker-zero-rebuild)
@@ -89,13 +93,13 @@ Two processes cooperate through one SQLite database:
 | `firmware` | Identify, extract (zip/tar/squashfs/ubifs/cramfs/jffs2/binwalk), SBOM (opkg/dpkg, BusyBox, ELF arch, checksec), secret audit (redacted), update/debug/secure-boot audit, CVE correlation, QEMU emulation, CycloneDX | `binwalk`, `unsquashfs`, `ubireader_extract_*`, `cve-bin-tool`, `qemu-*-static`, `checksec` |
 | `ot` | PCAP analysis (Modbus/TCP pure-Python + tshark), inventory/flows/anomalies, Purdue levels, IEC 62443 refs, active reads (Modbus, S7 COTP, DNP3, BACnet Who-Is, EtherNet/IP ListIdentity, OPC-UA), default HMI HTTP credentials, write allowlist | `tshark`, worker Python (`pymodbus`/`asyncua`) + raw socket probes |
 
-### Remediation & Hardening (P0-P3)
-- **P0 UI/auth/offline**: vendored `alpinejs@3.13.5`, `lucide@0.468.0` and local fonts under `frontend/vendor/` (zero external CDN script/link requests). `frontend/js/core/api.js` injects `PROXSYNTH_API_KEY` (`X-Proxsynth-Key`) into same-origin API calls, renders an API Key Auth Modal (test/save/remember/reconnect/clear) and appends `?api_key=` only for `/ws` and `/ws/terminal`. Header consolidated: Export dropdown (HAR/Report/OpenAPI/SARIF), Root CA moved to Scope/Settings + Wizard, destructive `Clear History` lives in Scope Danger Zone behind a typed-confirmation modal (`CLEAR ALL` or project name).
-- **P1 safety & operator workflow**: new projects default to fail-closed strict scope (`strict_mode=true`, empty host allowlist; explicit `lab_permissive=true` escape); `EngagementScope` supports `strict_mode` / `default_policy: "deny" | "allow"` (empty allowlists deny non-loopback in strict mode). HITL approval gate (`backend/hitl.py`, `HitlApproval`, `/api/hitl/approvals` + decide, WS `HITL_APPROVAL_REQUIRED/DECIDED`, floating drawer/toasts) pauses OT live writes, live AD ACL changes and high-risk CLI commands (`PROXSYNTH_AUTO_APPROVE_HIGH_RISK=true` override for CI/lab). Approvals are bound to a deterministic SHA-256 action fingerprint (project + action type + target + canonical details), expire after a short TTL (`PROXSYNTH_HITL_TTL_SECONDS`, default 600s) and `ot_write`/`modbus_write`/`ad_acl_write` are single-use (`CONSUMED` on grant) so an approval can never be replayed for a different action. Unified Findings & Triage Hub (`/api/findings`, `/api/findings/manual`, PATCH/DELETE `/api/findings/{id}`, `/api/findings/export`, `/api/evidence/screenshot/{file}`) with filters, evidence viewer (incl. DOM XSS proof preview), log jump, hash provenance badges, inline description/remediation editing, triage actions and bulk status/export. Docked split-pane Proxy inspector (`bottom` / `right` / `modal-expanded`, persisted in `localStorage`) with draggable divider and keyboard nav (`j/k`, arrows, `Enter`, `Esc`, `Ctrl+R`, `Alt+1..4`). Swissky Payload Vault UI (`/api/vault/payloads`) with search/category/stack filters, preview, copy, send-to-Fuzzer/Repeater and quick proxy test with reflection result. 4-step New Engagement Wizard (target/platform, scope/guardrails, optional auth/session, execution mode + Root CA check) wired to project, scopes, cookies/cURL import, login macro and optional engagement start. Agent controls: pause/resume/cancel/steer (`/api/engagements/{id}/pause|resume|cancel|steer`, WS `ENGAGEMENT_CONTROL`) and kill active CLI subprocess (`/api/commands/kill`, `/ws/terminal` `kill/cancel`), surfaced in the Live Agent Terminal Drawer (`Alt+J`) and Auto Campaign view.
-- **P2 protocols & governance**: forward proxy WebSocket MITM relay for `ws://`/`wss://` logging frames to `WebSocketFrameLog` + dashboard broadcast (`POST /api/ws-frames`, WS `WS_FRAME`) with optional programmatic `register_ws_interceptor()` hook; SSE (`text/event-stream`) chunked pass-through streaming without buffering deadlock/truncation with safe event summary logging (`X-Proxsynth-Protocol: SSE`); gRPC (`application/grpc`) detection/tagging (`X-Proxsynth-Protocol: GRPC`) preserving `grpc-status`/`grpc-message` headers; HTTP/2 ALPN readiness via explicit `http/1.1` negotiation (clean fallback). Per-project mTLS client cert/key encrypted at rest (`/api/projects/{name}/mtls`, never returned raw) loaded into `httpx`/`ssl.SSLContext` by the proxy from a short-lived in-memory temporary file (no plaintext key persisted; stale `.proxsynth_ca/mtls/` files cleaned on startup). Root CA Wizard APIs/UI: PEM/DER/Android `<subject_hash_old>.0` (`/api/ca/export?format=`) and copyable Frida SSL-pinning bypass snippet (`/api/ca/frida-snippet`). Append-only SHA-256 hash-chained engagement audit log (`backend/audit_log.py`, `EngagementAuditLog`, `/api/audit/log`, `/api/audit/log/verify`, Audit Log UI tab; per-process lock + `BEGIN IMMEDIATE` write transaction, UTC timestamps) and portable Project Bundle export/import (`backend/project_bundle.py`, `/api/projects/{name}/bundle/export`, `/api/projects/bundle/import`; imported evidence paths are confined to the project's `evidence/` directory and missing strict-scope flags default fail-closed).
-- **P3 frontend structure**: zero-build modules under `frontend/js/` (`core/api.js`, `core/store.js`, `views/{proxy,findings,vault,repeater,fuzzer,campaigns,scope,audit,settings}.js`, `modals/{wizard,hitl,auth}.js`, `agent_controls.js`). Sidebar is an empty `#proxsynth-nav-rail` mount populated by `store.js` (no legacy 14-item static nav flash), consolidated into 8 workspaces with nested sub-tabs (Traffic & Intercept, Manual Testing, Findings, Attack Surface, Autonomous Ops, Auth & OAST, Audit & Compliance, Scope & Settings), hash deep links and `Alt+Shift+1..8` switching. Multi-Domain Console mounts inline inside the Attack Surface workspace (`#domainsWorkspaceMount`, no floating launcher; explicit `openModal()` overlay only), bound to `selectedProject`, auto-refreshing on project change and WS telemetry, styled with `--ds-*` tokens. Legacy palette utilities remapped to `--ds-*` tokens in `design-system.css` (shell aside/header/update pill/export dropdown use `ds-card`/`ds-btn`/`ds-pill`/`ds-bg-*`/`ds-border-line`); glows limited to active LIVE states; WCAG baseline (focus-visible, skip link, tabular-nums, reduced-motion) preserved.
-- **Known limits**: forward proxy is still HTTP/1.1 internally (no full HTTP/2/gRPC length-prefixed framing or HTTP/2 trailers; gRPC is tagged and `grpc-*` headers preserved); WS interception hook is programmatic (no visual frame-rewrite rule editor); Project Bundle is JSON (not zipped); legacy Alpine core remains inline in `index.html` while new views/modals live in the zero-build modules.
-- **Review follow-up hardening**: HITL approvals are SHA-256 action-fingerprinted, TTL-bound and single-use (`CONSUMED`) for state-changing OT/AD actions; bundle import rejects/clears absolute, drive, UNC, `..` and outside-evidence paths and fails closed on missing strict flags; `verify_evidence` confines reads to `EVIDENCE_ROOT`; decrypted mTLS keys exist only in a short-lived temp directory (wiped/deleted immediately) and stale `.proxsynth_ca/mtls/` files are purged on startup; audit log writes are lock-serialized with `BEGIN IMMEDIATE` transactions and UTC timestamps; the dashboard shell uses the empty `#proxsynth-nav-rail` mount, inline-first Multi-Domain Console, token-migrated colors and BOM/mojibake-free JS modules.
+### Security Hardening & Pentester UX Workbench
+- **Air-gapped UI & API Auth:** All frontend assets (`alpinejs@3.13.5`, `lucide@0.468.0`, local fonts) are vendored under `frontend/vendor/` with zero external CDN requests and **zero `innerHTML` sinks** across `frontend/js/`. `frontend/js/core/api.js` injects `X-Proxsynth-Key` on same-origin calls and appends `?api_key=` only for WebSockets.
+- **Fail-closed Scope & HITL Gate:** New projects and imported bundles default to `strict_mode=true` / `lab_permissive=false`. High-risk operations (`ot_write`, `modbus_write`, `ad_acl_write`, destructive CLI) pause at the header-mounted **HITL Approval Queue** (Pending + History tabs) with SHA-256 action fingerprinting, 600s TTL, and single-use `CONSUMED` enforcement.
+- **Pentester Proxy & Triage Ergonomics:** Docked split-pane Proxy Inspector (`bottom` / `right` / `modal-expanded`) with keyboard navigation, persisted 1-click **Hide Static Assets** toggle, DOM-safe JSON syntax highlighting, inline JWT/Base64/URL decoder, **Side-by-Side LCS Response Diff** (Repeater & BOLA Matrix), **WebSocket Frames Viewer** with server-side search, **Swissky Payload Vault** (280 vectors with `§PAYLOAD§` fuzzer markers), and **1-Click Promote to Finding** across Proxy, Repeater, and WebSockets (enforcing same-project `log_id` isolation).
+- **Protocols, CA/mTLS & Governance:** Forward proxy supports `ws://`/`wss://` WebSocket MITM relay, chunked SSE pass-through, gRPC tagging, dynamic Root CA + Frida presets (`127.0.0.1`, `10.0.2.2` AVD, LAN IP), encrypted per-project mTLS loaded via zero-overwritten ephemeral temp files, SHA-256 hash-chained `EngagementAuditLog`, and **Portable Project Bundles (`.json` and `.zip` + verified evidence)** with chunked upload limits, Zip Slip/symlink/zip-bomb rejection, and SHA-256 verification.
+- **Modular 8-Workspace Navigation:** Consolidated into 8 workspaces (`Alt+Shift+1..8`) with shared UI core (`frontend/js/core/ui.js`), non-blocking `confirmDialog`, `GLOBAL SCOPE` warning banner, and inline Multi-Domain Console.
+- **Known limits:** Forward proxy uses HTTP/1.1 internally (gRPC is tagged and `grpc-*` headers preserved without full HTTP/2 framing/trailers); WebSocket frame interception is programmatic (`register_ws_interceptor()`) without a visual rewrite rule editor; legacy Alpine state remains in `index.html` while views/modals live in zero-build ES5-safe modules.
 
 ### Platform infrastructure
 - **Evidence store** (`backend/evidence_store.py`): `EvidenceRecord` (sha256, kind, platform, path, summary), `ProtocolExchange` (raw request/response for SMB/LDAP/Kerberos/Modbus/…), retention/prune (`backend/evidence_retention.py`).
@@ -234,10 +238,10 @@ Selected endpoints:
 - `POST /api/engagements/upload?project=&filename=&platform=` — upload APK/IPA/firmware/PCAP to evidence store.
 - `GET /api/engagements/{campaign_id}/domain-summary`, `GET /api/domains/summary`, `GET /api/domains/sarif`
 - `GET /api/engagements/{campaign_id}/report/sarif|markdown`, `GET /api/findings`, `GET /api/stats`, `GET /api/findings/{id}/nuclei`
-- Findings/triage: `POST /api/findings/manual`, `PATCH|DELETE /api/findings/{id}`, `GET /api/findings/export?format=sarif|markdown|nuclei`, `GET /api/evidence/screenshot/{file}`
-- Engagement scope: `GET|PUT /api/projects/{name}/engagement-scope`; mTLS: `GET|PUT /api/projects/{name}/mtls`; CA: `GET /api/ca/export?format=pem|der|android`, `GET /api/ca/frida-snippet`
-- HITL: `GET|POST /api/hitl/approvals`, `POST /api/hitl/approvals/{request_id}/decide`; agent controls: `POST /api/engagements/{id}/pause|resume|cancel|steer`, `POST /api/commands/kill`
-- Protocols/audit/bundle: `GET|POST /api/ws-frames`, `GET /api/audit/log?project=`, `POST /api/audit/log/verify?project=`, `GET /api/projects/{name}/bundle/export`, `POST /api/projects/bundle/import`, `GET /api/vault/payloads`
+- Findings/triage: `POST /api/findings/manual` (same-project `log_id` enforced), `PATCH|DELETE /api/findings/{id}`, `GET /api/findings/export?format=sarif|markdown|nuclei`, `GET /api/evidence/screenshot/{file}`
+- Engagement scope: `GET|PUT /api/projects/{name}/engagement-scope`; mTLS: `GET|PUT /api/projects/{name}/mtls`; CA: `GET /api/ca/export?format=pem|der|android`, `GET /api/ca/frida-snippet?host=&port=`
+- HITL & agent controls: `GET|POST /api/hitl/approvals`, `POST /api/hitl/approvals/{request_id}/decide`, `POST /api/engagements/{id}/pause|resume|cancel|steer`, `POST /api/commands/kill`
+- Protocols, audit & portable bundles: `GET|POST /api/ws-frames`, `GET /api/audit/log?project=`, `POST /api/audit/log/verify?project=`, `GET /api/projects/{name}/bundle/export?format=json|zip`, `POST /api/projects/bundle/import`, `POST /api/projects/bundle/import-zip`, `GET /api/vault/payloads`
 - `GET /api/evidence/{evidence_id}`, `POST /api/evidence/prune`
 - `GET /api/tools/capabilities`, `GET /api/tools/versions`, `GET /api/worker/status`
 - Web UI, projects, scope, traffic, repeater, intercept, OAST, payload vault, sessions, campaigns, audit/report endpoints.
@@ -273,6 +277,8 @@ Runtime config is environment-driven (`.env`, loaded by runners). Core variables
 | `PROXSYNTH_AD_LIVE_WRITE` | `1` enables controlled ACL LDAP write verification |
 | `PROXSYNTH_EVIDENCE_DIR`, `PROXSYNTH_EVIDENCE_MAX_MB` | Evidence root / max blob size |
 | `PROXSYNTH_EVIDENCE_MAX_AGE_DAYS`, `PROXSYNTH_EVIDENCE_MAX_TOTAL_MB` | Retention limits |
+| `PROXSYNTH_BUNDLE_ZIP_MAX_MB`, `PROXSYNTH_BUNDLE_ZIP_MAX_UNCOMPRESSED_MB` | `.zip` bundle compressed (50 MB) and extracted (150 MB) caps |
+| `PROXSYNTH_BUNDLE_ZIP_MAX_ENTRIES`, `PROXSYNTH_BUNDLE_ZIP_MAX_RATIO` | `.zip` entry cap (500) and zip-bomb ratio guard (200x) |
 | `PROXSYNTH_DEBUG` | Verbose stderr diagnostics |
 | `ADB_SERVER_SOCKET` | Host adb server for containerized dynamic mobile |
 
@@ -281,9 +287,9 @@ Runtime config is environment-driven (`.env`, loaded by runners). Core variables
 ## Testing & CI/CD
 
 ```bash
-# Full offline suite (324 tests; live worker tests skip unless PROXSYNTH_LIVE=1)
+# Full offline suite (346 tests; live worker tests skip unless PROXSYNTH_LIVE=1)
 .\venv\Scripts\python.exe -m unittest discover -s tests
-# Remediation hardening tests (P0-P3): strict scope/HITL/audit/bundle/WS/SSE/gRPC/mTLS/UI static
+# Remediation hardening & UX guard tests: strict scope/HITL/audit/zip-bundle/WS/SSE/gRPC/mTLS/UI static
 .\venv\Scripts\python.exe -m unittest tests.test_remediation_hardening -v
 
 # Acceptance gate & hexagon TDD scripts (run in CI/release)
@@ -325,11 +331,13 @@ mcp_core/
 frontend/
   index.html (loads zero-build modules), vendor/ (pinned alpine/lucide/local fonts)
   js/domains.js (native Multi-Domain Console workspace), js/attack_surface.js, ...
-  js/core/{api.js,store.js}, js/views/{proxy,findings,vault,repeater,fuzzer,campaigns,scope,audit,settings}.js
-  js/modals/{wizard,hitl,auth}.js, js/agent_controls.js
+  js/core/{api.js,store.js,ui.js}, js/views/{proxy,websockets,findings,vault,repeater,fuzzer,campaigns,scope,audit,settings}.js
+  js/modals/{wizard,hitl,auth}.js, js/agent_controls.js, js/components/harness-token-monitor.js
+docs/
+  WORKFLOW.md (end-to-end architecture, Mermaid flowcharts & workspace guide), PRD_COMPLIANCE.md
 docker/
   docker-compose.yml (zero-rebuild stock Kali), kali-worker.Dockerfile, versions.lock
-tests/ (324 unit/integration tests + live/), tests/fixtures data inline
+tests/ (346 unit/integration tests + live/), tests/fixtures data inline
 scripts/self_test.py, test_cognitive_hexagon.py
 ```
 

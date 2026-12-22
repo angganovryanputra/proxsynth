@@ -4,6 +4,14 @@
 (function () {
   if (window.proxsynthWizard) return;
 
+  // Shared UI core (core/ui.js) — consume proxsynthUi instead of duplicating boilerplate.
+  function api(path, opts) { return window.proxsynthUi.api(path, opts); }
+  function getApp() { return window.proxsynthUi.getApp(); }
+  function currentProject() { return window.proxsynthUi.concreteProject(); }
+  function el(tag, attrs, children) { return window.proxsynthUi.el(tag, attrs, children); }
+  function clear(n) { return window.proxsynthUi.clear(n); }
+  function toast(title, message, type) { return window.proxsynthUi.toast(title, message, type); }
+
   var state = {
     open: false,
     step: 1,
@@ -35,42 +43,6 @@
   };
   var root = null;
 
-  function api(path, opts) {
-    if (window.proxsynthApi && window.proxsynthApi.apiFetch) return window.proxsynthApi.apiFetch(path, opts);
-    return fetch(path, opts);
-  }
-  function getApp() {
-    try { if (window.Alpine && Alpine.$data) return Alpine.$data(document.querySelector("[x-data]")); } catch (e) { }
-    return null;
-  }
-  function currentProject() {
-    var app = getApp();
-    var p = app ? app.selectedProject : "default";
-    return (!p || p === "ALL") ? "default" : p;
-  }
-  function el(tag, attrs, children) {
-    var node = document.createElement(tag);
-    Object.keys(attrs || {}).forEach(function (k) {
-      if (k === "class") node.className = attrs[k];
-      else if (k === "text") node.textContent = attrs[k];
-      else if (k === "style" && typeof attrs[k] === "object") Object.assign(node.style, attrs[k]);
-      else if (k.indexOf("on") === 0 && typeof attrs[k] === "function") node.addEventListener(k.slice(2), attrs[k]);
-      else if (k === "disabled" || k === "checked") node[k] = !!attrs[k];
-      else if (k === "value") node.value = attrs[k];
-      else if (attrs[k] !== null && attrs[k] !== undefined) node.setAttribute(k, attrs[k]);
-    });
-    (children || []).forEach(function (c) {
-      if (c === null || c === undefined) return;
-      if (typeof c === "string" || typeof c === "number") node.appendChild(document.createTextNode(String(c)));
-      else node.appendChild(c);
-    });
-    return node;
-  }
-  function clear(n) { while (n.firstChild) n.removeChild(n.firstChild); }
-  function toast(title, message, type) {
-    var app = getApp();
-    if (app && typeof app.showToast === "function") app.showToast({ title: title, message: message, type: type || "info" });
-  }
   function inp(style) {
     return Object.assign({
       width: "100%", boxSizing: "border-box", background: "var(--ds-sunken)", color: "var(--ds-ink)",
@@ -292,6 +264,41 @@
     });
   }
 
+  function quickBlankProject() {
+    var name = String(state.data.name || "").trim().toLowerCase();
+    if (!name) { state.error = "Enter a project name above first (or use the full 4-step wizard)."; render(); return; }
+    if (!/^[a-z0-9][a-z0-9._-]*$/.test(name)) { state.error = "Project name may only contain lowercase letters, digits, dots, dashes and underscores."; render(); return; }
+    state.saving = true; state.error = "";
+    render();
+    api("/api/projects", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: name, description: state.data.description || "", strict_mode: true, lab_permissive: false }),
+    }).then(function (res) {
+      if (!res.ok) return res.text().then(function (t) { throw new Error(t || ("HTTP " + res.status)); });
+      return res.json();
+    }).then(function () {
+      return api("/api/projects/active", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ project: name, agent_id: "primary_agent" }),
+      }).catch(function () { return null; });
+    }).then(function () {
+      state.saving = false;
+      var app = getApp();
+      if (app) {
+        app.selectedProject = name;
+        if (typeof app.fetchProjects === "function") app.fetchProjects();
+        if (typeof app.onProjectChange === "function") app.onProjectChange();
+        if (typeof app.fetchScopeConfig === "function") app.fetchScopeConfig();
+      }
+      close();
+      toast("Blank Project Created", "Project '" + name + "' created with strict fail-closed scope (strict_mode=true).", "success");
+    }).catch(function (e) {
+      state.saving = false;
+      state.error = "Quick blank project failed: " + (e && e.message ? e.message : e);
+      render();
+    });
+  }
+
   function render() {
     if (!state.open) return;
     if (!root) {
@@ -354,6 +361,16 @@
       plat.value = d.platform || "auto";
       plat.addEventListener("change", function () { d.platform = plat.value; });
       body.appendChild(field("Platform", plat));
+      // Escape hatch for operators who only need an empty project: still fail-closed strict.
+      var quickRow = el("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", marginTop: "10px", paddingTop: "8px", borderTop: "1px solid var(--ds-line)" } });
+      quickRow.appendChild(el("span", { style: { fontSize: "10px", color: "var(--ds-ink-mute)" }, text: "Only need an empty workspace? Strict fail-closed scope is still applied." }));
+      quickRow.appendChild(el("button", {
+        type: "button", class: "ds-btn", style: { fontSize: "10px", padding: "4px 8px" }, disabled: state.saving,
+        text: state.saving ? "Working…" : "Quick Blank Project (strict)",
+        title: "Create a bare project with fail-closed strict_mode=true and lab_permissive=false",
+        onclick: quickBlankProject,
+      }));
+      body.appendChild(quickRow);
     } else if (state.step === 2) {
       var strictRow = el("div", { style: { padding: "10px", borderRadius: "8px", border: "1px solid var(--ds-line)", background: "var(--ds-void)", marginBottom: "10px" } });
       var strictChk = el("input", { type: "checkbox" });

@@ -3,6 +3,14 @@
 (function () {
   if (window.proxsynthFindings) return;
 
+  // Shared UI core (core/ui.js) — consume proxsynthUi instead of duplicating boilerplate.
+  function api(path, opts) { return window.proxsynthUi.api(path, opts); }
+  function getApp() { return window.proxsynthUi.getApp(); }
+  function currentProject() { return window.proxsynthUi.currentProject(); }
+  function el(tag, attrs, children) { return window.proxsynthUi.el(tag, attrs, children); }
+  function clear(n) { return window.proxsynthUi.clear(n); }
+  function badge(text, tone) { return window.proxsynthUi.badge(text, tone); }
+
   var state = {
     findings: [],
     selectedId: null,
@@ -11,70 +19,38 @@
     loading: false,
     error: "",
     manualOpen: false,
+    manualLogId: null,
+    manualProject: "",
+    manualPrefill: null,
+    manualError: "",
     editing: null,
   };
 
-  function api(path, opts) {
-    if (window.proxsynthApi && window.proxsynthApi.apiFetch) return window.proxsynthApi.apiFetch(path, opts);
-    return fetch(path, opts);
+  function ui() { return window.proxsynthUi || null; }
+  function notifyError(title, message) {
+    var u = ui();
+    if (u && typeof u.toast === "function") u.toast(title, message, "error");
   }
 
-  function getApp() {
-    try {
-      if (window.Alpine && Alpine.$data) return Alpine.$data(document.querySelector("[x-data]"));
-    } catch (e) { }
-    return null;
-  }
-
-  function currentProject() {
-    var app = getApp();
-    var p = app ? app.selectedProject : "ALL";
-    return p || "ALL";
-  }
-
-  function el(tag, attrs, children) {
-    var node = document.createElement(tag);
-    Object.keys(attrs || {}).forEach(function (k) {
-      if (k === "class") node.className = attrs[k];
-      else if (k === "text") node.textContent = attrs[k];
-      else if (k === "style" && typeof attrs[k] === "object") Object.assign(node.style, attrs[k]);
-      else if (k.indexOf("on") === 0 && typeof attrs[k] === "function") node.addEventListener(k.slice(2), attrs[k]);
-      else if (k === "disabled") node.disabled = !!attrs[k];
-      else if (k === "checked" || k === "value" || k === "selected") node[k] = attrs[k];
-      else if (attrs[k] !== null && attrs[k] !== undefined) node.setAttribute(k, attrs[k]);
-    });
-    (children || []).forEach(function (c) {
-      if (c === null || c === undefined) return;
-      if (typeof c === "string" || typeof c === "number") node.appendChild(document.createTextNode(String(c)));
-      else node.appendChild(c);
-    });
-    return node;
-  }
-
-  function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); }
-
-  function badge(text, tone) {
-    var colors = {
-      critical: ["var(--ds-confirmed)", "var(--ds-confirmed-wash)"],
-      high: ["var(--ds-confirmed)", "var(--ds-confirmed-wash)"],
-      medium: ["var(--ds-potential)", "var(--ds-potential-wash)"],
-      low: ["var(--ds-signal)", "var(--ds-signal-wash)"],
-      info: ["var(--ds-ink-dim)", "var(--ds-overlay)"],
-      verified: ["var(--ds-verified)", "var(--ds-verified-wash)"],
-      danger: ["var(--ds-confirmed)", "var(--ds-confirmed-wash)"],
-      neutral: ["var(--ds-ink-dim)", "var(--ds-overlay)"],
-      agent: ["var(--ds-agent)", "var(--ds-agent-wash)"],
-    };
-    var c = colors[String(tone || text || "").toLowerCase()] || colors.neutral;
-    return el("span", {
-      style: {
-        display: "inline-flex", alignItems: "center", padding: "2px 7px", borderRadius: "5px",
-        fontSize: "10px", fontFamily: "var(--ds-mono)", fontWeight: "700", letterSpacing: "0.03em",
-        color: c[0], background: c[1], border: "1px solid " + c[0], whiteSpace: "nowrap",
-      },
-      text: String(text || ""),
+  function readApiError(res) {
+    return res.text().then(function (raw) {
+      if (!raw) return "HTTP " + res.status;
+      try {
+        var j = JSON.parse(raw);
+        var d = j.detail || j.error || j.message;
+        if (d && typeof d === "object") d = d.message || JSON.stringify(d);
+        return String(d || raw);
+      } catch (e) {
+        return String(raw).slice(0, 300);
+      }
     });
   }
+
+
+
+
+
+
 
   function domainOf(f) {
     if (f.platform) return String(f.platform).toUpperCase();
@@ -148,12 +124,18 @@
   }
 
   function deleteFinding(id) {
-    if (!window.confirm("Delete finding #" + id + "? This cannot be undone.")) return;
-    api("/api/findings/" + id, { method: "DELETE" }).then(function (res) {
-      if (!res.ok) throw new Error("HTTP " + res.status);
-      if (String(state.selectedId) === String(id)) state.selectedId = null;
-      return refresh();
-    }).catch(function (e) { window.alert("Delete failed: " + e.message); });
+    var u = ui();
+    var ask = (u && typeof u.confirmDialog === "function")
+      ? u.confirmDialog({ title: "Delete finding #" + id + "?", message: "This permanently removes the finding. This cannot be undone.", confirmText: "Delete", danger: true })
+      : Promise.resolve(false);
+    ask.then(function (ok) {
+      if (!ok) return;
+      api("/api/findings/" + id, { method: "DELETE" }).then(function (res) {
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        if (String(state.selectedId) === String(id)) state.selectedId = null;
+        return refresh();
+      }).catch(function (e) { notifyError("Delete failed", e.message); });
+    });
   }
 
   function openLog(logId) {
@@ -172,9 +154,71 @@
     window.open(url, "_blank");
   }
 
-  function openManualModal() {
+  function sanitizeExcerpt(text, maxLen) {
+    return String(text === null || text === undefined ? "" : text)
+      .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, " ")
+      .trim()
+      .slice(0, maxLen || 700);
+  }
+
+  function buildEvidenceExcerpt(ctx) {
+    var lines = [];
+    var target = ctx.url || ctx.path || "/";
+    lines.push((String(ctx.method || "HTTP").toUpperCase()) + " " + target);
+    if (ctx.status_code) lines.push("Status: " + ctx.status_code);
+    if (ctx.request_body) lines.push("Request excerpt: " + sanitizeExcerpt(ctx.request_body, 400));
+    if (ctx.response_body) lines.push("Response excerpt: " + sanitizeExcerpt(ctx.response_body, 500));
+    if (ctx.evidence) lines.push(String(ctx.evidence).slice(0, 400));
+    return lines.join("\n").slice(0, 1500);
+  }
+
+  function openManualModal(prefill) {
+    var pf = prefill || {};
+    var a = getApp();
+    var active = a && a.selectedProject ? a.selectedProject : "ALL";
+    var proj = "";
+    if (pf.project && String(pf.project).toUpperCase() !== "ALL") proj = String(pf.project).toLowerCase();
+    else if (active && String(active).toUpperCase() !== "ALL") proj = String(active).toLowerCase();
+    state.manualPrefill = pf;
+    state.manualProject = proj;
+    state.manualLogId = pf.log_id ? Number(pf.log_id) : null;
+    state.manualError = "";
     state.manualOpen = true;
     render();
+  }
+
+  function openManualWithContext(ctx) {
+    ctx = ctx || {};
+    var method = String(ctx.method || "GET").toUpperCase();
+    var pathPart = ctx.path || "";
+    if (!pathPart && ctx.url) {
+      try {
+        var u = new URL(ctx.url);
+        pathPart = u.pathname + (u.search || "");
+      } catch (e) { pathPart = String(ctx.url); }
+    }
+    if (!pathPart) pathPart = "/";
+    var prefill = {
+      project: (ctx.project && String(ctx.project).toUpperCase() !== "ALL") ? ctx.project : "",
+      log_id: ctx.log_id || null,
+      platform: ctx.platform || "WEB",
+      severity: ctx.severity || "MEDIUM",
+      category: ctx.category || "MANUAL",
+      title: ctx.title || ("Manual Finding on " + method + " " + pathPart).slice(0, 200),
+      description: ctx.description || ("Manually promoted from " + (ctx.source || "traffic") + (ctx.url ? " for " + ctx.url : "")),
+      remediation: ctx.remediation || "",
+      evidence_text: ctx.evidence || buildEvidenceExcerpt(ctx),
+      control_ref: ctx.control_ref || "",
+    };
+    var a = getApp();
+    if (a && a.currentAppTab !== "findings") {
+      // Promote can be triggered from Proxy Inspector / Repeater; switch to Findings first
+      // so the manual finding modal mounts inside #findingsHubMount.
+      a.currentAppTab = "findings";
+      setTimeout(function () { openManualModal(prefill); }, 110);
+    } else {
+      openManualModal(prefill);
+    }
   }
 
   function renderDetail(container) {
@@ -248,7 +292,7 @@
       onclick: function () {
         patchFinding(f.id, { description: descArea.value, remediation: remArea.value }).then(function () {
           var app = getApp(); if (app && app.showToast) app.showToast({ title: "Finding saved", message: "Description & remediation updated.", type: "success" });
-        }).catch(function (e) { window.alert("Save failed: " + e.message); });
+        }).catch(function (e) { notifyError("Save failed", e.message); });
       },
     });
     container.appendChild(descLabel); container.appendChild(descArea);
@@ -267,7 +311,7 @@
       class: "ds-btn", text: "Mark False Positive",
       onclick: function () {
         var reason = (reasonInput.value || "").trim();
-        if (!reason) { window.alert("Enter a false-positive reason first."); return; }
+        if (!reason) { notifyError("Reason required", "Enter a false-positive reason first."); return; }
         patchFinding(f.id, { verification_status: "FALSE_POSITIVE", reason: reason });
       },
     }));
@@ -315,7 +359,7 @@
     header.appendChild(search);
 
     header.appendChild(el("button", { class: "ds-btn", text: "Refresh", onclick: refresh }));
-    header.appendChild(el("button", { class: "ds-btn ds-btn--primary", text: "+ Manual Finding", onclick: openManualModal }));
+    header.appendChild(el("button", { class: "ds-btn ds-btn--primary", text: "+ Manual Finding", onclick: function () { openManualModal(); } }));
     wrap.appendChild(header);
 
     // Bulk action bar
@@ -331,7 +375,7 @@
         var target = bulkStatus.value;
         Promise.all(ids.map(function (id) { return patchFinding(id, { verification_status: target }); }))
           .then(function () { var app = getApp(); if (app && app.showToast) app.showToast({ title: "Bulk triage", message: ids.length + " finding(s) updated to " + target, type: "success" }); })
-          .catch(function (e) { window.alert("Bulk update failed: " + e.message); });
+          .catch(function (e) { notifyError("Bulk update failed", e.message); });
       },
     }));
     bulk.appendChild(el("span", { style: { flex: "1" } }));
@@ -403,51 +447,98 @@
 
     // Manual finding modal
     if (state.manualOpen) {
+      var pf = state.manualPrefill || {};
+      var app0 = getApp();
+      var projectsList = (app0 && Array.isArray(app0.projects) ? app0.projects.map(function (p) { return p && p.name ? String(p.name).toLowerCase() : ""; }) : [])
+        .filter(function (n) { return n && n !== "all"; });
+      if (!projectsList.length) projectsList = ["default"];
+      if (state.manualProject && projectsList.indexOf(state.manualProject) === -1) projectsList.unshift(state.manualProject);
+      if (pf.project && String(pf.project).toUpperCase() !== "ALL" && projectsList.indexOf(String(pf.project).toLowerCase()) === -1) projectsList.unshift(String(pf.project).toLowerCase());
+
       var overlay = el("div", { style: { position: "fixed", inset: "0", zIndex: "10030", background: "rgba(0,0,0,0.75)", display: "flex", alignItems: "center", justifyContent: "center", padding: "16px" } });
-      var card = el("div", { style: { width: "min(520px, 96vw)", maxHeight: "90vh", overflowY: "auto", background: "var(--ds-raised)", border: "1px solid var(--ds-line-strong)", borderRadius: "12px", padding: "16px", color: "var(--ds-ink)" } });
+      var card = el("div", { class: "ds-card", style: { width: "min(540px, 96vw)", maxHeight: "90vh", overflowY: "auto", background: "var(--ds-raised)", border: "1px solid var(--ds-line-strong)", borderRadius: "12px", padding: "16px", color: "var(--ds-ink)" } });
       card.appendChild(el("h3", { style: { margin: "0 0 10px", fontSize: "14px" }, text: "Add Manual Finding (MANUAL_OPERATOR)" }));
+
+      if (String(currentProject()).toUpperCase() === "ALL" || !state.manualProject) {
+        card.appendChild(el("div", { class: "ds-banner ds-banner--warn", style: { marginBottom: "8px", padding: "6px 8px", borderRadius: "6px", fontSize: "11px" }, text: "Global scope (ALL PROJECTS) is active — choose the target project for this finding. Findings are never written to ALL." }));
+      }
+      if (state.manualLogId) {
+        card.appendChild(el("div", { style: { marginBottom: "8px" }, text: "Linked HttpLog: #" + state.manualLogId }));
+      }
+      if (state.manualError) {
+        card.appendChild(el("div", { class: "ds-banner ds-banner--error", style: { marginBottom: "8px", padding: "6px 8px", borderRadius: "6px", fontSize: "11px" }, text: state.manualError }));
+      }
+
       function field(label, node) {
         card.appendChild(el("div", { style: { fontSize: "10px", textTransform: "uppercase", color: "var(--ds-ink-mute)", margin: "8px 0 3px" }, text: label }));
         card.appendChild(node);
         return node;
       }
+
+      var inProject = field("Target Project (required)", el("select", { style: inputStyle() }));
+      if (!state.manualProject) inProject.appendChild(el("option", { value: "", text: "Select project..." }));
+      projectsList.forEach(function (name) { inProject.appendChild(el("option", { value: name, text: name })); });
+      inProject.value = state.manualProject || "";
+      inProject.addEventListener("change", function () { state.manualProject = inProject.value; });
+
       var inTitle = field("Title", el("input", { style: inputStyle() }));
+      inTitle.value = pf.title || "";
       var inSev = field("Severity", el("select", { style: inputStyle() }));
       ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"].forEach(function (s) { inSev.appendChild(el("option", { value: s, text: s })); });
-      inSev.value = "MEDIUM";
+      inSev.value = pf.severity || "MEDIUM";
       var inPlatform = field("Domain / Platform", el("select", { style: inputStyle() }));
       ["WEB", "NETWORK", "AD", "MOBILE", "FIRMWARE", "OT"].forEach(function (s) { inPlatform.appendChild(el("option", { value: s, text: s })); });
+      inPlatform.value = pf.platform || "WEB";
       var inCategory = field("Category", el("input", { style: inputStyle() }));
-      inCategory.value = "MANUAL";
+      inCategory.value = pf.category || "MANUAL";
       var inDesc = field("Description", el("textarea", { rows: "3", style: inputStyle() }));
+      inDesc.value = pf.description || "";
       var inRem = field("Remediation", el("textarea", { rows: "3", style: inputStyle() }));
-      var inEv = field("Evidence", el("textarea", { rows: "3", style: inputStyle() }));
+      inRem.value = pf.remediation || "";
+      var inEv = field("Evidence", el("textarea", { rows: "5", style: inputStyle() }));
+      inEv.value = pf.evidence_text || pf.evidence || "";
       var inCtrl = field("Control Ref / MITRE ATLAS / CWE", el("input", { style: inputStyle() }));
+      inCtrl.value = pf.control_ref || "";
+
       var row = el("div", { style: { display: "flex", justifyContent: "flex-end", gap: "8px", marginTop: "12px" } });
-      row.appendChild(el("button", { class: "ds-btn", text: "Cancel", onclick: function () { state.manualOpen = false; render(); } }));
+      row.appendChild(el("button", {
+        class: "ds-btn", text: "Cancel", onclick: function () {
+          state.manualOpen = false; state.manualPrefill = null; state.manualLogId = null; state.manualError = ""; render();
+        },
+      }));
       row.appendChild(el("button", {
         class: "ds-btn ds-btn--primary", text: "Create Finding",
         onclick: function () {
-          if (!inTitle.value.trim()) { window.alert("Title is required."); return; }
+          var title = String(inTitle.value || "").trim();
+          var project = String(state.manualProject || inProject.value || "").trim().toLowerCase();
+          if (!title) { state.manualError = "Title is required."; render(); return; }
+          if (!project || project === "all") { state.manualError = "Select a concrete target project (ALL is not a writable project)."; render(); return; }
+          state.manualError = "";
           api("/api/findings/manual", {
             method: "POST", headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
-              project: currentProject() === "ALL" ? "default" : currentProject(),
-              title: inTitle.value.trim(), severity: inSev.value, platform: inPlatform.value,
-              category: inCategory.value.trim() || "MANUAL",
+              project: project,
+              log_id: state.manualLogId || null,
+              title: title, severity: inSev.value, platform: inPlatform.value,
+              category: String(inCategory.value || "").trim() || "MANUAL",
               description: inDesc.value, remediation: inRem.value, evidence_text: inEv.value,
               control_ref: inCtrl.value,
             }),
           }).then(function (res) {
-            if (!res.ok) throw new Error("HTTP " + res.status);
-            state.manualOpen = false;
+            if (!res.ok) return readApiError(res).then(function (msg) { throw new Error(msg); });
+            return res.json();
+          }).then(function () {
+            state.manualOpen = false; state.manualPrefill = null; state.manualLogId = null; state.manualError = "";
+            if (window.proxsynthUi && window.proxsynthUi.toast) window.proxsynthUi.toast("Finding created", "Manual finding saved.", "success");
             return refresh();
-          }).catch(function (e) { window.alert("Create failed: " + e.message); });
+          }).catch(function (e) { state.manualError = "Create failed: " + e.message; render(); });
         },
       }));
       card.appendChild(row);
       overlay.appendChild(card);
-      overlay.addEventListener("click", function (ev) { if (ev.target === overlay) { state.manualOpen = false; render(); } });
+      overlay.addEventListener("click", function (ev) {
+        if (ev.target === overlay) { state.manualOpen = false; state.manualPrefill = null; state.manualLogId = null; state.manualError = ""; render(); }
+      });
       wrap.appendChild(overlay);
     }
   }
@@ -466,7 +557,7 @@
     };
   }
 
-  window.proxsynthFindings = { refresh: refresh, open: function () { var app = getApp(); if (app) app.currentAppTab = "findings"; refresh(); }, state: state };
+  window.proxsynthFindings = { refresh: refresh, open: function () { var app = getApp(); if (app) app.currentAppTab = "findings"; refresh(); }, openManualModal: openManualModal, openManualWithContext: openManualWithContext, state: state };
   window.addEventListener("proxsynth-ws-message", function (ev) {
     var msg = ev.detail || {};
     if (msg.type === "FINDING_CREATED" || msg.type === "FINDING_UPDATED" || msg.type === "FINDING_DELETED") {

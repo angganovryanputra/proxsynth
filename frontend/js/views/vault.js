@@ -3,6 +3,15 @@
 (function () {
   if (window.proxsynthVault) return;
 
+  // Shared UI core (core/ui.js) — consume proxsynthUi instead of duplicating boilerplate.
+  function api(path, opts) { return window.proxsynthUi.api(path, opts); }
+  function getApp() { return window.proxsynthUi.getApp(); }
+  function currentProject() { return window.proxsynthUi.concreteProject(); }
+  function el(tag, attrs, children) { return window.proxsynthUi.el(tag, attrs, children); }
+  function clear(n) { return window.proxsynthUi.clear(n); }
+  function toast(title, message, type) { return window.proxsynthUi.toast(title, message, type); }
+  function copyText(text) { return window.proxsynthUi.copyText(text); }
+
   var state = {
     payloads: [],
     categories: [],
@@ -17,46 +26,6 @@
     seeded: false,
   };
 
-  function api(path, opts) {
-    if (window.proxsynthApi && window.proxsynthApi.apiFetch) return window.proxsynthApi.apiFetch(path, opts);
-    return fetch(path, opts);
-  }
-  function getApp() {
-    try { if (window.Alpine && Alpine.$data) return Alpine.$data(document.querySelector("[x-data]")); } catch (e) { }
-    return null;
-  }
-  function currentProject() {
-    var app = getApp();
-    var p = app ? app.selectedProject : "default";
-    return (!p || p === "ALL") ? "default" : p;
-  }
-  function el(tag, attrs, children) {
-    var node = document.createElement(tag);
-    Object.keys(attrs || {}).forEach(function (k) {
-      if (k === "class") node.className = attrs[k];
-      else if (k === "text") node.textContent = attrs[k];
-      else if (k === "style" && typeof attrs[k] === "object") Object.assign(node.style, attrs[k]);
-      else if (k.indexOf("on") === 0 && typeof attrs[k] === "function") node.addEventListener(k.slice(2), attrs[k]);
-      else if (attrs[k] !== null && attrs[k] !== undefined) node.setAttribute(k, attrs[k]);
-    });
-    (children || []).forEach(function (c) {
-      if (c === null || c === undefined) return;
-      if (typeof c === "string" || typeof c === "number") node.appendChild(document.createTextNode(String(c)));
-      else node.appendChild(c);
-    });
-    return node;
-  }
-  function clear(n) { while (n.firstChild) n.removeChild(n.firstChild); }
-  function toast(title, message, type) {
-    var app = getApp();
-    if (app && typeof app.showToast === "function") app.showToast({ title: title, message: message, type: type || "info" });
-    else if (type === "error") window.alert(title + ": " + message);
-  }
-  function copyText(text) {
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(function () { toast("Copied", "Payload copied to clipboard.", "success"); }).catch(function () { fallbackCopy(text); });
-    } else fallbackCopy(text);
-  }
   function fallbackCopy(text) {
     var ta = document.createElement("textarea");
     ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
@@ -120,16 +89,24 @@
 
   function refresh() { state.seeded = false; return fetchPayloads(); }
 
+  var FUZZ_MARKER = "\u00a7PAYLOAD\u00a7";
+
+  function ensureFuzzerMarker(url) {
+    var targetUrl = String(url || "").trim();
+    if (!targetUrl) return "https://target.local/search?q=" + FUZZ_MARKER;
+    // Already contains a §...§ marker pair (or our explicit §PAYLOAD§ marker).
+    if (targetUrl.indexOf(FUZZ_MARKER) !== -1) return targetUrl;
+    var first = targetUrl.indexOf("\u00a7");
+    if (first !== -1 && targetUrl.indexOf("\u00a7", first + 1) !== -1) return targetUrl;
+    if (targetUrl.indexOf("=") !== -1) return targetUrl.replace(/=([^&]+)/, "=" + FUZZ_MARKER);
+    return targetUrl + (targetUrl.indexOf("?") !== -1 ? "&" : "?") + "q=" + FUZZ_MARKER;
+  }
+
   function sendToFuzzer(p) {
     var app = getApp();
     if (!app) return;
     var payload = p.payload || "";
-    var targetUrl = app.fuzzerForm && app.fuzzerForm.url ? app.fuzzerForm.url : "";
-    if (!targetUrl) targetUrl = "https://target.local/search?q=A1A";
-    if (targetUrl.indexOf("A1A") === -1) {
-      if (targetUrl.indexOf("=") !== -1) targetUrl = targetUrl.replace(/=([^&]+)/, "=A1A");
-      else targetUrl += (targetUrl.indexOf("?") !== -1 ? "&" : "?") + "q=A1A";
-    }
+    var targetUrl = ensureFuzzerMarker(app.fuzzerForm && app.fuzzerForm.url ? app.fuzzerForm.url : "");
     app.fuzzerForm.url = targetUrl;
     app.fuzzerForm.category = "custom";
     app.fuzzerForm.payloadsRaw = payload;
@@ -180,6 +157,11 @@
     if (!mount) return;
     clear(mount);
     var wrap = el("div", { style: { display: "flex", flexDirection: "column", height: "100%", background: "var(--ds-void)", color: "var(--ds-ink)", fontFamily: "var(--ds-mono)" } });
+    if (window.proxsynthUi && window.proxsynthUi.isGlobalProject()) {
+      var bannerHost = el("div");
+      window.proxsynthUi.renderAllProjectBanner(bannerHost);
+      wrap.appendChild(bannerHost);
+    }
 
     var head = el("div", { style: { display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px", padding: "10px 12px", borderBottom: "1px solid var(--ds-line)", background: "var(--ds-raised)" } });
     head.appendChild(el("div", { style: { fontSize: "13px", fontWeight: "700" }, text: "Swissky Payload Vault" }));
@@ -305,5 +287,8 @@
   }
 
   window.proxsynthVault = { refresh: refresh, open: function () { var app = getApp(); if (app) app.currentAppTab = "payload_vault"; refresh(); }, state: state };
+  window.addEventListener("proxsynth-project-changed", function () {
+    if (document.getElementById("payloadVaultMount")) render();
+  });
   document.addEventListener("DOMContentLoaded", function () { setTimeout(function () { if (document.getElementById("payloadVaultMount")) refresh(); }, 900); });
 })();
