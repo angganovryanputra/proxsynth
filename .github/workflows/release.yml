@@ -37,6 +37,9 @@ jobs:
           pip install -r requirements.txt
 
       - name: Run Test Verification Gate
+        env:
+          PROXSYNTH_TOOL_PROVIDER: mock
+          PROXSYNTH_LIVE: "0"
         run: |
           python -m unittest discover -s tests
           python scripts/self_test.py
@@ -52,7 +55,7 @@ jobs:
           ARCHIVE_NAME="proxsynth-${TAG}"
           echo "Packaging ${ARCHIVE_NAME}..."
 
-          # Create distribution zip excluding venv, git, local databases, and temporary files
+          # Create distribution zip excluding venv, git, local databases, evidence, and temporary files
           zip -r "${ARCHIVE_NAME}.zip" . \
             -x "*.git*" \
             -x "*venv*" \
@@ -62,10 +65,13 @@ jobs:
             -x "*.proxsynth_ca*" \
             -x "*.har" \
             -x "*.sarif" \
-            -x "*test-results*"
+            -x "*test-results*" \
+            -x "evidence/*" \
+            -x "docker/state/*"
 
           tar --exclude='.git' --exclude='venv' --exclude='__pycache__' \
               --exclude='proxsynth.db' --exclude='.proxsynth_ca' \
+              --exclude='evidence' --exclude='docker/state' \
               -czvf "${ARCHIVE_NAME}.tar.gz" .
 
           ls -lh "${ARCHIVE_NAME}.zip" "${ARCHIVE_NAME}.tar.gz"

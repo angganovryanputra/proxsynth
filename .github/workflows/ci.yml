@@ -88,9 +88,12 @@ jobs:
           print(f"[+] Frontend JS syntax gate passed ({len(blocks)} inline script blocks + external JS files).")
           EOF
 
-      - name: Execute Full Unit Test Suite (59 Tests)
+      - name: Execute Full Unit Test Suite
+        env:
+          PROXSYNTH_TOOL_PROVIDER: mock
+          PROXSYNTH_LIVE: "0"
         run: |
-          python -m unittest discover -s tests -v
+          python -m unittest discover -s tests
 
       - name: Execute Acceptance Gate Self-Test
         run: |

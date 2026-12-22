@@ -1850,6 +1850,19 @@ async def execute_command_api(data: ExecuteCommandRequest, db: Session = Depends
         if re.search(pat, cmd_clean, re.IGNORECASE):
             raise HTTPException(status_code=403, detail=f"Command blocked by Proxsynth Safe-Mode guardrail: matches dangerous pattern '{pat}'")
 
+    # EngagementScope guard (allows opt-out via PROXSYNTH_CLI_SCOPE_ENFORCE=0)
+    try:
+        from mcp_core.tools.report import _cli_scope_block as _cli_scope_block_fn
+        _scope_block = _cli_scope_block_fn(proj, cmd_clean)
+    except Exception:
+        _scope_block = None
+    if _scope_block:
+        raise HTTPException(
+            status_code=403,
+            detail=f"Command blocked by Proxsynth Engagement Scope: OUT_OF_SCOPE "
+                   f"({_scope_block.get('reason')}; target={_scope_block.get('target')})",
+        )
+
     proxy_port = int(os.getenv("PROXSYNTH_PROXY_PORT", "8088"))
     try:
         from backend.forward_proxy import ensure_forward_proxy_running

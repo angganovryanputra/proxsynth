@@ -233,8 +233,15 @@ def update_matrix_cell(
                 )
         elif stat_upper == "SKIPPED":
             # SKIPPED is a gap (not concluded) and is retried, but the attempt
-            # counter is still tracked so callers can see how often it was tried.
+            # counter is tracked; repeated skips (missing preconditions/errors)
+            # conclude NOT_APPLICABLE so the loop cannot retry forever.
             attempts = prev_attempts + 1
+            if attempts >= MAX_CELL_ATTEMPTS:
+                final_status = "NOT_APPLICABLE"
+                final_notes = (
+                    f"Retry cap reached ({attempts}/{MAX_CELL_ATTEMPTS}) - concluded NOT_APPLICABLE. "
+                    f"Last skip reason: {notes or prev_blocked_reason or 'preconditions not met'}"
+                )
 
         matrix[cat_upper] = {
             "status": final_status,

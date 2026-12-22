@@ -2091,12 +2091,22 @@ async def autonomous_step_router(
                 unverified_finding.verification_status = "VERIFIED_BY_ORACLE"
                 if unverified_finding.log:
                     unverified_finding.log.flag_status = "CONFIRMED"
+                # The real HTTP gate stamps evidence; when the gate result comes from a
+                # lightweight/mocked verification path ensure the finding is still stamped.
+                if "[ORACLE VERDICT:" not in (unverified_finding.evidence or ""):
+                    ve = verify_res.get("verification_evidence") or verify_res.get("oracle_meta") or ""
+                    stamp = f"[ORACLE VERDICT: {verdict}] {ve}".strip()
+                    unverified_finding.evidence = (f"{(unverified_finding.evidence or '').rstrip()}\n{stamp}").strip()
                 action_summary = f"Executed deterministic verification gate on Finding #{unverified_finding.id} ({unverified_finding.title}) -> CONFIRMED ({oracle_used})."
                 next_guidance = "Finding confirmed by oracle and stamped; call again to continue auditing the remaining surface."
             elif "FALSE_POSITIVE" in str(verdict):
                 unverified_finding.verification_status = "FALSE_POSITIVE"
                 if unverified_finding.log:
                     unverified_finding.log.flag_status = "FALSE_POSITIVE"
+                if "[ORACLE VERDICT:" not in (unverified_finding.evidence or ""):
+                    ve = verify_res.get("verification_evidence") or verify_res.get("oracle_meta") or ""
+                    stamp = f"[ORACLE VERDICT: {verdict}] {ve}".strip()
+                    unverified_finding.evidence = (f"{(unverified_finding.evidence or '').rstrip()}\n{stamp}").strip()
                 action_summary = f"Executed deterministic verification gate on Finding #{unverified_finding.id} ({unverified_finding.title}) -> REJECTED as FALSE_POSITIVE by {oracle_used}. Pruned AI slop."
                 next_guidance = "False-positive candidate pruned; call again to continue auditing the remaining surface."
             else:

@@ -45,6 +45,15 @@ async def _evaluate(project: str, url: str, db, require_observed: bool) -> Tuple
     if clean_project in ("", "all", "*", "any", "global"):
         clean_project = "default"
 
+    # EngagementScope domain guard (allowlists only; permissive when no scope row exists).
+    try:
+        from backend.scope_policy import check as _engagement_scope_check
+        _es = _engagement_scope_check(clean_project, url, "web")
+        if not _es.get("allowed"):
+            return False, _es.get("reason") or "Blocked by EngagementScope policy."
+    except Exception as ex:
+        return False, f"EngagementScope evaluation error: {ex}"
+
     try:
         from backend.intercept_manager import async_check_scope
         allowed, reason = await async_check_scope(clean_project, url, db)

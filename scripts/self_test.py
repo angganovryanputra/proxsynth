@@ -80,12 +80,14 @@ def test_tool_count_and_annotations():
 
 def test_structured_schemas():
     import mcp_core.server as s
-    from mcp_core.tool_meta import STRUCTURED_READ_ONLY_TOOLS
-    print(f"[3/5] Testing outputSchema on {len(STRUCTURED_READ_ONLY_TOOLS)} read-only tools...")
+    from mcp_core.tool_meta import STRUCTURED_READ_ONLY_TOOLS, RETIRED_DUPLICATE_TOOLS
+    exposed_structured = [n for n in STRUCTURED_READ_ONLY_TOOLS if n not in RETIRED_DUPLICATE_TOOLS]
+    print(f"[3/5] Testing outputSchema on {len(exposed_structured)} structured read-only tools "
+          f"({len(STRUCTURED_READ_ONLY_TOOLS) - len(exposed_structured)} retired aliases excluded)...")
 
     tools = {t.name: t for t in s.mcp._tool_manager.list_tools()}
     missing_schema = []
-    for name in STRUCTURED_READ_ONLY_TOOLS:
+    for name in exposed_structured:
         t = tools.get(name)
         if not t or not getattr(t, "output_schema", None):
             missing_schema.append(name)
@@ -94,7 +96,7 @@ def test_structured_schemas():
         print(f"  -> FAILED: Structured read-only tools missing output_schema: {missing_schema}")
         return False
 
-    print(f"  -> Passed: All structured read-only tools publish outputSchema ({len(STRUCTURED_READ_ONLY_TOOLS)} verified).")
+    print(f"  -> Passed: All exposed structured read-only tools publish outputSchema ({len(exposed_structured)} verified).")
     return True
 
 
@@ -127,16 +129,19 @@ async def test_structured_content_execution():
 
 
 async def test_project_scoping():
-    print("[5/5] Testing set_active_project('all') -> get_active_project() consistency...")
+    print("[5/5] Testing proxsynth_context set('all') -> get consistency...")
     import mcp_core.server as s
-    import mcp_core.gateway as gateway
 
-    # Set to 'all'
-    set_res_str = await s.mcp.call_tool("set_active_project", {"project": "all"})
-    # Get active project
-    get_res_str = await s.mcp.call_tool("get_active_project", {})
+    # Set to 'all' through the exposed hexagon context tool (retired set_active_project
+    # is intentionally not registered on the MCP surface).
+    set_res = await s.mcp.call_tool("proxsynth_context", {"action": "set", "project": "all"})
+    get_res = await s.mcp.call_tool("proxsynth_context", {"action": "get"})
 
-    get_data = json.loads(get_res_str.content[0].text)
+    text = getattr(get_res, "content", None)
+    if not text or not getattr(text[0], "text", None):
+        print("  -> FAILED: proxsynth_context returned no content")
+        return False
+    get_data = json.loads(text[0].text)
     if get_data.get("active_project") != "all":
         print(f"  -> FAILED: Expected active_project 'all', got {get_data.get('active_project')}")
         return False
@@ -145,7 +150,7 @@ async def test_project_scoping():
         return False
 
     # Reset back to default
-    await s.mcp.call_tool("set_active_project", {"project": "default"})
+    await s.mcp.call_tool("proxsynth_context", {"action": "set", "project": "default"})
     print("  -> Passed: Scoping transitions and global view_mode verified.")
     return True
 

@@ -624,21 +624,22 @@ def test_07_fastmcp_mode_registration():
     # Full Mode: >= 100 tools
     assert len(tm.TOOL_PERMS) >= 100
 
-    # Power Mode: curated subset (~22 tools)
-    assert len(tm.POWER_MODE_TOOLS) >= 19
+    # Power Mode: Hexagon surface (8) + 4 domain managers (12 total)
+    assert len(tm.POWER_MODE_TOOLS) >= 12
 
     # Hexagon Mode: Curated super-tools (<= 20 tools)
     assert len(tm.HEXAGON_MODE_TOOLS) <= 20
 
-    # Ensure all 7 Hexagon super-tools are in HEXAGON_MODE_TOOLS
+    # Ensure all 8 Hexagon super-tools are in HEXAGON_MODE_TOOLS
     expected_super_tools = {
         "proxsynth_recon",
         "proxsynth_traffic",
         "proxsynth_audit",
         "proxsynth_session",
         "proxsynth_verify_and_export",
+        "proxsynth_execute",
         "proxsynth_autonomous_step",
-        "proxsynth_execute"
+        "proxsynth_context",
     }
     assert expected_super_tools.issubset(tm.HEXAGON_MODE_TOOLS)
 

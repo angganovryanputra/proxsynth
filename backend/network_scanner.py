@@ -340,6 +340,26 @@ async def scan_target_ports(
     Ingests all assets and services into the Target Knowledge Graph.
     """
     clean_host, specific_port = clean_target_hostname(target)
+    # EngagementScope guard before any network probe (permissive when no scope row exists).
+    try:
+        from backend.scope_policy import check as _engagement_scope_check
+        _scope = _engagement_scope_check(project, clean_host, "network_port_scan", port=specific_port)
+    except Exception as ex:
+        _scope = {"allowed": False, "reason": f"EngagementScope evaluation error: {ex}"}
+    if not _scope.get("allowed"):
+        return {
+            "status": "OUT_OF_SCOPE",
+            "target": target,
+            "resolved_host": clean_host,
+            "reason": _scope.get("reason", "OUT_OF_SCOPE"),
+            "scanned_ports_count": 0,
+            "open_ports_count": 0,
+            "open_ports": [],
+            "services": [],
+            "web_targets": [],
+            "misconfigurations_count": 0,
+            "misconfigurations": [],
+        }
     ports_to_scan = [specific_port] if specific_port else parse_port_list(ports_custom, ports_profile)
 
     # Ingest target asset
