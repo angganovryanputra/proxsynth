@@ -51,7 +51,7 @@ Traditional penetration testing proxies (*Burp Suite*, *Caido*, *mitmproxy*, *OW
 | Operational Bottleneck | Burp Suite / Caido / ZAP | PROXSYNTH Autonomous Powerhouse |
 | :--- | :--- | :--- |
 | **Token Exhaustion** | Dumps 100KB–1MB raw HTML/CSS/JS bodies into context. | **90–97% Token Compression:** Semantic Distiller auto-extracts high-value forms, inputs, and reflected strings (`proxsynth_traffic(action="distill")` or `proxsynth_context(action="compress")`). |
-| **Prompt Bloat (Schema)** | Massive 114+ tool schemas consume ~39,600 prompt tokens per turn (measured 158,345 chars). | **Default Hexagon Mode:** 8 super-tools at **10,182 chars (~2.5k tokens)** — an 88% schema cut. `PROXSYNTH_TOOL_MODE=ultra` drops to a single dispatcher (**715 chars, ~180 tokens**). |
+| **Prompt Bloat (Schema)** | Massive 114+ tool schemas consume ~39,600 prompt tokens per turn (measured 158,345 chars). | **Default Hexagon Mode:** 8 super-tools at **10,514 chars (~2.6k tokens)** — an 88% schema cut. `PROXSYNTH_TOOL_MODE=ultra` drops to a single dispatcher (**715 chars, ~180 tokens**). |
 | **Hallucinated Findings ("AI Slop")** | LLM guesses vulnerabilities from reflected strings without proof. | **Deterministic Verification Oracles:** Headless Playwright DOM screenshot proof (`evidence/xss_proof_{hash}.png`), 3-point diff, and OAST correlation stamps `VERIFIED_BY_ORACLE`. |
 | **Fictitious Path Guessing** | Agent invents nonexistent URLs, wasting dozens of rounds. | **Pre-Flight Route Reality Filter:** Intercepts speculative URLs and rejects unobserved paths before any network round-trip. |
 | **BOLA / IDOR Testing** | Requires manual multi-account session setup and manual cookie swapping. | **Autonomous Neighbor Replay:** Automatically mutates integer IDs (`id + 1`, `id - 1`, `1`) and tabulates cross-role access matrix with secondary identities. |
@@ -129,9 +129,9 @@ flowchart TD
 ## 🔥 Core Capabilities: Powerhouse v4
 
 ### 1. The Cognitive Pentest Hexagon (Default, 88% Prompt Token Cut)
-Running 106 individual tools (88,296 serialized chars ≈ 22k tokens) causes catastrophic LLM context exhaustion. ProxSynth solves this via **Hexagon Mode** (`PROXSYNTH_TOOL_MODE=hexagon`, active by default):
-* Consolidates the entire engagement into **8 intent-driven super-tools** — measured **10,182 chars ≈ 2,546 tokens** of tool schema (88% reduction).
-* **Power Mode** (`power`, 12 tools, 15,023 chars ≈ 3,756 tokens) adds four domain managers: `manage_attack_surface`, `manage_interception_rules`, `manage_oast_and_tunnels`, `manage_testing_agenda`.
+Running 106 individual tools (88,628 serialized chars ≈ 22k tokens) causes catastrophic LLM context exhaustion. ProxSynth solves this via **Hexagon Mode** (`PROXSYNTH_TOOL_MODE=hexagon`, active by default):
+* Consolidates the entire engagement into **8 intent-driven super-tools** — measured **10,514 chars ≈ 2,629 tokens** of tool schema (88% reduction).
+* **Power Mode** (`power`, 12 tools, 15,355 chars ≈ 3,839 tokens) adds four domain managers: `manage_attack_surface`, `manage_interception_rules`, `manage_oast_and_tunnels`, `manage_testing_agenda`.
 * **Ultra Mode** (`ultra` or `compact`) exposes exactly **one tool**, `proxsynth_dispatch` (715 chars ≈ 179 tokens), with `action="call" | "list" | "schema"` for on-demand schema loading.
 * Employs internal heuristic routers that autonomously select optimal execution sub-engines.
 * Compact JSON return shapes (`separators=(",", ":")`) save an additional **~15% output tokens per call**, and outputs larger than `PROXSYNTH_MAX_OUTPUT_CHARS` (default 6,000) are replaced with a **valid JSON truncation summary plus cursor hint** — never a mid-token cut.
@@ -422,7 +422,7 @@ Add to `~/.codeium/windsurf/mcp_config.json`:
 | `proxsynth_session` | Identity & Auth | Multi-role identity vault, CSRF cache, and 401 auto-refresh. |
 | `proxsynth_verify_and_export` | Verification & Export | DOM screenshot / 3-point diff / OAST oracles, then Nuclei YAML, Markdown dossier, SARIF v2.1.0, CI report. |
 | `proxsynth_execute` | Sandboxed CLI | Runs local CLI tools (`curl`, `nmap`) or inline scripts through the `:8088` proxy; logged in AI Activity. |
-| `proxsynth_autonomous_step` | Autonomous Orchestration | One next-best-action step, full campaign, autonomous audit, autopilot, swarm, status/guidance. |
+| `proxsynth_autonomous_step` | Autonomous Orchestration | One next-best-action step, full campaign, autonomous audit, autopilot, swarm, status/guidance, plus the 8-phase sub-agent harness (`action="engage"`, `engagement_status`, `engagements`, `agents`, `delegate`, `complete_task`, `resume`, `cancel`). |
 
 </details>
 
@@ -446,7 +446,7 @@ Adds `manage_attack_surface` (asset graph, scope recon, exploit chains), `manage
 <summary><b>4. Full Mode (106 Granular FastMCP Tools)</b></summary>
 <br/>
 
-Exposes granular fine-grained tools across 15 distinct functional modules (`traffic`, `injection`, `authz`, `oast`, `browser`, `intercept`, `report`, `autonomous`, `network`, `session`, `agenda`, etc.) when `PROXSYNTH_TOOL_MODE=full` is set. Measured 88,296 schema chars ≈ 22k tokens.
+Exposes granular fine-grained tools across 15 distinct functional modules (`traffic`, `injection`, `authz`, `oast`, `browser`, `intercept`, `report`, `autonomous`, `network`, `session`, `agenda`, etc.) when `PROXSYNTH_TOOL_MODE=full` is set. Measured 88,628 schema chars ≈ 22k tokens.
 
 </details>
 

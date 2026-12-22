@@ -30,11 +30,15 @@ HEXAGON_PLAYBOOK = """# Proxsynth Hexagon Playbook (8 tools)
    → deterministic oracle verification and deliverables.
 7. proxsynth_execute(command="...", reasoning="...") or script_content="..."
    → local CLI/script execution proxied through :8088 and recorded in AI Activity.
-8. proxsynth_autonomous_step(project="<name>", action="auto"|"campaign"|"autonomous_audit"|"autopilot"|"swarm"|"status"|"campaigns"|"guidance")
-   → single next-best-action step or full autonomous engagement.
+8. proxsynth_autonomous_step(project="<name>", action="auto"|"campaign"|"engage"|"engagement_status"|"engagements"|"agents"|"delegate"|"complete_task"|"resume"|"cancel"|"auto"|"step"|"autonomous_audit"|"autopilot"|"swarm"|"status"|"campaigns"|"guidance")
+   → single next-best-action step, full autonomous engagement, or 8-phase sub-agent harness.
+   For the harness: action="engage" (target=..., run_to_completion=false) returns campaign_id;
+   poll action="engagement_status"; inspect the task graph with action="agents";
+   host LLM sub-agents may fetch work via action="delegate" and report back via
+   action="complete_task" (task_id, result).
 
 Context hub actions:
-proxsynth_context(action="get"|"set"|"proxy_env"|"manifest"|"init_target"|"harness_state"|"compress"|"coverage"|"system_update")
+proxsynth_context(action="get"|"set"|"proxy_env"|"manifest"|"init_target"|"harness_state"|"compress"|"coverage"|"system_update"|"features"|"behavior")
 
 Rules:
 - Always route outbound HTTP/CLI through http://127.0.0.1:8088.
@@ -54,6 +58,11 @@ AUTONOMOUS_PENTEST_PLAYBOOK = """# Autonomous Pentest Playbook
    and action="coverage" for the coverage matrix.
 6. Loop: proxsynth_autonomous_step(project="<name>") until next_action points to export,
    or run proxsynth_autonomous_step(target="<URL>", run_to_completion=True).
+7. Full sub-agent harness: proxsynth_autonomous_step(action="engage", target="<URL>",
+   project="<name>") starts an 8-phase background engagement (classify -> recon -> surface
+   model -> behavior baseline -> task DAG -> parallel worker pool -> verification -> report).
+   Poll with action="engagement_status" (campaign_id), inspect tasks with action="agents",
+   fetch host-delegated work with action="delegate", report results with action="complete_task".
 """
 
 TRIAGE_PLAYBOOK = """# Finding Triage Playbook
@@ -161,3 +170,48 @@ def register_resources(mcp):
     @mcp.resource("resource://playbooks/finding-triage", description="Finding triage, verification, and export playbook")
     def get_triage_playbook_resource() -> str:
         return TRIAGE_PLAYBOOK
+
+    @mcp.resource("resource://surface/features", description="Feature graph, workflow state machine, and attack path for the active project")
+    def get_surface_features_resource() -> str:
+        from backend.feature_graph_builder import get_feature_graph
+        from backend.workflow_inferer import infer_workflow_state_machine
+        proj = _resolve_project(None, allow_all=True) or "all"
+        fg = get_feature_graph(project=proj)
+        wf = infer_workflow_state_machine(project=proj)
+        return _compact_json({
+            "project": proj,
+            "feature_count": fg.get("feature_count", 0),
+            "edge_count": fg.get("edge_count", 0),
+            "features": (fg.get("features") or [])[:100],
+            "edges": (fg.get("edges") or [])[:100],
+            "workflow_count": wf.get("workflow_count", 0),
+            "workflows": (wf.get("workflows") or [])[:20],
+        })
+
+    @mcp.resource("resource://agents/tasks", description="Latest engagement task graph (agent_tasks) with role, status, and result")
+    def get_agent_tasks_resource() -> str:
+        from backend.agent_runtime import list_tasks, task_counts
+        from backend.database import CampaignRecord, SessionLocal
+        db = SessionLocal()
+        try:
+            rec = (
+                db.query(CampaignRecord)
+                .filter(CampaignRecord.campaign_id.like("eng_%"))
+                .order_by(CampaignRecord.id.desc())
+                .first()
+            )
+            cid = rec.campaign_id if rec else ""
+        finally:
+            db.close()
+        if not cid:
+            return _compact_json({"campaign_id": "", "counts": {"total": 0}, "tasks": []})
+        return _compact_json({
+            "campaign_id": cid,
+            "counts": task_counts(cid),
+            "tasks": list_tasks(cid, limit=100, include_inputs=False),
+        })
+
+    @mcp.resource("resource://campaigns/{campaign_id}/status", description="Live engagement status, phase, metrics, and task counts by campaign_id")
+    def get_campaign_status_resource(campaign_id: str) -> str:
+        from backend.engagement_orchestrator import get_engagement_status
+        return _compact_json(get_engagement_status(campaign_id))

@@ -25,6 +25,7 @@ CORE OPERATIONAL RULES:
      Call `proxsynth_autonomous_step(target="<URL>", run_to_completion=True)` for complete end-to-end execution. The engine orchestrates 100% attack surface mapping, exhaustive OWASP vulnerability testing (BOLA, BFLA, Injection, Mass Assignment, Logic, JWT), proves findings via deterministic oracles, and returns a clean deliverables bundle in a single call.
      For a direct engine run use `proxsynth_audit(target_url="<URL>", action="autonomous")`.
    - For step-by-step auditing, start with `proxsynth_context(action="init_target", target_url="<URL>")`, then `proxsynth_recon(target="<URL>")` and follow the prescriptive `next_action` recommendation returned in each response.
+   - For multi-agent style execution use `proxsynth_autonomous_step(action="engage", target="<URL>")`: it builds a durable task graph (coverage, feature audit, behavior baseline, verification) and runs parallel leased workers in the background; poll with action="engagement_status", inspect with action="agents", and delegate tasks to host sub-agents via action="delegate" / action="complete_task".
 2. ENGINE-DRIVEN DECISION MAKING:
    - Always trust and execute the `next_action` directive provided in tool responses. The engine evaluates SQLite ground-truth state and dictates the optimal next step.
 3. STRICT ANTI-HALLUCINATION GATE:
@@ -32,7 +33,7 @@ CORE OPERATIONAL RULES:
 4. TRAFFIC PROXYING:
    - All outbound traffic and CLI commands (curl, python scripts) must route through the ProxSynth Forward Proxy at http://127.0.0.1:8088 so requests are logged, inspected, and reflected live on the dashboard (http://127.0.0.1:8000). Use `proxsynth_context(action="proxy_env")` to retrieve active proxy environment variables.
 5. RESOURCES:
-   - `resource://traffic/latest`, `resource://findings/confirmed`, `resource://attack_surface/graph`, `resource://payloads/vault`, `resource://harness/manifest`, and `resource://playbooks/*` expose live telemetry and playbooks without polluting the tool schema.
+   - `resource://traffic/latest`, `resource://findings/confirmed`, `resource://attack_surface/graph`, `resource://payloads/vault`, `resource://harness/manifest`, `resource://surface/features`, `resource://agents/tasks`, `resource://campaigns/{campaign_id}/status`, and `resource://playbooks/*` expose live telemetry, engagement state, and playbooks without polluting the tool schema.
 """
 
 try:

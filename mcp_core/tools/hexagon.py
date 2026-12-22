@@ -269,18 +269,83 @@ async def proxsynth_autonomous_step(
     target: Optional[str] = None,
     run_to_completion: bool = False,
     max_steps: int = 20,
-    action: Literal["auto", "step", "campaign", "autonomous_audit", "autopilot", "swarm", "status", "campaigns", "guidance"] = "auto",
+    action: Literal[
+        "auto", "step", "campaign", "autonomous_audit", "autopilot", "swarm",
+        "status", "campaigns", "guidance", "engage", "engagement_status",
+        "engagements", "agents", "resume", "cancel", "complete_task", "delegate"
+    ] = "auto",
     targets: Optional[List[str]] = None,
     campaign_id: Optional[str] = None,
+    task_id: Optional[str] = None,
+    result: Optional[Dict[str, Any]] = None,
     log_id: Optional[int] = None,
     concurrency: int = 4,
     max_pages: int = 25,
     max_depth: int = 2
 ) -> str:
-    """Cognitive overseer: one step, full campaign, autonomous audit, autopilot, swarm, or status/guidance."""
+    """Cognitive overseer: step, campaign, engage (8-phase sub-agent harness), swarm, status, agents, resume/cancel."""
     try:
         clean_action = (action or "auto").strip().lower()
+        if clean_action in ("engage", "engagement", "harness"):
+            if not target:
+                return _emit({"status": "error", "facet": "autonomous_step", "message": "action=engage requires target."})
+            from backend.engagement_orchestrator import run_engagement
+            res = await run_engagement(
+                target=target,
+                project=project or "default",
+                goal=goal if goal and goal != "auto" else "full_coverage",
+                concurrency=concurrency,
+                max_pages=max_pages,
+                max_depth=max_depth,
+                budget_tasks=max(20, min(max_steps * 4, 200)),
+                wait_for_completion=run_to_completion,
+            )
+            return _emit(res)
+        if clean_action in ("engagement_status", "engage_status"):
+            from backend.engagement_orchestrator import get_engagement_status
+            return _emit(get_engagement_status(campaign_id or ""))
+        if clean_action in ("engagements", "list_engagements"):
+            from backend.engagement_orchestrator import list_engagements
+            return _emit(list_engagements(project=project))
+        if clean_action in ("agents", "tasks", "task_tree"):
+            if not campaign_id:
+                return _emit({"status": "error", "facet": "autonomous_step", "message": "action=agents requires campaign_id."})
+            from backend.agent_runtime import task_tree, task_counts
+            return _emit({
+                "campaign_id": campaign_id,
+                "counts": task_counts(campaign_id),
+                "tasks": task_tree(campaign_id),
+            })
+        if clean_action == "resume":
+            if not campaign_id:
+                return _emit({"status": "error", "facet": "autonomous_step", "message": "action=resume requires campaign_id."})
+            from backend.engagement_orchestrator import resume_engagement
+            res = await resume_engagement(
+                campaign_id=campaign_id,
+                concurrency=concurrency,
+                budget_tasks=max(20, min(max_steps * 4, 200)),
+                wait_for_completion=run_to_completion,
+            )
+            return _emit(res)
+        if clean_action == "cancel":
+            if not campaign_id:
+                return _emit({"status": "error", "facet": "autonomous_step", "message": "action=cancel requires campaign_id."})
+            from backend.engagement_orchestrator import cancel_engagement
+            return _emit(await cancel_engagement(campaign_id))
+        if clean_action == "complete_task":
+            if not task_id:
+                return _emit({"status": "error", "facet": "autonomous_step", "message": "action=complete_task requires task_id."})
+            from backend.engagement_orchestrator import complete_delegated_task
+            return _emit(await complete_delegated_task(task_id=task_id, result=result or {}, status="DONE"))
+        if clean_action == "delegate":
+            if not campaign_id:
+                return _emit({"status": "error", "facet": "autonomous_step", "message": "action=delegate requires campaign_id."})
+            from backend.engagement_orchestrator import get_engagement_delegation
+            return _emit(get_engagement_delegation(campaign_id, limit=25))
         if clean_action in ("status", "campaign_status"):
+            if campaign_id and str(campaign_id).startswith("eng_"):
+                from backend.engagement_orchestrator import get_engagement_status
+                return _emit(get_engagement_status(campaign_id))
             from mcp_core.tools.autonomous import get_campaign_status
             return await get_campaign_status(campaign_id=campaign_id or "")
         if clean_action in ("campaigns", "list_campaigns"):

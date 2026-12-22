@@ -874,6 +874,94 @@ class ChainRule(Base):
         }
 
 
+class AgentTask(Base):
+    """Durable task node for the autonomous engagement runtime (orchestrator -> sub-agent work graph)."""
+    __tablename__ = "agent_tasks"
+    __table_args__ = (
+        Index("ix_agent_tasks_campaign_status", "campaign_id", "status", "priority"),
+        Index("ix_agent_tasks_project_role", "project", "role", "status"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True, index=True)
+    task_id = Column(String(64), unique=True, index=True, nullable=False)
+    campaign_id = Column(String(64), index=True, nullable=False, default="")
+    parent_id = Column(String(64), nullable=True, index=True)
+    project = Column(String(100), default="default", index=True)
+    role = Column(String(64), default="recon", index=True)
+    objective = Column(Text, default="")
+    dedupe_key = Column(String(255), index=True, default="")
+    inputs_json = Column(Text, default="{}")
+    status = Column(String(24), default="PENDING", index=True)  # PENDING, RUNNING, DONE, FAILED, CANCELLED
+    priority = Column(Integer, default=50)
+    lease_owner = Column(String(128), nullable=True)
+    lease_expires_at = Column(DateTime, nullable=True)
+    attempts = Column(Integer, default=0)
+    max_attempts = Column(Integer, default=2)
+    result_json = Column(Text, default="{}")
+    created_at = Column(DateTime, default=datetime.now)
+    started_at = Column(DateTime, nullable=True)
+    completed_at = Column(DateTime, nullable=True)
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
+
+    def to_dict(self, include_inputs: bool = True) -> dict:
+        def _load(raw, fallback):
+            try:
+                val = json.loads(raw) if raw else fallback
+                return val
+            except Exception:
+                return fallback
+        out = {
+            "task_id": self.task_id,
+            "campaign_id": self.campaign_id,
+            "parent_id": self.parent_id,
+            "project": self.project or "default",
+            "role": self.role,
+            "objective": self.objective or "",
+            "status": self.status,
+            "priority": self.priority,
+            "lease_owner": self.lease_owner,
+            "attempts": self.attempts,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+            "started_at": self.started_at.isoformat() if self.started_at else None,
+            "completed_at": self.completed_at.isoformat() if self.completed_at else None,
+            "result": _load(self.result_json, {}),
+        }
+        if include_inputs:
+            out["inputs"] = _load(self.inputs_json, {})
+        return out
+
+
+class AgentArtifact(Base):
+    """Durable artifact produced by an agent task (behavior anomaly, surface snapshot, plan, ...)."""
+    __tablename__ = "agent_artifacts"
+    __table_args__ = (
+        Index("ix_agent_artifacts_campaign_kind", "campaign_id", "kind"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True, index=True)
+    campaign_id = Column(String(64), index=True, nullable=False, default="")
+    task_id = Column(String(64), nullable=True, index=True)
+    project = Column(String(100), default="default", index=True)
+    kind = Column(String(64), default="note", index=True)
+    payload_json = Column(Text, default="{}")
+    created_at = Column(DateTime, default=datetime.now)
+
+    def to_dict(self) -> dict:
+        try:
+            payload = json.loads(self.payload_json) if self.payload_json else {}
+        except Exception:
+            payload = {}
+        return {
+            "id": self.id,
+            "campaign_id": self.campaign_id,
+            "task_id": self.task_id,
+            "project": self.project or "default",
+            "kind": self.kind,
+            "payload": payload,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+        }
+
+
 def _run_migrations():
     """Safely adds newly introduced columns and high-performance indexes to existing SQLite tables."""
     import sqlite3
@@ -979,6 +1067,9 @@ def _run_migrations():
         cur.execute("CREATE INDEX IF NOT EXISTS ix_feature_edges_proj_src ON feature_edges(project, src_key)")
         cur.execute("CREATE INDEX IF NOT EXISTS ix_chain_rules_enabled_priority ON chain_rules(enabled, priority)")
         cur.execute("CREATE INDEX IF NOT EXISTS ix_payload_waf_vendor ON fuzzer_payload_vault(waf_vendor)")
+        cur.execute("CREATE INDEX IF NOT EXISTS ix_agent_tasks_campaign_status ON agent_tasks(campaign_id, status, priority)")
+        cur.execute("CREATE INDEX IF NOT EXISTS ix_agent_tasks_project_role ON agent_tasks(project, role, status)")
+        cur.execute("CREATE INDEX IF NOT EXISTS ix_agent_artifacts_campaign_kind ON agent_artifacts(campaign_id, kind)")
         con.commit()
     except Exception:
         pass

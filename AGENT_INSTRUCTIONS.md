@@ -3,7 +3,7 @@
 
 > **Release Version**: `v0.3.2` (Cognitive Powerhouse Release)  
 > **Protocol**: Model Context Protocol (FastMCP 2.0+)  
-> **Registered Tools**: **106 Active FastMCP Security Tools (Full Mode) | 12 Consolidated Meta-Tools (Power Mode) | 8 Super-Tools (Cognitive Pentest Hexagon, default) | 1 Dispatcher (Ultra Mode)** — measured schema cost: 88,296 chars (full) → 15,023 (power) → 10,182 (hexagon) → 715 (ultra).  
+> **Registered Tools**: **106 Active FastMCP Security Tools (Full Mode) | 12 Consolidated Meta-Tools (Power Mode) | 8 Super-Tools (Cognitive Pentest Hexagon, default) | 1 Dispatcher (Ultra Mode)** — measured schema cost: 88,628 chars (full) → 15,355 (power) → 10,182 (hexagon) → 715 (ultra).  
 > **Default Ports**: FastAPI Dashboard & API `:8000` | Forward Interception Proxy `:8088` | DNS OAST `:5353` | LDAP OAST `:1390`  
 
 This operational document specifies how autonomous AI agents interface with the **Proxsynth Security Testing Gateway**, navigate attack surfaces across Web, REST/GraphQL APIs, and Microservices, leverage curated Swissky attack vectors, make deterministic testing decisions, and execute zero-human-intervention security campaigns.
@@ -144,14 +144,14 @@ Proxsynth offers four runtime tool-exposure modes configurable via the environme
 | Mode | Tools | Schema chars | ≈ Tokens |
 | :--- | ---: | ---: | ---: |
 | `ultra` / `compact` | 1 | 715 | 179 |
-| `hexagon` (default) | 8 | 10,182 | 2,546 |
-| `power` | 12 | 15,023 | 3,756 |
-| `full` | 106 | 88,296 | 22,074 |
+| `hexagon` (default) | 8 | 10,182 | 2,629 |
+| `power` | 12 | 15,355 | 3,839 |
+| `full` | 106 | 88,628 | 22,157 |
 
 ```text
 ┌────────────────────────────────────────────────────────────────────────────────────────┐
 │                      PROXSYNTH COGNITIVE PENTEST HEXAGON (8 SUPER-TOOLS)               │
-│           Schema Reduction: ~88% vs Full Mode (10,182 vs 88,296 chars)                 │
+│           Schema Reduction: ~88% vs Full Mode (10,182 vs 88,628 chars)                 │
 └────────────────────────────────────────────────────────────────────────────────────────┘
 
  1. proxsynth_context(action="get"|"set"|"proxy_env"|"manifest"|"init_target"|"harness_state"|"compress"|"coverage"|"system_update")
@@ -204,7 +204,7 @@ Proxsynth offers four runtime tool-exposure modes configurable via the environme
         - Synthesizes reproducible Multi-Step ProjectDiscovery Nuclei v2/v3 YAML template
         - Compiles publication-grade CVSS v4.0 / CWE vulnerability dossier and OASIS SARIF v2.1.0
 
- 7. proxsynth_autonomous_step(project="...", action="auto"|"campaign"|"autonomous_audit"|"autopilot"|"swarm"|"status"|"campaigns"|"guidance")
+ 7. proxsynth_autonomous_step(project="...", action="auto"|"campaign"|"engage"|"engagement_status"|"engagements"|"agents"|"delegate"|"complete_task"|"resume"|"cancel"|"autonomous_audit"|"autopilot"|"swarm"|"status"|"campaigns"|"guidance")
     └─► COGNITIVE OVERSEER:
         - action="auto"       ──► evaluates Knowledge Graph + traffic, executes the single highest-leverage action
         - action="campaign"   ──► multi-step closed-loop campaign (or target=... + run_to_completion=True)

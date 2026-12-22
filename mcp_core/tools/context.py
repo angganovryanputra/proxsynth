@@ -90,7 +90,8 @@ async def proxsynth_get_proxy_env(project: Optional[str] = None, agent_id: str =
 async def proxsynth_context(
     action: Literal[
         "get", "set", "proxy_env", "manifest", "init_target",
-        "harness_state", "compress", "coverage", "system_update"
+        "harness_state", "compress", "coverage", "system_update",
+        "features", "behavior"
     ] = "get",
     project: Optional[str] = None,
     write_project: Optional[str] = None,
@@ -150,6 +151,9 @@ async def proxsynth_context(
                     "resource://playbooks/hexagon",
                     "resource://playbooks/autonomous-pentest",
                     "resource://playbooks/finding-triage",
+                    "resource://surface/features",
+                    "resource://agents/tasks",
+                    "resource://campaigns/{campaign_id}/status",
                 ],
             })
         if clean_action == "init_target":
@@ -187,12 +191,50 @@ async def proxsynth_context(
         if clean_action == "system_update":
             from mcp_core.tools.autonomous import proxsynth_system_update
             return await proxsynth_system_update(check_only=check_only, force=force)
+        if clean_action == "features":
+            proj = _resolve_project(project, allow_all=True)
+            from backend.feature_graph_builder import get_feature_graph
+            from backend.workflow_inferer import infer_workflow_state_machine
+            from backend.attack_path import build_attack_path_graph
+            fg = get_feature_graph(project=proj, host=host)
+            wf = infer_workflow_state_machine(project=proj)
+            ap = build_attack_path_graph(project=proj)
+            return _emit({
+                "status": "success",
+                "project": proj,
+                "feature_count": fg.get("feature_count", 0),
+                "edge_count": fg.get("edge_count", 0),
+                "features": (fg.get("features") or [])[:80],
+                "edges": (fg.get("edges") or [])[:80],
+                "workflow_count": wf.get("workflow_count", 0),
+                "workflows": (wf.get("workflows") or [])[:20],
+                "workflow_test_candidates": (wf.get("test_candidates") or [])[:20],
+                "attack_path_nodes": ap.get("total_nodes", 0),
+                "attack_path_edges": ap.get("total_edges", 0),
+                "attack_path_chains": (ap.get("critical_chains") or [])[:10],
+            })
+        if clean_action == "behavior":
+            proj = _resolve_project(project, allow_all=False)
+            from backend.engagement_orchestrator import build_behavior_baseline
+            baseline = build_behavior_baseline(proj, host=host)
+            profiles = baseline.get("route_profiles") or {}
+            return _emit({
+                "status": "success",
+                "project": proj,
+                "host": baseline.get("host", ""),
+                "logs_analyzed": baseline.get("logs_analyzed", 0),
+                "routes_profiled": baseline.get("routes_profiled", 0),
+                "anomaly_count": baseline.get("anomaly_count", 0),
+                "anomalies": (baseline.get("anomalies") or [])[:40],
+                "route_profiles": dict(list(profiles.items())[:40]),
+            })
         return _emit({
             "status": "error",
             "message": f"Unknown context action '{action}'.",
             "valid_actions": [
                 "get", "set", "proxy_env", "manifest", "init_target",
                 "harness_state", "compress", "coverage", "system_update",
+                "features", "behavior",
             ],
         })
     except Exception as ex:
