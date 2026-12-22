@@ -313,42 +313,57 @@ def replace_markers(template: str, replacement: str) -> str:
     return MARKER_REGEX.sub(replacement, template)
 
 
-def generate_waf_evasion_variants(payload: str) -> List[Dict[str, Any]]:
+def generate_waf_evasion_variants(
+    payload: str,
+    strategy: Optional[str] = None,
+    vuln_type: Optional[str] = None
+) -> List[Dict[str, Any]]:
     """
     Generates multi-tier WAF bypass mutation variants for a security testing payload.
-    Tiers include: Double URL encoding, Unicode overlong/full-width, SQL comment insertion,
-    case randomization, null-byte injection, and gateway authorization headers.
+    Delegates core mutation to waf_mutator.mutate_payload (single source of truth) and
+    maps strategy names to the legacy variant `type` taxonomy used by the fuzzer loop.
     """
-    variants = []
-    # 1. Double URL encoding
-    single_enc = urllib.parse.quote(payload, safe="")
-    double_enc = urllib.parse.quote(single_enc, safe="")
-    if double_enc != payload:
-        variants.append({"type": "DOUBLE_URL_ENCODE", "payload": double_enc, "headers": {}})
+    from backend.waf_mutator import mutate_payload
 
-    # 2. Case toggling for common keywords (SELECT, UNION, SCRIPT, ALERT, etc.)
-    kw_re = re.compile(r"\b(select|union|where|from|order|by|script|alert|onload|onerror|eval|table|database)\b", re.IGNORECASE)
-    def _toggle_case(m):
-        w = m.group(1)
-        return "".join(c.upper() if i % 2 == 0 else c.lower() for i, c in enumerate(w))
-    case_swapped = kw_re.sub(_toggle_case, payload)
-    if case_swapped != payload:
-        variants.append({"type": "CASE_RANDOMIZATION", "payload": case_swapped, "headers": {}})
+    variants: List[Dict[str, Any]] = []
 
-    # 3. SQL comment splitting (e.g. UNION/**/SELECT, %20 -> /**/)
+    # 1. Core mutations from the unified mutator
+    for mut in mutate_payload(raw_payload=payload, vuln_type=vuln_type or "SQLI", strategy=strategy or "ALL").get("mutations", []):
+        strat = (mut.get("strategy") or "").upper()
+        vtype = {
+            "DOUBLE_URL_ENCODE": "DOUBLE_URL_ENCODE",
+            "CASE_ALTERNATE": "CASE_RANDOMIZATION",
+            "SQL_COMMENT_BREAK": "COMMENT_SPLIT",
+            "NULL_BYTE": "NULL_BYTE_PREFIX",
+            "JSON_UNICODE": "UNICODE_EXPANSION",
+            "UNICODE_HOMOGLYPH": "UNICODE_HOMOGLYPH",
+            "WHITESPACE_TWEAK": "WHITESPACE_LINEFEED",
+            "CHUNKED": "CHUNKED_TRANSFER_ENCODING",
+            "PAYLOAD_SEGMENTATION": "PAYLOAD_SEGMENTATION",
+            "HPP": "HTTP_PARAMETER_POLLUTION",
+            "OVERLONG_UTF8": "OVERLONG_UTF8",
+            "HTML_ENTITY": "HTML_ENTITY",
+            "HEX_ENCODE": "HEX_ENCODE",
+            "PATH_NORMALIZE": "PATH_NORMALIZE",
+            "MULTIPART_SPLIT": "MULTIPART_SPLIT",
+            "BASE64_WRAP": "BASE64_WRAP",
+        }.get(strat, strat or "MUTATION")
+        variants.append({
+            "type": vtype,
+            "strategy": strat or "MUTATION",
+            "payload": mut.get("payload", payload),
+            "headers": dict(mut.get("headers") or {}),
+            "description": mut.get("description", ""),
+        })
+
+    # 2. Legacy compatibility variants
     if " " in payload:
-        comment_split = payload.replace(" ", "/**/")
-        variants.append({"type": "COMMENT_SPLIT", "payload": comment_split, "headers": {}})
+        variants.append({"type": "WHITESPACE_TAB_ENCODE", "strategy": "WHITESPACE_TWEAK", "payload": payload.replace(" ", "%09"), "headers": {}})
+        variants.append({"type": "WHITESPACE_PLUS_ENCODE", "strategy": "WHITESPACE_TWEAK", "payload": payload.replace(" ", "+"), "headers": {}})
 
-    # 4. Null byte injection
-    variants.append({"type": "NULL_BYTE_PREFIX", "payload": f"%00{payload}", "headers": {}})
+    if not any(v.get("type") == "CHUNKED_TRANSFER_ENCODING" for v in variants):
+        variants.append({"type": "CHUNKED_TRANSFER_ENCODING", "strategy": "CHUNKED", "payload": payload, "headers": {"Transfer-Encoding": "chunked"}})
 
-    # 5. Unicode / Overlong normalization
-    uni_variant = payload.replace("'", "%u0027").replace('"', "%u0022").replace("<", "%u003c").replace(">", "%u003e")
-    if uni_variant != payload:
-        variants.append({"type": "UNICODE_EXPANSION", "payload": uni_variant, "headers": {}})
-
-    # 6. Gateway / Proxy Header Spoofing
     gateway_headers = {
         "X-Original-URL": "/admin",
         "X-Rewrite-URL": "/admin",
@@ -357,15 +372,12 @@ def generate_waf_evasion_variants(payload: str) -> List[Dict[str, Any]]:
         "X-Originating-IP": "127.0.0.1",
         "CF-Connecting-IP": "127.0.0.1"
     }
-    variants.append({"type": "GATEWAY_HEADER_BYPASS", "payload": payload, "headers": gateway_headers})
+    variants.append({"type": "GATEWAY_HEADER_BYPASS", "strategy": "HEADER_SPOOF", "payload": payload, "headers": gateway_headers})
 
-    # 7. Chunked Transfer-Encoding Bypass
-    variants.append({"type": "CHUNKED_TRANSFER_ENCODING", "payload": payload, "headers": {"Transfer-Encoding": "chunked"}})
-
-    # 8. URL-Encoded Whitespace (%09 tab or +)
-    if " " in payload:
-        variants.append({"type": "WHITESPACE_TAB_ENCODE", "payload": payload.replace(" ", "%09"), "headers": {}})
-        variants.append({"type": "WHITESPACE_PLUS_ENCODE", "payload": payload.replace(" ", "+"), "headers": {}})
+    if not any(v.get("type") == "UNICODE_EXPANSION" for v in variants):
+        uni_variant = payload.replace("'", "%u0027").replace('"', "%u0022").replace("<", "%u003c").replace(">", "%u003e")
+        if uni_variant != payload:
+            variants.append({"type": "UNICODE_EXPANSION", "strategy": "JSON_UNICODE", "payload": uni_variant, "headers": {}})
 
     return variants
 
@@ -729,33 +741,109 @@ async def run_fuzz_attack(
                                     except Exception:
                                         pass
     
-                        # 7. Adaptive WAF Auto-Evasion Engine
+                        # 7. Adaptive WAF Auto-Evasion Engine (fingerprint -> bandit strategy -> outcome feedback)
                         if auto_evade_waf and (resp.status_code == 403 or any(w in lower_text for w in ["blocked by cloudflare", "access denied", "waf", "imperva", "security violation"])):
                             anomalies.append("WAF_BLOCKED")
-                            evasion_variants = generate_waf_evasion_variants(payload)
-                            for ev in evasion_variants:
-                                ev_url, ev_body, _ = _build_fuzz_request(
-                                    base_url, body, headers, ev["payload"], markers_present
+                            try:
+                                from backend.waf_mutator import (
+                                    analyze_waf_response,
+                                    select_bypass_strategy,
+                                    record_bypass_outcome,
+                                    get_waf_profile,
                                 )
-                                ev_hdrs = dict(req_headers)
-                                ev_hdrs.update(ev.get("headers", {}))
-                                try:
-                                    ev_resp = await client.request(
-                                        method=method,
-                                        url=ev_url,
-                                        headers=ev_hdrs,
-                                        content=ev_body.encode("utf-8") if ev_body else None
+                                waf_host = urllib.parse.urlparse(base_url).netloc.lower()
+                                waf_vuln = (payload_type or "SQLI").upper()
+                                waf_analysis = analyze_waf_response(
+                                    status_code=resp.status_code,
+                                    headers=dict(resp.headers),
+                                    body=text
+                                )
+                                vendor = (
+                                    waf_analysis["vendors"][0]["vendor"]
+                                    if waf_analysis.get("vendors") else "UNKNOWN"
+                                )
+                                item["waf_analysis"] = {
+                                    "vendor": vendor,
+                                    "is_blocked_response": waf_analysis.get("is_blocked_response", True),
+                                    "waf_detected": waf_analysis.get("waf_detected", False)
+                                }
+                                profile = get_waf_profile(project=project, host=waf_host)
+                                ordered_strategies = select_bypass_strategy(profile, vuln_type=waf_vuln, top_k=6)
+                                strategy_filter = ",".join(ordered_strategies) if ordered_strategies else None
+                                evasion_variants = generate_waf_evasion_variants(
+                                    payload, strategy=strategy_filter, vuln_type=waf_vuln
+                                )
+                                attempts = []
+                                for ev in evasion_variants:
+                                    ev_url, ev_body, _ = _build_fuzz_request(
+                                        base_url, body, headers, ev["payload"], markers_present
                                     )
-                                    if ev_resp.status_code != 403 and ev_resp.status_code != resp.status_code and ev_resp.status_code < 400:
-                                        anomalies.append(f"WAF_BYPASS_CONFIRMED_{ev['type']}")
-                                        item["evasion_success"] = {
-                                            "technique": ev["type"],
-                                            "evasion_payload": ev["payload"],
-                                            "status_code": ev_resp.status_code
-                                        }
-                                        break
-                                except Exception:
-                                    pass
+                                    ev_hdrs = dict(req_headers)
+                                    ev_hdrs.update(ev.get("headers", {}))
+                                    ev_strategy = (ev.get("strategy") or ev.get("type") or "UNKNOWN").upper()
+                                    try:
+                                        ev_resp = await client.request(
+                                            method=method,
+                                            url=ev_url,
+                                            headers=ev_hdrs,
+                                            content=ev_body.encode("utf-8") if ev_body else None
+                                        )
+                                        succeeded = (
+                                            ev_resp.status_code != 403
+                                            and ev_resp.status_code != resp.status_code
+                                            and ev_resp.status_code < 400
+                                        )
+                                        attempts.append({"strategy": ev_strategy, "status": ev_resp.status_code, "success": succeeded})
+                                        # Feed the bandit with real outcome feedback
+                                        if ev_strategy not in ("HEADER_SPOOF", "GATEWAY_HEADER_BYPASS"):
+                                            record_bypass_outcome(
+                                                project=project,
+                                                host=waf_host,
+                                                vendor=vendor,
+                                                vuln_type=waf_vuln,
+                                                strategy=ev_strategy,
+                                                success=succeeded
+                                            )
+                                        if succeeded:
+                                            anomalies.append(f"WAF_BYPASS_CONFIRMED_{ev['type']}")
+                                            item["evasion_success"] = {
+                                                "technique": ev["type"],
+                                                "strategy": ev_strategy,
+                                                "vendor": vendor,
+                                                "evasion_payload": ev["payload"],
+                                                "status_code": ev_resp.status_code
+                                            }
+                                            # Persist successful WAF-generated payload bound to vendor
+                                            try:
+                                                from backend.payload_database import import_custom_payload
+                                                import_custom_payload(
+                                                    payload=ev["payload"],
+                                                    vuln_category=waf_vuln,
+                                                    tech_stack="ALL",
+                                                    param_context="ALL",
+                                                    description=f"Auto-generated WAF bypass ({ev_strategy}) for {vendor}",
+                                                    tags=f"waf-bypass,{vendor.lower().replace(' ', '_')},{ev_strategy.lower()}",
+                                                    source="WAF_ADAPTIVE",
+                                                    waf_vendor=vendor
+                                                )
+                                            except Exception:
+                                                pass
+                                            break
+                                    except Exception:
+                                        attempts.append({"strategy": ev_strategy, "status": None, "success": False})
+                                        if ev_strategy not in ("HEADER_SPOOF", "GATEWAY_HEADER_BYPASS"):
+                                            record_bypass_outcome(
+                                                project=project,
+                                                host=waf_host,
+                                                vendor=vendor,
+                                                vuln_type=waf_vuln,
+                                                strategy=ev_strategy,
+                                                success=False
+                                            )
+                                item["waf_evasion_attempts"] = attempts
+                            except Exception:
+                                from mcp_core import diag
+                                diag.exc("fuzzer: adaptive WAF evasion loop failed")
     
                         item["anomalies"] = anomalies
     

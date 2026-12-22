@@ -512,3 +512,15 @@ def discover_bola_candidates(project: str = "default", limit: int = 100) -> List
         db.close()
     return candidates
 
+
+
+def build_project_feature_graph(project: str = "default") -> Dict[str, Any]:
+    """Target-manager facade: builds/refreshes the normalized application feature graph."""
+    from backend.feature_graph_builder import build_feature_graph
+    return build_feature_graph(project=project)
+
+
+def get_project_feature_graph(project: str = "default", host: Optional[str] = None) -> Dict[str, Any]:
+    """Target-manager facade: returns the persisted feature graph for a project."""
+    from backend.feature_graph_builder import get_feature_graph
+    return get_feature_graph(project=project, host=host)

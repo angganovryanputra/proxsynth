@@ -764,12 +764,13 @@ def query_context_payloads(
     tech_stack: Optional[str] = None,
     vuln_category: Optional[str] = None,
     param_context: Optional[str] = None,
-    limit: int = 50
+    limit: int = 50,
+    waf_vendor: Optional[str] = None
 ) -> List[Dict[str, Any]]:
     """
     Retrieves high-priority curated payloads tailored specifically to the target's
-    fingerprinted tech stack and parameter semantic context.
-    Matches exact stack or generic 'ALL' fallback.
+    fingerprinted tech stack, parameter semantic context, and detected WAF vendor.
+    Matches exact stack/context/vendor or generic 'ALL' fallback.
     """
     db: Session = SessionLocal()
     try:
@@ -794,6 +795,14 @@ def query_context_payloads(
                 (FuzzerPayloadEntry.param_context == "ALL")
             )
 
+        # WAF vendor filtering (match specific vendor or ALL); vendor-specific vectors sort first
+        if waf_vendor and waf_vendor.strip() and waf_vendor.upper() != "ALL":
+            vendor_norm = waf_vendor.strip()
+            query = query.filter(
+                (FuzzerPayloadEntry.waf_vendor == vendor_norm) |
+                (FuzzerPayloadEntry.waf_vendor == "ALL")
+            )
+
         # Prioritize tech-stack specific vectors over generic 'ALL'
         results = query.order_by(
             FuzzerPayloadEntry.tech_stack.desc(),
@@ -814,7 +823,8 @@ def import_custom_payload(
     description: str = "",
     risk_level: str = "HIGH",
     source: str = "Custom",
-    tags: str = ""
+    tags: str = "",
+    waf_vendor: str = "ALL"
 ) -> Dict[str, Any]:
     """Adds a custom verified payload into the persistent SQLite database vault."""
     clean_p = (payload or "").strip()
@@ -823,6 +833,21 @@ def import_custom_payload(
 
     db: Session = SessionLocal()
     try:
+        # Deduplicate identical payloads for the same vuln category / vendor
+        existing = db.query(FuzzerPayloadEntry).filter(
+            FuzzerPayloadEntry.payload == clean_p,
+            FuzzerPayloadEntry.vuln_category == (vuln_category or "CUSTOM").upper().strip(),
+            FuzzerPayloadEntry.waf_vendor == (waf_vendor or "ALL")
+        ).first()
+        if existing:
+            existing.success_count = (existing.success_count or 0) + 1
+            existing.is_active = True
+            if description:
+                existing.description = description
+            db.commit()
+            db.refresh(existing)
+            return {"status": "success", "id": existing.id, "entry": existing.to_dict(), "deduplicated": True}
+
         entry = FuzzerPayloadEntry(
             source=source or "Custom",
             vuln_category=(vuln_category or "CUSTOM").upper().strip(),
@@ -832,6 +857,7 @@ def import_custom_payload(
             description=description or "User-imported custom test vector",
             risk_level=(risk_level or "HIGH").upper().strip(),
             tags=tags or "custom",
+            waf_vendor=(waf_vendor or "ALL"),
             is_active=True,
             success_count=0
         )

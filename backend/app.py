@@ -2796,6 +2796,118 @@ def mutate_payload_endpoint(req: WafMutateRequest):
     return mutate_payload(raw_payload=req.raw_payload, vuln_type=req.vuln_type, strategy=req.strategy)
 
 
+@app.get("/api/waf/profile/{host}")
+def get_waf_profile_endpoint(host: str, project: str = "default"):
+    """Returns persisted adaptive WAF profile (vendor, bandit stats, recommendations) for a host."""
+    from backend.waf_mutator import get_waf_profile, select_bypass_strategy
+    profile = get_waf_profile(project=project, host=host)
+    return {
+        "status": "success",
+        "project": project,
+        "host": host,
+        "profile": profile,
+        "recommended_strategies": {
+            "SQLI": select_bypass_strategy(profile, "SQLI"),
+            "XSS": select_bypass_strategy(profile, "XSS"),
+            "TRAVERSAL": select_bypass_strategy(profile, "TRAVERSAL"),
+        }
+    }
+
+
+class WafFeedbackRequest(BaseModel):
+    host: str
+    vendor: str = "UNKNOWN"
+    vuln_type: str = "SQLI"
+    strategy: str = "CASE_ALTERNATE"
+    success: bool = True
+    project: str = "default"
+
+
+@app.post("/api/waf/feedback")
+def record_waf_feedback_endpoint(req: WafFeedbackRequest):
+    """Records a bandit strategy outcome into the persistent WAF profile."""
+    from backend.waf_mutator import record_bypass_outcome
+    return record_bypass_outcome(
+        project=req.project, host=req.host, vendor=req.vendor,
+        vuln_type=req.vuln_type, strategy=req.strategy, success=req.success
+    )
+
+
+@app.get("/api/feature-graph")
+def get_feature_graph_endpoint(project: str = "default", host: Optional[str] = None, rebuild: bool = False):
+    """Returns the normalized application feature graph (features + typed relationships)."""
+    from backend.feature_graph_builder import build_feature_graph, get_feature_graph
+    if rebuild:
+        return build_feature_graph(project=project)
+    return get_feature_graph(project=project, host=host)
+
+
+class FeatureNeighborsRequest(BaseModel):
+    project: str = "default"
+    feature_key: str
+
+
+@app.post("/api/feature-graph/neighbors")
+def feature_neighbors_endpoint(req: FeatureNeighborsRequest):
+    """Returns incoming/outgoing feature neighbors for a feature key."""
+    from backend.feature_graph_builder import feature_neighbors
+    return feature_neighbors(project=req.project, feature_key=req.feature_key)
+
+
+class ChainPlanRequest(BaseModel):
+    project: str = "default"
+    min_confidence: float = 0.5
+
+
+@app.post("/api/chains/plan")
+def chain_plan_endpoint(req: ChainPlanRequest):
+    """Forward-chaining capability rule engine: synthesizes exploit chains from findings."""
+    from backend.chain_engine import synthesize_chains_from_rules
+    return synthesize_chains_from_rules(project=req.project, min_confidence=req.min_confidence)
+
+
+class WorkflowInferRequest(BaseModel):
+    project: str = "default"
+
+
+@app.post("/api/workflows/infer")
+def workflow_infer_endpoint(req: WorkflowInferRequest):
+    """Infers multi-step business workflows and logic-flaw test candidates."""
+    from backend.workflow_inferer import infer_workflow_state_machine
+    return infer_workflow_state_machine(project=req.project)
+
+
+class BusinessLogicRunRequest(BaseModel):
+    project: str = "default"
+    target: str = ""
+    concurrency: int = 2
+
+
+@app.post("/api/business-logic/run")
+async def business_logic_run_endpoint(req: BusinessLogicRunRequest):
+    """Runs the specialized BusinessLogicWorker swarm over project traffic/logs."""
+    from backend.worker_swarm import run_specialized_swarm
+    targets = [req.target] if req.target else [req.project]
+    return await run_specialized_swarm(
+        worker_type="business_logic",
+        targets=targets,
+        project=req.project,
+        concurrency=req.concurrency
+    )
+
+
+class ResumeCampaignRequest(BaseModel):
+    wait_for_completion: bool = False
+
+
+@app.post("/api/campaigns/{campaign_id}/resume")
+async def resume_campaign_endpoint(campaign_id: str, req: ResumeCampaignRequest = None):
+    """Resumes a paused/failed campaign from its persisted checkpoint."""
+    from backend.campaign_orchestrator import resume_campaign
+    wait = req.wait_for_completion if req else False
+    return await resume_campaign(campaign_id=campaign_id, wait_for_completion=wait)
+
+
 @app.get("/api/attack-path")
 def get_attack_path_endpoint(project: str = "default"):
     """Returns synthesized exploit kill chains and Mermaid diagram."""
@@ -2877,6 +2989,8 @@ def get_interactive_attack_graph_endpoint(
         "SESSION_CREDENTIAL": "#fbbf24",
         "VULNERABILITY": "#f87171",
         "EXPLOIT_CHAIN": "#e11d48",
+        "FEATURE": "#22d3ee",
+        "WORKFLOW": "#f59e0b",
         "CROWN_JEWEL": "#c084fc",
         "HYPOTHESIS": "#a78bfa"
     }

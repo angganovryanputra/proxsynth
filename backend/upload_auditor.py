@@ -143,12 +143,16 @@ async def audit_file_upload_engine(
                 resp = await client.post(target_url, headers=headers, files=files)
                 # Analyze upload response
                 status_ok = resp.status_code in [200, 201, 202, 204]
-                rejected = resp.status_code in [400, 403, 415, 422, 500] and any(kw in resp.text.lower() for kw in ["not allowed", "invalid extension", "disallowed", "forbidden", "bad file"])
+                response_text = resp.text or ""
+                rejected = resp.status_code in [400, 403, 415, 422, 500] and any(kw in response_text.lower() for kw in ["not allowed", "invalid extension", "disallowed", "forbidden", "bad file"])
 
-                accepted = status_ok and not rejected
                 # Try to extract uploaded file path or link from response
-                uploaded_path_match = re.search(r"""(?:["']|\b)(https?:\/\/[^\s"']+|(?:\/|uploads?\/|static\/)[a-zA-Z0-9_\-\.\/]+(?:""" + re.escape(filename) + r"""))""", resp.text)
+                uploaded_path_match = re.search(r"""(?:["']|\b)(https?:\/\/[^\s"']+|(?:\/|uploads?\/|static\/)[a-zA-Z0-9_\-\.\/]+(?:""" + re.escape(filename) + r"""))""", response_text)
                 uploaded_location = uploaded_path_match.group(1) if uploaded_path_match else None
+                # Concrete acceptance requires evidence the server stored/emitted the file
+                # (echoed filename or uploaded URL/location) — never a bare HTTP 2xx.
+                echoed_filename = filename.lower() in response_text.lower()
+                accepted = status_ok and not rejected and (uploaded_location is not None or echoed_filename)
 
                 test_res = {
                     "test": test_name,

@@ -324,17 +324,39 @@ def generate_sarif_export(project_name: str, db: Session) -> Dict[str, Any]:
         "cross-site scripting": ("CWE-79", "Improper Neutralization of Input During Web Page Generation ('Cross-site Scripting')"),
         "bola": ("CWE-639", "Authorization Bypass Through User-Controlled Key"),
         "idor": ("CWE-639", "Authorization Bypass Through User-Controlled Key"),
+        "object level": ("CWE-639", "Authorization Bypass Through User-Controlled Key"),
         "bfla": ("CWE-285", "Improper Authorization"),
+        "function level": ("CWE-285", "Improper Authorization"),
         "ssrf": ("CWE-918", "Server-Side Request Forgery (SSRF)"),
         "csrf": ("CWE-352", "Cross-Site Request Forgery (CSRF)"),
+        "request forgery": ("CWE-352", "Cross-Site Request Forgery (CSRF)"),
         "rce": ("CWE-94", "Improper Control of Generation of Code ('Code Injection')"),
-        "cache": ("CWE-444", "Inconsistent Interpretation of HTTP Requests ('HTTP Request/Response Smuggling / Cache Poisoning')"),
+        "command injection": ("CWE-78", "Improper Neutralization of Special Elements used in an OS Command ('OS Command Injection')"),
+        "ssti": ("CWE-1336", "Improper Neutralization of Special Elements Used in a Template Engine"),
+        "smuggling": ("CWE-444", "Inconsistent Interpretation of HTTP Requests ('HTTP Request/Response Smuggling')"),
+        "cache poison": ("CWE-349", "Acceptance of Extraneous Untrusted Data With Trusted Data (Web Cache Poisoning)"),
+        "cache deception": ("CWE-525", "Use of Web Browser Cache Containing Sensitive Information"),
+        "lfi": ("CWE-22", "Improper Limitation of a Pathname to a Restricted Directory ('Path Traversal')"),
+        "path traversal": ("CWE-22", "Improper Limitation of a Pathname to a Restricted Directory ('Path Traversal')"),
+        "xxe": ("CWE-611", "Improper Restriction of XML External Entity Reference"),
+        "xml external": ("CWE-611", "Improper Restriction of XML External Entity Reference"),
+        "deserial": ("CWE-502", "Deserialization of Untrusted Data"),
+        "open redirect": ("CWE-601", "URL Redirection to Untrusted Site ('Open Redirect')"),
+        "cors": ("CWE-942", "Permissive Cross-domain Policy with Untrusted Domains"),
+        "race": ("CWE-362", "Concurrent Execution using Shared Resource with Improper Synchronization (Race Condition)"),
+        "toctou": ("CWE-362", "Concurrent Execution using Shared Resource with Improper Synchronization (Race Condition)"),
+        "mass assignment": ("CWE-915", "Improperly Controlled Modification of Dynamically-Determined Object Attributes"),
+        "business logic": ("CWE-840", "Business Logic Errors"),
+        "logic": ("CWE-840", "Business Logic Errors"),
         "upload": ("CWE-434", "Unrestricted Upload of File with Dangerous Type"),
-        "jwt": ("CWE-287", "Improper Authentication")
+        "jwt": ("CWE-347", "Improper Verification of Cryptographic Signature"),
+        "token": ("CWE-347", "Improper Verification of Cryptographic Signature"),
+        "auth": ("CWE-287", "Improper Authentication"),
+        "information disclosure": ("CWE-200", "Exposure of Sensitive Information to an Unauthorized Actor")
     }
 
     def _resolve_cwe(cat: str, title: str):
-        combined = f"{cat} {title}".lower()
+        combined = f"{cat} {title}".lower().replace("_", " ").replace("-", " ")
         for k, v in cwe_map.items():
             if k in combined:
                 return v

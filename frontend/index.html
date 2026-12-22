@@ -3881,6 +3881,14 @@
             <span x-text="isGeneratingAttackPaths ? 'Tracing...' : 'Attack Paths'"></span>
           </button>
 
+          <button @click="viewFeatureMap()" :disabled="isLoadingFeatureMap"
+            class="px-2.5 py-1.5 bg-cyan-700/80 hover:bg-cyan-600 text-white rounded font-bold text-xs flex items-center space-x-1 transition shadow"
+            title="Map normalized application features and their typed relationships">
+            <i data-lucide="workflow" class="w-3.5 h-3.5 text-cyan-300"
+              :class="isLoadingFeatureMap ? 'animate-pulse' : ''"></i>
+            <span x-text="isLoadingFeatureMap ? 'Mapping...' : 'Feature Map'"></span>
+          </button>
+
           <button @click="showAddAssetModal = true"
             class="px-3 py-1.5 bg-cyan-600 hover:bg-cyan-500 text-white rounded font-bold text-xs flex items-center space-x-1 transition shadow">
             <i data-lucide="plus" class="w-3.5 h-3.5"></i>
@@ -6755,6 +6763,60 @@
             <pre
               class="p-4 bg-[#0B0F17] border border-[#1E293B] rounded-lg text-slate-300 overflow-x-auto whitespace-pre font-mono text-xs leading-relaxed"
               x-text="pocModalData?.dossier_markdown || ''"></pre>
+          </div>
+        </div>
+      </div>
+    </div>
+
+        <!-- MODAL: APPLICATION FEATURE MAP -->
+    <div x-show="showFeatureMapModal"
+      role="dialog" aria-modal="true" aria-labelledby="feature-map-modal-title"
+      class="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4 select-text" x-cloak>
+      <div @click.away="showFeatureMapModal = false"
+        class="bg-[#0f172a] border border-cyan-500/40 rounded-xl max-w-4xl w-full max-h-[90vh] flex flex-col shadow-2xl overflow-hidden font-mono text-xs">
+        <div class="p-4 bg-[#06090e] border-b border-[#1E293B] flex items-center justify-between">
+          <div class="flex items-center space-x-3">
+            <div class="p-2.5 bg-cyan-950/80 border border-cyan-800 rounded-lg text-cyan-400">
+              <i data-lucide="workflow" class="w-5 h-5"></i>
+            </div>
+            <div>
+              <div class="font-bold text-slate-100 flex items-center space-x-2">
+                <span id="feature-map-modal-title" class="text-sm">Application Feature Map</span>
+                <span class="px-2 py-0.5 rounded text-[10px] bg-cyan-950 text-cyan-300 border border-cyan-800 font-bold"
+                  x-text="(featureMapData?.feature_count || 0) + ' Features / ' + (featureMapData?.edge_count || 0) + ' Edges'"></span>
+              </div>
+              <div class="text-[11px] text-slate-400 mt-0.5">Normalized routes, auth boundaries and typed feature dependencies</div>
+            </div>
+          </div>
+          <button @click="showFeatureMapModal = false" class="text-slate-400 hover:text-white" aria-label="Close feature map">
+            <i data-lucide="x" class="w-5 h-5"></i>
+          </button>
+        </div>
+        <div class="flex-1 min-h-0 overflow-y-auto p-4 grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div class="space-y-2">
+            <div class="text-[10px] uppercase font-bold text-slate-500 px-1">Features</div>
+            <template x-for="feat in (featureMapData?.features || [])" :key="feat.feature_key">
+              <div class="p-2.5 rounded border border-[#1E293B] bg-[#111827]/70">
+                <div class="flex items-center justify-between">
+                  <span class="font-bold text-slate-100" x-text="feat.name"></span>
+                  <span class="px-1.5 py-0.5 rounded text-[9px] bg-cyan-950 text-cyan-300 border border-cyan-800" x-text="feat.kind"></span>
+                </div>
+                <div class="text-[10px] text-slate-400 mt-1" x-text="feat.method + ' ' + feat.route"></div>
+                <div x-show="feat.params && feat.params.length" class="text-[10px] text-indigo-300 mt-1" x-text="'params: ' + (feat.params || []).join(', ')"></div>
+              </div>
+            </template>
+            <div x-show="!(featureMapData?.features || []).length" class="text-slate-500 text-[11px] p-2">No features mapped yet.</div>
+          </div>
+          <div class="space-y-2">
+            <div class="text-[10px] uppercase font-bold text-slate-500 px-1">Relationships</div>
+            <template x-for="edge in (featureMapData?.edges || [])" :key="edge.src_key + '->' + edge.dst_key + ':' + edge.relation">
+              <div class="p-2 rounded border border-[#1E293B] bg-[#111827]/70">
+                <div class="text-amber-300 font-bold text-[10px]" x-text="edge.relation"></div>
+                <div class="text-slate-300 text-[10px] mt-0.5" x-text="edge.src_key + '  →  ' + edge.dst_key"></div>
+                <div class="text-slate-500 text-[9px] mt-0.5" x-text="edge.evidence"></div>
+              </div>
+            </template>
+            <div x-show="!(featureMapData?.edges || []).length" class="text-slate-500 text-[11px] p-2">No relationships derived yet.</div>
           </div>
         </div>
       </div>

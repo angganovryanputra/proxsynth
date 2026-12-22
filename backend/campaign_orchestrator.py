@@ -46,9 +46,35 @@ class CircuitBreaker:
     def __init__(self, threshold: int = 3):
         self.threshold = max(2, threshold)
         self.consecutive_5xx = 0
+        self.consecutive_waf_blocks = 0
+        self.waf_block_threshold = 8
+        self.waf_vendor_seen = ""
         self.is_tripped = False
         self.trip_reason = ""
         self.tripped_at: Optional[str] = None
+
+    def record_waf_analysis(self, waf_analysis: Dict[str, Any]) -> bool:
+        """
+        WAF circuit breaker: trips when repeated blocked responses indicate the
+        active WAF is rejecting our traffic (avoids hammering a blackholing edge).
+        """
+        if waf_analysis.get("is_blocked_response"):
+            self.consecutive_waf_blocks += 1
+            vendors = waf_analysis.get("vendors") or []
+            if vendors:
+                self.waf_vendor_seen = vendors[0].get("vendor", self.waf_vendor_seen)
+            if self.consecutive_waf_blocks >= self.waf_block_threshold:
+                self.is_tripped = True
+                self.trip_reason = (
+                    f"WAF circuit breaker tripped: {self.consecutive_waf_blocks} consecutive blocked "
+                    f"responses detected (vendor={self.waf_vendor_seen or 'unknown'}). Switch to adaptive "
+                    f"WAF bypass strategies or pause before resuming."
+                )
+                self.tripped_at = datetime.now().isoformat()
+                return False
+        else:
+            self.consecutive_waf_blocks = 0
+        return True
 
     def record_response_code(self, code: Optional[int]) -> bool:
         if code in (502, 503, 504):
@@ -101,10 +127,20 @@ class CircuitBreaker:
 CAMPAIGN_REGISTRY: Dict[str, Dict[str, Any]] = {}
 
 def _persist_campaign_to_db(campaign: Dict[str, Any]) -> None:
-    """Persists or updates campaign state in SQLite database."""
+    """Persists or updates campaign state (including resumable checkpoint) in SQLite database."""
     cid = campaign.get("campaign_id")
     if not cid:
         return
+    # Refresh checkpoint metadata from live phase/track progress before persisting
+    checkpoint = dict(campaign.get("checkpoint") or {})
+    checkpoint["completed_phases"] = list(dict.fromkeys(campaign.get("phases_executed", [])))
+    checkpoint["completed_tracks"] = list(dict.fromkeys(campaign.get("tracks_executed", [])))
+    checkpoint["current_phase"] = campaign.get("current_phase", "")
+    checkpoint["status"] = campaign.get("status", "")
+    checkpoint["updated_at"] = datetime.now().isoformat()
+    campaign["checkpoint"] = checkpoint
+    checkpoint_json = json.dumps(checkpoint, default=str)
+
     db = SessionLocal()
     try:
         record = db.query(CampaignRecord).filter(CampaignRecord.campaign_id == cid).first()
@@ -117,7 +153,8 @@ def _persist_campaign_to_db(campaign: Dict[str, Any]) -> None:
                 target_input=campaign.get("target_input", ""),
                 started_at=campaign.get("started_at", ""),
                 completed_at=campaign.get("completed_at"),
-                report_json=json.dumps(campaign, default=str)
+                report_json=json.dumps(campaign, default=str),
+                checkpoint_json=checkpoint_json
             )
             db.add(record)
         else:
@@ -125,6 +162,7 @@ def _persist_campaign_to_db(campaign: Dict[str, Any]) -> None:
             record.current_phase = campaign.get("current_phase", record.current_phase)
             record.completed_at = campaign.get("completed_at", record.completed_at)
             record.report_json = json.dumps(campaign, default=str)
+            record.checkpoint_json = checkpoint_json
         db.commit()
     except Exception as ex:
         db.rollback()
@@ -214,16 +252,16 @@ def classify_target_input(target_input: str) -> Dict[str, Any]:
         elif is_api:
             ttype = "REST_API"
             strat = {
-                "priority_tracks": ["api_infer", "gateway_audit", "oast_spray", "bfla_audit", "mass_assignment", "business_logic", "verify_gate"],
-                "decision_reason": "REST API service detected; prioritizing BOLA/IDOR, BFLA verb tampering, Mass Assignment, and OAST canary spraying.",
+                "priority_tracks": ["api_infer", "gateway_audit", "oast_spray", "bfla_audit", "mass_assignment", "business_logic", "verify_gate", "exploit_chainer", "feature_graph", "aggregate"],
+                "decision_reason": "REST API service detected; prioritizing BOLA/IDOR, BFLA verb tampering, Mass Assignment, OAST canary spraying, and exploit chain synthesis.",
                 "recommended_rate": "normal",
                 "primary_vector": "BOLA_BFLA_API"
             }
         else:
             ttype = "SINGLE_PAGE_APP"
             strat = {
-                "priority_tracks": ["spider", "js_mine", "api_infer", "gateway_audit", "oast_spray", "verify_gate"],
-                "decision_reason": "Web application / SPA detected; prioritizing DOM spidering, JavaScript asset secret mining, and endpoint discovery.",
+                "priority_tracks": ["spider", "js_mine", "api_infer", "gateway_audit", "oast_spray", "verify_gate", "exploit_chainer", "feature_graph", "aggregate"],
+                "decision_reason": "Web application / SPA detected; prioritizing DOM spidering, JavaScript asset secret mining, endpoint discovery, and exploit chain synthesis.",
                 "recommended_rate": "normal",
                 "primary_vector": "CLIENT_SECRETS_XSS"
             }
@@ -383,11 +421,25 @@ async def _execute_campaign_pipeline(
     if "autonomous_decisions" not in report:
         report["autonomous_decisions"] = []
 
+    # Resume support: phases already completed in a prior run are skipped
+    resume_cp = report.get("checkpoint") or {}
+    _resume_phases: Set[str] = set(resume_cp.get("completed_phases") or [])
+    if _resume_phases:
+        report["autonomous_decisions"].append({
+            "decision": "RESUMED_FROM_CHECKPOINT",
+            "skipped_phases": sorted(_resume_phases),
+        })
+
     strat = target_info.get("autonomous_strategy", {})
     auto_tracks = strat.get("priority_tracks", [
         "network_scan", "spider", "js_mine", "api_infer", "gateway_audit",
-        "oast_spray", "bfla_audit", "mass_assignment", "business_logic", "verify_gate"
+        "oast_spray", "bfla_audit", "mass_assignment", "business_logic", "verify_gate",
+        "exploit_chainer", "feature_graph", "aggregate"
     ])
+    # Coverage-driven tracks always appended in auto mode (cheap, local DB derived)
+    for _extra_track in ("exploit_chainer", "feature_graph", "coverage_executor", "aggregate"):
+        if _extra_track not in auto_tracks:
+            auto_tracks.append(_extra_track)
 
     if not modes or "auto" in modes:
         selected_modes = set(auto_tracks)
@@ -398,6 +450,9 @@ async def _execute_campaign_pipeline(
         })
     else:
         selected_modes = set(modes)
+
+    report.setdefault("checkpoint", {})
+    report["checkpoint"]["requested_modes"] = sorted(selected_modes)
 
     # Initialize Autonomous Working Memory Hypothesis Roadmap
     root_hypothesis_id = None
@@ -499,7 +554,7 @@ async def _execute_campaign_pipeline(
         # TRACK 2: WEB RECON & HYBRID SPA SPIDER
         # ==========================================
         spider_results = {}
-        if "spider" in selected_modes and (primary_category in ("WEB_SPA", "API") or report["metrics"].get("open_ports", 0) > 0):
+        if "spider" not in _resume_phases and "spider" in selected_modes and (primary_category in ("WEB_SPA", "API") or report["metrics"].get("open_ports", 0) > 0):
             report["current_phase"] = "TRACK_2_WEB_SPIDER"
             _persist_campaign_to_db(report)
             logger.info(f"[Campaign {campaign_id}] Track 2: Hybrid Spider on {active_web_url} (SPA: {enable_spa})...")
@@ -580,9 +635,21 @@ async def _execute_campaign_pipeline(
                     report["high_priority_actions"].append(f"API Gateway Bypass Confirmed on {active_web_url}!")
                 report["phases_executed"].append("gateway_audit")
 
-                # Monitor responses for 5xx circuit trip
+                # Monitor responses for 5xx circuit trip and WAF-blocked responses
                 for p in gw_res.get("probes_evaluated", []):
-                    circuit_breaker.record_response_code(p.get("status_code"))
+                    sc = p.get("status_code")
+                    circuit_breaker.record_response_code(sc)
+                    try:
+                        from backend.waf_mutator import analyze_waf_response
+                        circuit_breaker.record_waf_analysis(
+                            analyze_waf_response(
+                                status_code=int(sc) if sc is not None else 0,
+                                headers=p.get("headers") or {},
+                                body=str(p.get("body") or p.get("preview") or "")
+                            )
+                        )
+                    except Exception:
+                        pass
             except Exception as e:
                 logger.warning(f"Gateway audit error: {e}")
 
@@ -646,7 +713,7 @@ async def _execute_campaign_pipeline(
                 HttpLog.project == project
             ).order_by(HttpLog.id.desc()).limit(10).all()
 
-            if "mass_assignment" in selected_modes and recent_logs:
+            if "mass_assignment" not in _resume_phases and "mass_assignment" in selected_modes and recent_logs:
                 report["current_phase"] = "TRACK_7_MASS_ASSIGNMENT"
                 logger.info(f"[Campaign {campaign_id}] Track 7a: Auditing Mass Assignment...")
                 for l in recent_logs[:3]:
@@ -654,7 +721,7 @@ async def _execute_campaign_pipeline(
                         await audit_mass_assignment(log_id=l.id, project=project)
                 report["phases_executed"].append("mass_assignment")
 
-            if "business_logic" in selected_modes and recent_logs:
+            if "business_logic" not in _resume_phases and "business_logic" in selected_modes and recent_logs:
                 report["current_phase"] = "TRACK_7_BUSINESS_LOGIC"
                 logger.info(f"[Campaign {campaign_id}] Track 7b: Auditing Numeric Business Logic Boundaries...")
                 for l in recent_logs[:3]:
@@ -664,7 +731,7 @@ async def _execute_campaign_pipeline(
             # ==========================================
             # TRACK 8: DETERMINISTIC VERIFICATION GATE
             # ==========================================
-            if deep_verify and "verify_gate" in selected_modes:
+            if "verify_gate" not in _resume_phases and deep_verify and "verify_gate" in selected_modes:
                 report["current_phase"] = "TRACK_8_VERIFICATION_GATE"
                 logger.info(f"[Campaign {campaign_id}] Track 8: Executing Deterministic Verification Gate...")
                 candidate_findings = db.query(Finding).join(HttpLog).filter(
@@ -815,6 +882,93 @@ async def _execute_campaign_pipeline(
                 except Exception as ex:
                     logger.warning(f"Exploit chainer error: {ex}")
 
+            # ==========================================
+            # TRACK 13: FEATURE MAP + WORKFLOW STATE-MACHINE INFERENCE
+            # ==========================================
+            if "feature_graph" not in _resume_phases:
+                report["current_phase"] = "TRACK_13_FEATURE_GRAPH"
+                _persist_campaign_to_db(report)
+                try:
+                    from backend.feature_graph_builder import build_feature_graph
+                    fg = build_feature_graph(project=project)
+                    report["metrics"]["features_mapped"] = fg.get("feature_count", 0)
+                    report["autonomous_decisions"].append({
+                        "decision": "FEATURE_GRAPH_BUILT",
+                        "features": fg.get("feature_count", 0),
+                        "edges": fg.get("edge_count", 0)
+                    })
+                    report["phases_executed"].append("feature_graph")
+                    report["tracks_executed"].append("feature_graph")
+                except Exception as ex:
+                    logger.warning(f"Feature graph error: {ex}")
+                try:
+                    from backend.workflow_inferer import infer_workflow_state_machine
+                    wf = infer_workflow_state_machine(project=project)
+                    report["metrics"]["workflows_inferred"] = wf.get("workflow_count", 0)
+                    for cand in (wf.get("test_candidates") or [])[:5]:
+                        report["high_priority_actions"].append(
+                            f"Workflow candidate: {cand.get('title') or cand.get('reason')}"
+                        )
+                    report["phases_executed"].append("workflow_inference")
+                except Exception as ex:
+                    logger.warning(f"Workflow inference error: {ex}")
+
+            # ==========================================
+            # TRACK 14: COVERAGE-DRIVEN EXECUTOR (consumes next_untested_cells)
+            # ==========================================
+            if "coverage_executor" not in _resume_phases and "coverage_executor" in selected_modes:
+                report["current_phase"] = "TRACK_14_COVERAGE_EXECUTOR"
+                _persist_campaign_to_db(report)
+                try:
+                    from backend.autonomous_engine import AutonomousPentestEngine
+                    cov_engine = AutonomousPentestEngine(
+                        target=primary_web_url,
+                        project=project,
+                        concurrency=3,
+                    )
+                    cov_res = await cov_engine.run_coverage_driven_pass(max_cells=24)
+                    report["metrics"]["coverage_cells_executed"] = cov_res.get("cells_executed", 0)
+                    report["coverage_before"] = cov_res.get("before_coverage_percentage", 0.0)
+                    report["coverage_after"] = cov_res.get("after_coverage_percentage", 0.0)
+                    report["autonomous_decisions"].append({
+                        "decision": "COVERAGE_DRIVEN_PASS",
+                        "cells_executed": cov_res.get("cells_executed", 0),
+                        "categories": cov_res.get("categories", []),
+                        "coverage_before": cov_res.get("before_coverage_percentage", 0.0),
+                        "coverage_after": cov_res.get("after_coverage_percentage", 0.0),
+                    })
+                    if cov_res.get("cells_executed", 0) > 0:
+                        report["high_priority_actions"].append(
+                            f"Coverage-driven executor ran {cov_res.get('cells_executed')} cell audit(s) "
+                            f"({cov_res.get('before_coverage_percentage')}% -> {cov_res.get('after_coverage_percentage')}% coverage)."
+                        )
+                    report["phases_executed"].append("coverage_executor")
+                    report["tracks_executed"].append("coverage_executor")
+                except Exception as ex:
+                    logger.warning(f"Coverage executor error: {ex}")
+
+            # ==========================================
+            # TRACK 15: COVERAGE-DRIVEN GAP AGGREGATION
+            # ==========================================
+            if "aggregate" not in _resume_phases:
+                report["current_phase"] = "TRACK_15_AGGREGATE"
+                try:
+                    from backend.coverage_matrix import coverage_score, next_untested_cells
+                    score = coverage_score(project)
+                    report["coverage_summary"] = score
+                    gaps = next_untested_cells(project, limit=10)
+                    report["next_coverage_cells"] = gaps
+                    if gaps:
+                        top = gaps[0]
+                        report["high_priority_actions"].append(
+                            f"Coverage gap: test {top['category']} on {top['method']} {top['path']} "
+                            f"(status={top['current_status']})"
+                        )
+                    report["phases_executed"].append("aggregate")
+                    report["tracks_executed"].append("aggregate")
+                except Exception as ex:
+                    logger.warning(f"Coverage aggregation error: {ex}")
+
             # Gather final confirmed findings
             confirmed_findings = db.query(Finding).join(HttpLog).filter(
                 HttpLog.project == project
@@ -884,7 +1038,10 @@ async def run_autonomous_security_campaign(
     ports_profile: str = "top_100",
     enable_spa: bool = True,
     wait_for_completion: bool = False,
-    consecutive_5xx_threshold: int = 3
+    consecutive_5xx_threshold: int = 3,
+    campaign_id: Optional[str] = None,
+    carried_completed_phases: Optional[List[str]] = None,
+    carried_metrics: Optional[Dict[str, Any]] = None
 ) -> Dict[str, Any]:
     """
     Spawns a complete autonomous offensive security campaign.
@@ -892,34 +1049,45 @@ async def run_autonomous_security_campaign(
     preventing MCP 120s timeout errors. Call get_campaign_status(campaign_id) to poll progress.
     """
     target_info = classify_target_input(target_url)
-    campaign_id = f"camp_{uuid.uuid4().hex[:10]}"
+    campaign_id = campaign_id or f"camp_{uuid.uuid4().hex[:10]}"
+    existing_record = CAMPAIGN_REGISTRY.get(campaign_id) or {}
 
     circuit_breaker = CircuitBreaker(threshold=consecutive_5xx_threshold)
+
+    metrics_init = {
+        "ports_scanned": 0,
+        "open_ports": 0,
+        "endpoints_mapped": 0,
+        "forms_identified": 0,
+        "canaries_sprayed": 0,
+        "vulnerabilities_confirmed": 0,
+        "false_positives_filtered": 0
+    }
+    if carried_metrics:
+        metrics_init.update(carried_metrics)
 
     report_entry: Dict[str, Any] = {
         "campaign_id": campaign_id,
         "status": "RUNNING",
         "current_phase": "INITIALIZING",
-        "started_at": datetime.now().isoformat(),
+        "started_at": existing_record.get("started_at") or datetime.now().isoformat(),
         "completed_at": None,
         "target_input": target_url,
         "target_classification": target_info,
         "project": (project or "default").strip().lower(),
-        "tracks_executed": [],
-        "phases_executed": [],
-        "metrics": {
-            "ports_scanned": 0,
-            "open_ports": 0,
-            "endpoints_mapped": 0,
-            "forms_identified": 0,
-            "canaries_sprayed": 0,
-            "vulnerabilities_confirmed": 0,
-            "false_positives_filtered": 0
-        },
+        "tracks_executed": list(carried_completed_phases or []),
+        "phases_executed": list(carried_completed_phases or []),
+        "metrics": metrics_init,
         "circuit_breaker": {
             "is_tripped": False,
             "threshold": consecutive_5xx_threshold,
             "reason": ""
+        },
+        "checkpoint": {
+            "requested_modes": list(modes) if modes else ["auto"],
+            "completed_phases": list(carried_completed_phases or []),
+            "completed_tracks": list(carried_completed_phases or []),
+            "updated_at": datetime.now().isoformat()
         },
         "findings_summary": [],
         "high_priority_actions": [],
@@ -972,3 +1140,52 @@ async def run_autonomous_security_campaign(
             f"metrics, circuit-breaker health, and verified vulnerability findings."
         )
     }
+
+
+async def resume_campaign(
+    campaign_id: str,
+    wait_for_completion: bool = False
+) -> Dict[str, Any]:
+    """
+    Resumes a PAUSED/FAILED/interrupted campaign from its persisted checkpoint,
+    re-running only the tracks that have not yet completed.
+    """
+    data = get_campaign_status(campaign_id)
+    if not data or data.get("status") == "NOT_FOUND":
+        return {"status": "NOT_FOUND", "error": f"Campaign '{campaign_id}' was not found."}
+
+    checkpoint = data.get("checkpoint") or {}
+    completed_phases = set(checkpoint.get("completed_phases") or [])
+    requested_modes = checkpoint.get("requested_modes") or ["auto"]
+
+    # Map persisted track mode names to phase markers for skip detection
+    remaining_modes = [m for m in requested_modes if m not in completed_phases]
+    if not remaining_modes:
+        return {
+            "status": "ALREADY_COMPLETED",
+            "campaign_id": campaign_id,
+            "completed_phases": sorted(completed_phases),
+            "message": "All requested tracks already completed; nothing to resume."
+        }
+
+    target_input = data.get("target_input") or ""
+    project = data.get("project") or "default"
+
+    res = await run_autonomous_security_campaign(
+        target_url=target_input,
+        modes=remaining_modes,
+        project=project,
+        wait_for_completion=wait_for_completion,
+        campaign_id=campaign_id,
+        carried_completed_phases=sorted(completed_phases),
+        carried_metrics=data.get("metrics") or {}
+    )
+    new_id = res.get("campaign_id")
+    if new_id and new_id in CAMPAIGN_REGISTRY:
+        # Same campaign id is reused; checkpoint already carries forward prior completed phases.
+        CAMPAIGN_REGISTRY[new_id]["checkpoint"]["resumed_from"] = campaign_id
+        CAMPAIGN_REGISTRY[new_id]["resumed_from"] = campaign_id
+        _persist_campaign_to_db(CAMPAIGN_REGISTRY[new_id])
+    res["resumed_from"] = campaign_id
+    res["remaining_modes"] = remaining_modes
+    return res

@@ -189,10 +189,25 @@ class Finding(Base):
     remediation = Column(Text, nullable=True)
     verification_status = Column(String(64), default="UNVERIFIED", index=True)  # UNVERIFIED, VERIFIED_BY_ORACLE, FALSE_POSITIVE, MANUAL_REVIEW_REQUIRED
     oracle_name = Column(String(128), default="NONE", index=True)  # DIFFERENTIAL_SEMANTIC_ORACLE, CHROMIUM_DOM_ORACLE, OAST_CORRELATION_ORACLE, HEURISTIC
+    # Structured verification context persisted by the truthfulness gate
+    parameter = Column(String(255), nullable=True)
+    payload = Column(Text, nullable=True)
+    request_snapshot = Column(Text, nullable=True)  # JSON: {method,url,headers,body}
+    oracle_meta = Column(Text, nullable=True)       # JSON: raw oracle details/scores
+    oracle_verdict = Column(String(64), nullable=True)  # last deterministic verdict label
+    verified_at = Column(DateTime, nullable=True)
 
     log = relationship("HttpLog", back_populates="findings")
 
     def to_dict(self):
+        def _maybe_json(raw):
+            if raw is None:
+                return None
+            try:
+                return json.loads(raw)
+            except Exception:
+                return raw
+
         return {
             "id": self.id,
             "log_id": self.log_id,
@@ -203,7 +218,13 @@ class Finding(Base):
             "description": self.description,
             "remediation": self.remediation,
             "verification_status": self.verification_status or "UNVERIFIED",
-            "oracle_name": self.oracle_name or "NONE"
+            "oracle_name": self.oracle_name or "NONE",
+            "parameter": self.parameter,
+            "payload": self.payload,
+            "request_snapshot": _maybe_json(self.request_snapshot),
+            "oracle_meta": _maybe_json(self.oracle_meta),
+            "oracle_verdict": self.oracle_verdict,
+            "verified_at": self.verified_at.isoformat() if self.verified_at else None
         }
 
 
@@ -619,6 +640,7 @@ class CampaignRecord(Base):
     started_at = Column(String(64), default="")
     completed_at = Column(String(64), nullable=True)
     report_json = Column(Text, default="{}")
+    checkpoint_json = Column(Text, default="{}")  # Resumable track checkpoint state
     created_at = Column(DateTime, default=datetime.now)
     updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
 
@@ -627,6 +649,10 @@ class CampaignRecord(Base):
             rep = json.loads(self.report_json) if self.report_json else {}
         except Exception:
             rep = {}
+        try:
+            rep["checkpoint"] = json.loads(self.checkpoint_json) if self.checkpoint_json else {}
+        except Exception:
+            rep["checkpoint"] = {}
         rep["campaign_id"] = self.campaign_id
         rep["project"] = self.project or "default"
         rep["status"] = self.status or "RUNNING"
@@ -654,6 +680,7 @@ class FuzzerPayloadEntry(Base):
     description = Column(Text, default="")
     risk_level = Column(String(32), default="HIGH")  # LOW, MEDIUM, HIGH, CRITICAL
     tags = Column(String(255), default="")  # comma-separated: time-based, error-based, waf-bypass, oob, etc.
+    waf_vendor = Column(String(64), default="ALL", index=True)  # ALL, Cloudflare, AWS WAF, Akamai, ModSecurity, Imperva / Incapsula
     is_active = Column(Boolean, default=True)
     success_count = Column(Integer, default=0)
     created_at = Column(DateTime, default=datetime.now)
@@ -669,8 +696,180 @@ class FuzzerPayloadEntry(Base):
             "description": self.description or "",
             "risk_level": self.risk_level or "HIGH",
             "tags": [t.strip() for t in (self.tags or "").split(",") if t.strip()],
+            "waf_vendor": self.waf_vendor or "ALL",
             "is_active": bool(self.is_active),
             "success_count": self.success_count or 0,
+            "created_at": self.created_at.isoformat() if self.created_at else ""
+        }
+
+
+class WafProfile(Base):
+    """Persistent adaptive WAF fingerprint + bandit strategy statistics per project/host."""
+    __tablename__ = "waf_profiles"
+    __table_args__ = (
+        Index("ix_waf_profiles_proj_host", "project", "host"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True, index=True)
+    project = Column(String(100), default="default", index=True)
+    host = Column(String(255), default="", index=True)
+    vendor = Column(String(128), default="UNKNOWN")
+    confidence = Column(String(32), default="MEDIUM")
+    detection_count = Column(Integer, default=1)
+    stats_json = Column(Text, default="{}")  # {vuln_type: {strategy: {successes, failures, attempts}}}
+    recommendations_json = Column(Text, default="[]")
+    created_at = Column(DateTime, default=datetime.now)
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
+
+    def get_stats(self) -> dict:
+        try:
+            data = json.loads(self.stats_json) if self.stats_json else {}
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+
+    def set_stats(self, stats: dict):
+        self.stats_json = json.dumps(stats or {})
+
+    def to_dict(self):
+        try:
+            recs = json.loads(self.recommendations_json) if self.recommendations_json else []
+        except Exception:
+            recs = []
+        return {
+            "id": self.id,
+            "project": self.project or "default",
+            "host": self.host or "",
+            "vendor": self.vendor or "UNKNOWN",
+            "confidence": self.confidence or "MEDIUM",
+            "detection_count": self.detection_count or 1,
+            "stats": self.get_stats(),
+            "recommendations": recs,
+            "created_at": self.created_at.isoformat() if self.created_at else "",
+            "updated_at": self.updated_at.isoformat() if self.updated_at else ""
+        }
+
+
+class FeatureNode(Base):
+    """Normalized application feature extracted from routes, forms and observed traffic."""
+    __tablename__ = "feature_nodes"
+    __table_args__ = (
+        Index("ix_feature_nodes_proj_key", "project", "feature_key"),
+        Index("ix_feature_nodes_proj_kind", "project", "kind"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True, index=True)
+    project = Column(String(100), default="default", index=True)
+    host = Column(String(255), default="", index=True)
+    feature_key = Column(String(255), nullable=False, index=True)
+    name = Column(String(255), default="")
+    kind = Column(String(64), default="ENDPOINT")  # ENDPOINT, WORKFLOW, RESOURCE, AUTH, FORM, ADMIN, API, SCRIPT, FEATURE
+    method = Column(String(16), default="GET")
+    route = Column(String(512), default="")
+    params_json = Column(Text, default="[]")
+    source = Column(String(64), default="ENDPOINT")  # ENDPOINT, HTTP_LOG, SPIDER, JS_MINE, WORKFLOW
+    confidence = Column(String(16), default="MEDIUM")
+    metadata_json = Column(Text, default="{}")
+    created_at = Column(DateTime, default=datetime.now)
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
+
+    def to_dict(self):
+        try:
+            params = json.loads(self.params_json) if self.params_json else []
+        except Exception:
+            params = []
+        try:
+            metadata = json.loads(self.metadata_json) if self.metadata_json else {}
+        except Exception:
+            metadata = {}
+        return {
+            "id": self.id,
+            "project": self.project or "default",
+            "host": self.host or "",
+            "feature_key": self.feature_key,
+            "name": self.name or self.feature_key,
+            "kind": self.kind or "ENDPOINT",
+            "method": self.method or "GET",
+            "route": self.route or "",
+            "params": params,
+            "source": self.source or "ENDPOINT",
+            "confidence": self.confidence or "MEDIUM",
+            "metadata": metadata,
+            "created_at": self.created_at.isoformat() if self.created_at else "",
+            "updated_at": self.updated_at.isoformat() if self.updated_at else ""
+        }
+
+
+class FeatureEdge(Base):
+    """Directed relationship between two application features."""
+    __tablename__ = "feature_edges"
+    __table_args__ = (
+        Index("ix_feature_edges_proj_src", "project", "src_key"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True, index=True)
+    project = Column(String(100), default="default", index=True)
+    src_key = Column(String(255), nullable=False, index=True)
+    dst_key = Column(String(255), nullable=False, index=True)
+    relation = Column(String(64), default="RELATED_TO")  # USES, FOLLOWS, REQUIRES_AUTH, PARENT_OF, TRIGGERS, MUTATES
+    evidence = Column(Text, default="")
+    weight = Column(Integer, default=1)
+    created_at = Column(DateTime, default=datetime.now)
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "project": self.project or "default",
+            "src_key": self.src_key,
+            "dst_key": self.dst_key,
+            "relation": self.relation or "RELATED_TO",
+            "evidence": self.evidence or "",
+            "weight": self.weight or 1,
+            "created_at": self.created_at.isoformat() if self.created_at else ""
+        }
+
+
+class ChainRule(Base):
+    """Forward-chaining capability rule used to synthesize exploit chains."""
+    __tablename__ = "chain_rules"
+    __table_args__ = (
+        Index("ix_chain_rules_enabled_priority", "enabled", "priority"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True, index=True)
+    name = Column(String(128), unique=True, index=True, nullable=False)
+    project = Column(String(100), default="GLOBAL", index=True)
+    enabled = Column(Boolean, default=True)
+    priority = Column(Integer, default=100)
+    description = Column(Text, default="")
+    requires_json = Column(Text, default="[]")  # capability names required
+    produces_json = Column(Text, default="[]")  # capability names derived
+    severity = Column(String(16), default="HIGH")
+    category = Column(String(64), default="CHAIN")
+    crown_jewel_target = Column(Text, default="")
+    hop_template_json = Column(Text, default="[]")
+    created_at = Column(DateTime, default=datetime.now)
+
+    def to_dict(self):
+        def _load(raw, fallback):
+            try:
+                val = json.loads(raw) if raw else fallback
+                return val if isinstance(val, list) else fallback
+            except Exception:
+                return fallback
+        return {
+            "id": self.id,
+            "name": self.name,
+            "project": self.project or "GLOBAL",
+            "enabled": bool(self.enabled),
+            "priority": self.priority or 100,
+            "description": self.description or "",
+            "requires": _load(self.requires_json, []),
+            "produces": _load(self.produces_json, []),
+            "severity": self.severity or "HIGH",
+            "category": self.category or "CHAIN",
+            "crown_jewel_target": self.crown_jewel_target or "",
+            "hop_template": _load(self.hop_template_json, []),
             "created_at": self.created_at.isoformat() if self.created_at else ""
         }
 
@@ -721,6 +920,28 @@ def _run_migrations():
             cur.execute("ALTER TABLE findings ADD COLUMN verification_status VARCHAR(64) DEFAULT 'UNVERIFIED'")
         if "oracle_name" not in finding_cols:
             cur.execute("ALTER TABLE findings ADD COLUMN oracle_name VARCHAR(128) DEFAULT 'NONE'")
+        if "parameter" not in finding_cols:
+            cur.execute("ALTER TABLE findings ADD COLUMN parameter VARCHAR(255) DEFAULT NULL")
+        if "payload" not in finding_cols:
+            cur.execute("ALTER TABLE findings ADD COLUMN payload TEXT DEFAULT NULL")
+        if "request_snapshot" not in finding_cols:
+            cur.execute("ALTER TABLE findings ADD COLUMN request_snapshot TEXT DEFAULT NULL")
+        if "oracle_meta" not in finding_cols:
+            cur.execute("ALTER TABLE findings ADD COLUMN oracle_meta TEXT DEFAULT NULL")
+        if "oracle_verdict" not in finding_cols:
+            cur.execute("ALTER TABLE findings ADD COLUMN oracle_verdict VARCHAR(64) DEFAULT NULL")
+        if "verified_at" not in finding_cols:
+            cur.execute("ALTER TABLE findings ADD COLUMN verified_at DATETIME DEFAULT NULL")
+
+        cur.execute("PRAGMA table_info(campaign_records)")
+        camp_cols = [row[1] for row in cur.fetchall()]
+        if "checkpoint_json" not in camp_cols:
+            cur.execute("ALTER TABLE campaign_records ADD COLUMN checkpoint_json TEXT DEFAULT '{}'")
+
+        cur.execute("PRAGMA table_info(fuzzer_payload_vault)")
+        payload_cols = [row[1] for row in cur.fetchall()]
+        if "waf_vendor" not in payload_cols:
+            cur.execute("ALTER TABLE fuzzer_payload_vault ADD COLUMN waf_vendor VARCHAR(64) DEFAULT 'ALL'")
 
         # Performance Indexes for zero-lag filtering & sorting
         cur.execute("CREATE INDEX IF NOT EXISTS ix_http_logs_proj_id ON http_logs(project, id DESC)")
@@ -752,6 +973,12 @@ def _run_migrations():
         cur.execute("CREATE INDEX IF NOT EXISTS ix_payload_source ON fuzzer_payload_vault(source)")
         cur.execute("CREATE INDEX IF NOT EXISTS ix_findings_verif_status ON findings(verification_status)")
         cur.execute("CREATE INDEX IF NOT EXISTS ix_findings_oracle ON findings(oracle_name)")
+        cur.execute("CREATE INDEX IF NOT EXISTS ix_waf_profiles_proj_host ON waf_profiles(project, host)")
+        cur.execute("CREATE INDEX IF NOT EXISTS ix_feature_nodes_proj_key ON feature_nodes(project, feature_key)")
+        cur.execute("CREATE INDEX IF NOT EXISTS ix_feature_nodes_proj_kind ON feature_nodes(project, kind)")
+        cur.execute("CREATE INDEX IF NOT EXISTS ix_feature_edges_proj_src ON feature_edges(project, src_key)")
+        cur.execute("CREATE INDEX IF NOT EXISTS ix_chain_rules_enabled_priority ON chain_rules(enabled, priority)")
+        cur.execute("CREATE INDEX IF NOT EXISTS ix_payload_waf_vendor ON fuzzer_payload_vault(waf_vendor)")
         con.commit()
     except Exception:
         pass

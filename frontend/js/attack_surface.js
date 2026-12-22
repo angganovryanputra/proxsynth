@@ -31,6 +31,9 @@ window.AttackSurfaceModule = {
       attackPathsData: null,
       showAttackPathsModal: false,
       isGeneratingAttackPaths: false,
+      featureMapData: null,
+      showFeatureMapModal: false,
+      isLoadingFeatureMap: false,
       attackGraphViewMode: 'visual', // 'visual' | 'chains' | 'mermaid'
       interactiveGraphData: null,
       interactiveGraphFilter: 'ALL',
@@ -314,6 +317,27 @@ window.AttackSurfaceModule = {
         alert('Failed to infer endpoints: ' + err);
       } finally {
         this.isInferringRoutes = false;
+      }
+    },
+
+    async viewFeatureMap() {
+      this.isLoadingFeatureMap = true;
+      const proj = this.selectedProject === 'ALL' ? 'all' : (this.selectedProject || 'default');
+      try {
+        const resp = await fetch(`/api/feature-graph?project=${encodeURIComponent(proj)}&rebuild=true`);
+        if (resp.ok) {
+          this.featureMapData = await resp.json();
+          this.showFeatureMapModal = true;
+          this.$nextTick(() => {
+            if (window.lucide) lucide.createIcons();
+          });
+        } else {
+          alert('Failed to map application features');
+        }
+      } catch (err) {
+        alert('Failed to map application features: ' + err);
+      } finally {
+        this.isLoadingFeatureMap = false;
       }
     },
 

@@ -529,6 +529,35 @@ def suggest_attack_actions(
             "tool_arguments": {"log_id": log_id}
         })
 
+    # 12b. WAF / Bot-Protection Block -> Adaptive WAF Bypass Action
+    try:
+        from backend.waf_mutator import analyze_waf_response
+        waf_analysis = analyze_waf_response(
+            status_code=int(response_status) if response_status is not None else 0,
+            headers=response_headers or {},
+            body=response_body or ""
+        )
+        if waf_analysis.get("is_blocked_response") or waf_analysis.get("waf_detected"):
+            vendor_info = (waf_analysis.get("vendors") or [{}])[0]
+            vendor = vendor_info.get("vendor", "UNKNOWN")
+            suggestions.append({
+                "vulnerability_focus": f"WAF Block / Evasion ({vendor})",
+                "severity_potential": "INFO",
+                "confidence": "HIGH" if waf_analysis.get("waf_detected") else "MEDIUM",
+                "trigger_reason": (
+                    f"Response flagged as WAF-blocked (HTTP {response_status}); active vendor suspected: {vendor}. "
+                    f"Switch to adaptive WAF bypass strategies."
+                ),
+                "recommended_mcp_tool": "mutate_payload",
+                "tool_arguments": {
+                    "raw_payload": "' OR 1=1--",
+                    "vuln_type": "SQLI",
+                    "strategy": ",".join(vendor_info.get("default_strategies", [])[:3]) or "ALL"
+                }
+            })
+    except Exception:
+        pass
+
     # 13. Target Context-Aware Memory: Deep Tech-Stack Fingerprinting & Database Vault Matching
     try:
         from backend.tech_fingerprinter import fingerprint_tech_stack

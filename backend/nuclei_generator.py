@@ -27,17 +27,43 @@ def _sanitize_id(text: str) -> str:
 
 def _map_cwe_reference(category: str) -> List[str]:
     """Maps security category to standard CWE / OWASP references."""
-    cat = (category or "").lower()
+    cat = (category or "").lower().replace("_", " ").replace("-", " ")
     refs = ["https://github.com/angganovryanputra/proxynth"]
-    if "sql" in cat or "injection" in cat:
+    if "lfi" in cat or "path traversal" in cat or "local file inclusion" in cat or "file inclusion" in cat:
+        refs.extend(["https://cwe.mitre.org/data/definitions/22.html", "https://owasp.org/www-community/attacks/Path_Traversal"])
+    elif "xxe" in cat or "xml external" in cat or "deserial" in cat:
+        refs.extend(["https://cwe.mitre.org/data/definitions/611.html", "https://owasp.org/www-community/vulnerabilities/XML_External_Entity_(XXE)_Processing"])
+    elif "csrf" in cat or "request forgery" in cat:
+        refs.extend(["https://cwe.mitre.org/data/definitions/352.html", "https://owasp.org/www-community/attacks/csrf"])
+    elif "cors" in cat or "cross origin" in cat or "cross-origin" in cat:
+        refs.extend(["https://cwe.mitre.org/data/definitions/942.html", "https://owasp.org/www-project-web-security-testing-guide/latest/4-Web_Application_Security_Testing/11-Client-side_Testing/07-Testing_Cross_Origin_Resource_Sharing"])
+    elif "open redirect" in cat or "unvalidated redirect" in cat:
+        refs.extend(["https://cwe.mitre.org/data/definitions/601.html", "https://owasp.org/www-community/vulnerabilities/Unvalidated_Redirects_and_Forwards_Cheat_Sheet"])
+    elif "upload" in cat:
+        refs.extend(["https://cwe.mitre.org/data/definitions/434.html", "https://owasp.org/www-community/vulnerabilities/Unrestricted_File_Upload"])
+    elif "smuggling" in cat or "desync" in cat:
+        refs.extend(["https://cwe.mitre.org/data/definitions/444.html", "https://owasp.org/www-community/attacks/HTTP_Request_Smuggling"])
+    elif "cache poison" in cat or "cache deception" in cat or "cache" in cat:
+        refs.extend(["https://cwe.mitre.org/data/definitions/349.html", "https://owasp.org/www-community/attacks/Web_Cache_Poisoning"])
+    elif "race" in cat or "toctou" in cat:
+        refs.extend(["https://cwe.mitre.org/data/definitions/362.html", "https://owasp.org/www-community/vulnerabilities/Race_Conditions"])
+    elif "mass assignment" in cat:
+        refs.extend(["https://cwe.mitre.org/data/definitions/915.html", "https://cheatsheetseries.owasp.org/cheatsheets/Mass_Assignment_Cheat_Sheet.html"])
+    elif "business logic" in cat or "logic" in cat:
+        refs.extend(["https://cwe.mitre.org/data/definitions/840.html", "https://owasp.org/www-community/vulnerabilities/Business_logic_vulnerability"])
+    elif "bfla" in cat or "function level" in cat:
+        refs.extend(["https://cwe.mitre.org/data/definitions/285.html", "https://owasp.org/API-Security/editions/2023/en/0xa5-broken-function-level-authorization/"])
+    elif "jwt" in cat or "token" in cat:
+        refs.extend(["https://cwe.mitre.org/data/definitions/347.html", "https://owasp.org/API-Security/editions/2023/en/0xa2-broken-authentication/"])
+    elif "sql" in cat or "injection" in cat:
         refs.extend(["https://cwe.mitre.org/data/definitions/89.html", "https://owasp.org/Top10/A03_2021-Injection/"])
-    elif "bola" in cat or "idor" in cat or "authorization" in cat:
+    elif "bola" in cat or "idor" in cat or "authorization" in cat or "object level" in cat:
         refs.extend(["https://cwe.mitre.org/data/definitions/639.html", "https://owasp.org/API-Security/editions/2023/en/0xa1-broken-object-level-authorization/"])
-    elif "xss" in cat or "cross-site scripting" in cat:
+    elif "xss" in cat or "cross site scripting" in cat:
         refs.extend(["https://cwe.mitre.org/data/definitions/79.html", "https://owasp.org/Top10/A03_2021-Injection/"])
-    elif "jwt" in cat or "token" in cat or "auth" in cat:
+    elif "auth" in cat:
         refs.extend(["https://cwe.mitre.org/data/definitions/287.html", "https://owasp.org/API-Security/editions/2023/en/0xa2-broken-authentication/"])
-    elif "ssrf" in cat:
+    elif "ssrf" in cat or "oast" in cat or "blind canary" in cat:
         refs.extend(["https://cwe.mitre.org/data/definitions/918.html", "https://owasp.org/Top10/A10_2021-Server-Side_Request_Forgery_%28SSRF%29/"])
     elif "cors" in cat or "misconfiguration" in cat:
         refs.extend(["https://cwe.mitre.org/data/definitions/16.html", "https://owasp.org/Top10/A05_2021-Security_Misconfiguration/"])

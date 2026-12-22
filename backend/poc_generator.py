@@ -71,23 +71,146 @@ CWE_MAPPINGS = {
         "name": "Exposure of Sensitive Information to an Unauthorized Actor",
         "cvss": "5.3",
         "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N"
+    },
+    "Broken Function Level Authorization": {
+        "cwe_id": "CWE-285",
+        "name": "Improper Authorization (BFLA / Privilege Escalation)",
+        "cvss": "8.8",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"
+    },
+    "Local File Inclusion": {
+        "cwe_id": "CWE-22",
+        "name": "Improper Limitation of a Pathname to a Restricted Directory ('Path Traversal')",
+        "cvss": "7.5",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N"
+    },
+    "XXE": {
+        "cwe_id": "CWE-611",
+        "name": "Improper Restriction of XML External Entity Reference",
+        "cvss": "9.1",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N"
+    },
+    "CSRF": {
+        "cwe_id": "CWE-352",
+        "name": "Cross-Site Request Forgery (CSRF)",
+        "cvss": "8.8",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:H"
+    },
+    "CORS Misconfiguration": {
+        "cwe_id": "CWE-942",
+        "name": "Permissive Cross-domain Policy with Untrusted Domains",
+        "cvss": "7.5",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N"
+    },
+    "Open Redirect": {
+        "cwe_id": "CWE-601",
+        "name": "URL Redirection to Untrusted Site ('Open Redirect')",
+        "cvss": "6.1",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N"
+    },
+    "Unrestricted File Upload": {
+        "cwe_id": "CWE-434",
+        "name": "Unrestricted Upload of File with Dangerous Type",
+        "cvss": "9.8",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
+    },
+    "Race Condition": {
+        "cwe_id": "CWE-362",
+        "name": "Concurrent Execution using Shared Resource with Improper Synchronization (Race Condition)",
+        "cvss": "7.4",
+        "vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:N"
+    },
+    "HTTP Request Smuggling": {
+        "cwe_id": "CWE-444",
+        "name": "Inconsistent Interpretation of HTTP Requests ('HTTP Request/Response Smuggling')",
+        "cvss": "9.8",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
+    },
+    "Web Cache Poisoning": {
+        "cwe_id": "CWE-349",
+        "name": "Acceptance of Extraneous Untrusted Data With Trusted Data (Web Cache Poisoning)",
+        "cvss": "7.5",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:H/A:N"
+    },
+    "JWT Security": {
+        "cwe_id": "CWE-347",
+        "name": "Improper Verification of Cryptographic Signature (JWT Tampering)",
+        "cvss": "9.1",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N"
+    },
+    "Mass Assignment": {
+        "cwe_id": "CWE-915",
+        "name": "Improperly Controlled Modification of Dynamically-Determined Object Attributes",
+        "cvss": "8.8",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:N"
+    },
+    "Business Logic Flaw": {
+        "cwe_id": "CWE-840",
+        "name": "Business Logic Errors",
+        "cvss": "6.5",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:N/I:H/A:N"
+    },
+    "Insecure Deserialization": {
+        "cwe_id": "CWE-502",
+        "name": "Deserialization of Untrusted Data",
+        "cvss": "9.8",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
+    },
+    "Server-Side Template Injection": {
+        "cwe_id": "CWE-1336",
+        "name": "Improper Neutralization of Special Elements Used in a Template Engine (SSTI)",
+        "cvss": "9.8",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
     }
 }
+
+# Ordered keyword -> CWE_MAPPINGS entry. More specific categories first so that
+# e.g. "BOLA / BFLA / JWT" never falls into the generic Information Disclosure or
+# Injection buckets.
+_CWE_KEYWORD_RULES = [
+    (("jwt", "json web token", "token tamper", "token security"), "JWT Security"),
+    (("request smuggling", "smuggling", "desync"), "HTTP Request Smuggling"),
+    (("cache poison", "cache deception", "web cache"), "Web Cache Poisoning"),
+    (("race condition", "race_condition", "toctou", "concurrency"), "Race Condition"),
+    (("csrf", "request forgery"), "CSRF"),
+    (("cors", "cross origin", "cross-origin"), "CORS Misconfiguration"),
+    (("open redirect", "unvalidated redirect"), "Open Redirect"),
+    (("xxe", "xml external"), "XXE"),
+    (("lfi", "path traversal", "local file inclusion", "file inclusion"), "Local File Inclusion"),
+    (("file upload", "unrestricted upload"), "Unrestricted File Upload"),
+    (("mass assignment",), "Mass Assignment"),
+    (("business logic", "logic flaw", "numeric logic"), "Business Logic Flaw"),
+    (("bfla", "function level", "function-level"), "Broken Function Level Authorization"),
+    (("bola", "idor", "broken object", "object level", "object-level"), "Broken Object Level Authorization"),
+    (("ssrf", "server-side request forgery", "server side request forgery"), "Server-Side Request Forgery"),
+    (("sql injection", "sqli"), "SQL Injection"),
+    (("command injection", "os command", "remote code execution"), "Command Injection"),
+    (("ssti", "template injection"), "Server-Side Template Injection"),
+    (("deserial",), "Insecure Deserialization"),
+    (("authentication bypass", "auth bypass", "broken auth"), "Authentication Bypass"),
+    (("information disclosure", "sensitive information", "api key", "leaked token",
+      "credential", "secret exposure", "exposure"), "Information Disclosure"),
+]
 
 
 def _match_cwe(category: str, title: str) -> Dict[str, str]:
     combined = f"{category} {title}".lower()
+    norm = combined.replace("_", " ").replace("-", " ")
     # Check stored XSS specifically
     if "stored" in combined and ("xss" in combined or "cross-site scripting" in combined):
         return CWE_MAPPINGS["Stored XSS"]
     # Check reflected XSS or generic XSS (standard CVSS 3.1 Reflected is 6.1)
     if "reflected" in combined and ("xss" in combined or "cross-site scripting" in combined):
         return CWE_MAPPINGS["Reflected XSS"]
-    if "xss" in combined or "cross-site scripting" in combined:
+    if "xss" in combined or "cross-site scripting" in combined or "cross site scripting" in norm:
         return CWE_MAPPINGS["Reflected XSS"]
 
+    for keywords, cwe_key in _CWE_KEYWORD_RULES:
+        if any(kw in norm for kw in keywords):
+            return CWE_MAPPINGS[cwe_key]
+
     for key, data in CWE_MAPPINGS.items():
-        if key.lower() in combined:
+        if key.lower() in norm:
             return data
     return {
         "cwe_id": "CWE-20",

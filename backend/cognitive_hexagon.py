@@ -119,6 +119,72 @@ CVSS_V4_MAPPINGS = {
         "severity": "HIGH",
         "cwe": "CWE-306"
     },
+    "MASS_ASSIGNMENT": {
+        "vector": "CVSS:4.0/AV:N/AC:L/AT:N/PR:L/UI:N/VC:H/VI:H/VA:N/SC:N/SI:N/SA:N",
+        "score": 8.5,
+        "severity": "HIGH",
+        "cwe": "CWE-915"
+    },
+    "CSRF": {
+        "vector": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:A/VC:H/VI:H/VA:N/SC:N/SI:N/SA:N",
+        "score": 8.5,
+        "severity": "HIGH",
+        "cwe": "CWE-352"
+    },
+    "CORS_MISCONFIG": {
+        "vector": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:N/VA:N/SC:N/SI:N/SA:N",
+        "score": 7.5,
+        "severity": "HIGH",
+        "cwe": "CWE-942"
+    },
+    "OPEN_REDIRECT": {
+        "vector": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:A/VC:N/VI:N/VA:N/SC:L/SI:L/SA:N",
+        "score": 5.1,
+        "severity": "MEDIUM",
+        "cwe": "CWE-601"
+    },
+    "XXE_DESERIALIZE": {
+        "vector": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:N/SC:H/SI:N/SA:N",
+        "score": 9.2,
+        "severity": "CRITICAL",
+        "cwe": "CWE-611"
+    },
+    "REQUEST_SMUGGLING": {
+        "vector": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:N/SC:N/SI:H/SA:N",
+        "score": 8.7,
+        "severity": "HIGH",
+        "cwe": "CWE-444"
+    },
+    "CACHE_POISONING": {
+        "vector": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:N/VI:H/VA:N/SC:N/SI:H/SA:N",
+        "score": 7.5,
+        "severity": "HIGH",
+        "cwe": "CWE-349"
+    },
+    "RACE_CONDITION": {
+        "vector": "CVSS:4.0/AV:N/AC:H/AT:N/PR:L/UI:N/VC:H/VI:H/VA:N/SC:N/SI:N/SA:N",
+        "score": 7.1,
+        "severity": "HIGH",
+        "cwe": "CWE-362"
+    },
+    "LFI_PATH_TRAVERSAL": {
+        "vector": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:N/VA:N/SC:N/SI:N/SA:N",
+        "score": 7.5,
+        "severity": "HIGH",
+        "cwe": "CWE-22"
+    },
+    "FILE_UPLOAD": {
+        "vector": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N",
+        "score": 9.3,
+        "severity": "CRITICAL",
+        "cwe": "CWE-434"
+    },
+    "JWT_SECURITY": {
+        "vector": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:N/SC:N/SI:N/SA:N",
+        "score": 8.7,
+        "severity": "HIGH",
+        "cwe": "CWE-347"
+    },
     "DEFAULT": {
         "vector": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:L/VI:L/VA:N/SC:N/SI:N/SA:N",
         "score": 5.3,
@@ -157,13 +223,27 @@ def _next_action(
 # Verbose advisor focus label -> the proxsynth_audit `vuln_focus` enum the LLM must
 # pass next. Ordered: more specific facets win over the generic injection/fuzz bucket.
 _AUDIT_FOCUS_KEYWORDS = [
+    ("swarm", ("SWARM", "WORKFLOW STATE MACHINE")),
     ("graphql", ("GRAPHQL",)),
-    ("xss", ("XSS",)),
-    ("oast", ("SSRF", "OAST", "CALLBACK", "OUT-OF-BAND", "REDIRECT")),
+    ("xss", ("XSS", "CROSS-SITE SCRIPTING", "CROSS SITE SCRIPTING")),
+    # Specific hard-coverage categories win over the generic buckets below.
+    ("open_redirect", ("OPEN REDIRECT", "OPEN_REDIRECT", "UNVALIDATED REDIRECT")),
+    ("upload", ("FILE UPLOAD", "FILE_UPLOAD", "UNRESTRICTED UPLOAD", "UNRESTRICTED FILE")),
+    ("lfi", ("LFI", "PATH TRAVERSAL", "PATH_TRAVERSAL", "LOCAL FILE INCLUSION", "LOCAL FILE")),
+    ("xxe", ("XXE", "XML EXTERNAL ENTITY", "XML EXTERNAL")),
+    ("csrf", ("CSRF", "CROSS-SITE REQUEST FORGERY", "CROSS SITE REQUEST FORGERY")),
+    ("cors", ("CORS", "CROSS-ORIGIN", "CROSS ORIGIN")),
+    ("race", ("RACE CONDITION", "RACE_CONDITION", "TOCTOU", "CONCURRENCY")),
+    ("cache", ("CACHE POISON", "CACHE_POISON", "CACHE DECEPTION", "WEB CACHE")),
+    ("jwt", ("JWT", "JSON WEB TOKEN", "TOKEN SECURITY", "TOKEN TAMPERING")),
+    ("smuggling", ("REQUEST SMUGGLING", "REQUEST_SMUGGLING", "SMUGGLING", "HTTP DESYNC")),
+    # OAST covers blind out-of-band callbacks only (redirects are routed above).
+    ("oast", ("SSRF", "OAST", "CALLBACK", "OUT-OF-BAND")),
     ("access_control", ("BOLA", "IDOR", "OBJECT LEVEL", "FUNCTION LEVEL", "BFLA",
-                        "JWT", "CORS", "ACCESS", "PRIVILEGE")),
-    ("logic", ("NUMERIC", "LOGIC", "CURRENCY", "PRICE", "MASS ASSIGNMENT", "RACE")),
-    ("fuzz", ("INJECTION", "SQLI", "SSTI", "UPLOAD", "FUZZ", "STACK", "FILE")),
+                        "ACCESS CONTROL", "ACCESS", "PRIVILEGE")),
+    ("logic", ("NUMERIC", "LOGIC", "CURRENCY", "PRICE", "MASS ASSIGNMENT", "MASS_ASSIGNMENT",
+               "WORKFLOW", "APPROVAL", "STATE MACHINE")),
+    ("fuzz", ("INJECTION", "SQLI", "SQL INJECTION", "SSTI", "FUZZ", "STACK")),
 ]
 
 
@@ -192,7 +272,33 @@ def _conf_label_to_num(label: Any) -> float:
 
 
 def get_cvss_v4_rating(category: str) -> Dict[str, Any]:
-    cat = (category or "").upper()
+    cat = (category or "").upper().replace("_", " ").replace("-", " ")
+    if "OPEN REDIRECT" in cat or "UNVALIDATED REDIRECT" in cat:
+        return CVSS_V4_MAPPINGS["OPEN_REDIRECT"]
+    if "LFI" in cat.split() or "LFI" in cat or "PATH TRAVERSAL" in cat or "LOCAL FILE" in cat:
+        return CVSS_V4_MAPPINGS["LFI_PATH_TRAVERSAL"]
+    if "XXE" in cat or "XML EXTERNAL" in cat or "DESERIAL" in cat:
+        return CVSS_V4_MAPPINGS["XXE_DESERIALIZE"]
+    if "CSRF" in cat or "REQUEST FORGERY" in cat:
+        return CVSS_V4_MAPPINGS["CSRF"]
+    if "CORS" in cat or "CROSS ORIGIN" in cat:
+        return CVSS_V4_MAPPINGS["CORS_MISCONFIG"]
+    if "SMUGGLING" in cat or "DESYNC" in cat:
+        return CVSS_V4_MAPPINGS["REQUEST_SMUGGLING"]
+    if "CACHE POISON" in cat or "CACHE DECEPTION" in cat or "CACHE" in cat:
+        return CVSS_V4_MAPPINGS["CACHE_POISONING"]
+    if "RACE" in cat or "TOCTOU" in cat:
+        return CVSS_V4_MAPPINGS["RACE_CONDITION"]
+    if "UPLOAD" in cat:
+        return CVSS_V4_MAPPINGS["FILE_UPLOAD"]
+    if "JWT" in cat or "TOKEN" in cat:
+        return CVSS_V4_MAPPINGS["JWT_SECURITY"]
+    if "MASS ASSIGNMENT" in cat:
+        return CVSS_V4_MAPPINGS["MASS_ASSIGNMENT"]
+    if "STORED XSS" in cat:
+        return CVSS_V4_MAPPINGS["STORED_XSS"]
+    if "XSS" in cat:
+        return CVSS_V4_MAPPINGS["REFLECTED_XSS"]
     if "SQL" in cat or "INJECTION" in cat:
         return CVSS_V4_MAPPINGS["SQL_INJECTION"]
     if "BOLA" in cat or "IDOR" in cat:
@@ -203,10 +309,6 @@ def get_cvss_v4_rating(category: str) -> Dict[str, Any]:
         return CVSS_V4_MAPPINGS["SSRF"]
     if "LOGIC" in cat or "NUMERIC" in cat or "PRICE" in cat:
         return CVSS_V4_MAPPINGS["NUMERIC_LOGIC"]
-    if "STORED XSS" in cat:
-        return CVSS_V4_MAPPINGS["STORED_XSS"]
-    if "XSS" in cat:
-        return CVSS_V4_MAPPINGS["REFLECTED_XSS"]
     if "UNAUTHENTICATED" in cat or "UNAUTH" in cat:
         return CVSS_V4_MAPPINGS["UNAUTHENTICATED_ACCESS"]
     return CVSS_V4_MAPPINGS["DEFAULT"]
@@ -863,6 +965,10 @@ async def audit_intent_router(
             has_numeric_param = any(_NUMERIC_PARAM_PATTERN.match(k) for k in query_dict.keys()) or (params and any(_NUMERIC_PARAM_PATTERN.match(str(k)) for k in params.keys()))
             has_ssrf_param = any(_SSRF_PARAM_PATTERN.match(k) or _OPEN_REDIRECT_PARAM_PATTERN.match(k) for k in query_dict.keys())
             has_graphql = bool(_GRAPHQL_PATH_PATTERN.search(path)) or (body and _GRAPHQL_BODY_PATTERN.search(body))
+            has_file_param = (
+                any(str(k).lower() in ("file", "filename", "path", "page", "template", "doc", "download", "folder", "dir", "lang") for k in query_dict.keys())
+                or any(tok in path.lower() for tok in ("/download", "/file", "/files/", "/render", "/include", "/view"))
+            )
 
             # 1. Numeric / Pricing / Commercial Logic Flaws
             if has_numeric_param:
@@ -870,6 +976,9 @@ async def audit_intent_router(
             # 2. SSRF / Out-of-band Callbacks
             elif has_ssrf_param:
                 clean_focus = "oast"
+            # 2b. Local File Inclusion / Path Traversal surface
+            elif has_file_param:
+                clean_focus = "lfi"
             # 3. Broken Access Control (BOLA / BFLA)
             elif has_object_id or has_admin_path or (domain_sessions >= 2):
                 clean_focus = "access_control"
@@ -1041,7 +1150,67 @@ async def audit_intent_router(
                 )
             }
 
-        elif clean_focus in ("logic", "numeric", "pricing"):
+        elif clean_focus in ("exploit_chain", "chain_rules", "chain_plan"):
+            from backend.chain_engine import synthesize_chains_from_rules
+            rule_res = synthesize_chains_from_rules(project=proj, min_confidence=0.5)
+            db.close()
+            return {
+                "status": "success",
+                "facet": "audit",
+                "vulnerability_focus": "Exploit Chain Synthesis (Forward-Chaining Capability Rule Engine)",
+                "routed_engine": "chain_rule_engine",
+                "target_url": target_url,
+                "project": proj,
+                "capabilities": rule_res.get("capabilities", {}),
+                "derived_capabilities": rule_res.get("derived_capabilities", []),
+                "chains": rule_res.get("chains", []),
+                "synthesized_chains_count": rule_res.get("synthesized_chains_count", 0),
+                "next_action": _next_action(
+                    "proxsynth_audit",
+                    "Review synthesized exploit chains; audit the highest-confidence foothold endpoint next.",
+                    confidence=0.7, vuln_focus="auto", project=proj
+                )
+            }
+
+        elif clean_focus in ("swarm", "workflow_audit", "specialized_swarm", "business_logic_swarm"):
+            db.close()  # release before network-heavy swarm runs
+            from backend.worker_swarm import run_specialized_swarm
+            from backend.workflow_inferer import infer_workflow_state_machine
+            wf = infer_workflow_state_machine(project=proj)
+            targets = []
+            for w in (wf.get("workflows") or [])[:5]:
+                for st in (w.get("steps") or [])[:1]:
+                    if st.get("url"):
+                        targets.append(st["url"])
+            if target_url and target_url.startswith(("http://", "https://")):
+                targets.insert(0, target_url)
+            targets = list(dict.fromkeys(targets))[:5] or [target_url]
+            swarm_res = await run_specialized_swarm(
+                "business_logic", targets, project=proj, concurrency=min(3, len(targets))
+            )
+            return {
+                "status": "success",
+                "facet": "audit",
+                "vulnerability_focus": "Workflow State-Machine Inference + Specialized Swarm Audit",
+                "routed_engine": "specialized_worker_swarm",
+                "target_url": target_url,
+                "project": proj,
+                "cvss_v4_baseline": get_cvss_v4_rating("NUMERIC_LOGIC"),
+                "workflow_inference": {
+                    "workflow_count": wf.get("workflow_count", 0),
+                    "workflows": wf.get("workflows", [])[:5],
+                    "test_candidates": wf.get("test_candidates", [])[:10],
+                },
+                "swarm_result": swarm_res,
+                "remediation": "Enforce workflow-state transitions server-side and validate all numeric/role fields.",
+                "next_action": _next_action(
+                    "proxsynth_autonomous_step",
+                    "Workflow swarm completed; continue the loop to verify anomalies and cover remaining cells.",
+                    confidence=0.75, project=proj
+                )
+            }
+
+        elif clean_focus in ("logic", "numeric", "pricing", "business_logic", "workflow"):
             target_log_id = log_id
             if not target_log_id:
                 log_synth = HttpLog(
@@ -1063,6 +1232,11 @@ async def audit_intent_router(
             db.close()  # release before the network-heavy business-logic probes
             from backend.business_logic_auditor import audit_business_logic_flow
             res = await audit_business_logic_flow(log_id=target_log_id, project=proj)
+            try:
+                from backend.workflow_inferer import infer_workflow_state_machine
+                wf_info = infer_workflow_state_machine(project=proj)
+            except Exception:
+                wf_info = {"workflow_count": 0, "workflows": [], "test_candidates": []}
             cvss_info = get_cvss_v4_rating("NUMERIC_LOGIC")
             return {
                 "status": "success",
@@ -1077,6 +1251,8 @@ async def audit_intent_router(
                 "vectors_tested": res.get("vectors_tested", []),
                 "engines_run": res.get("engines_run", []),
                 "findings": res.get("findings", []),
+                "inferred_workflows": wf_info.get("workflow_count", 0),
+                "workflow_test_candidates": wf_info.get("test_candidates", [])[:5],
                 "recommendation": res.get("recommendation"),
                 "remediation": "Enforce workflow-state transitions and privilege fields server-side; never trust client-supplied status/approved/role, and validate numeric lower bounds.",
                 "next_action": res.get("next_action") or _next_action(
@@ -1315,6 +1491,75 @@ async def audit_intent_router(
                     "proxsynth_autonomous_step",
                     "JWT audit complete; continue the autonomous loop.",
                     confidence=0.72, project=proj
+                )
+            }
+
+        elif clean_focus in (
+            "lfi", "file_inclusion", "path_traversal",
+            "xxe", "xxe_deserialize",
+            "open_redirect", "cors", "cors_misconfig",
+            "smuggling", "request_smuggling",
+        ):
+            from backend.autonomous_engine import (
+                _probe_lfi,
+                _probe_xxe,
+                _probe_open_redirect,
+                _probe_cors,
+                _probe_request_smuggling,
+                persist_synthetic_finding,
+            )
+            db.close()
+            if clean_focus in ("lfi", "file_inclusion", "path_traversal"):
+                probe_category = "LFI_PATH_TRAVERSAL"
+                hit = await _probe_lfi(target_url, method.upper(), params or {}, headers or {}, None, project=proj)
+                finding_title = "Local File Inclusion / Path Traversal"
+            elif clean_focus in ("xxe", "xxe_deserialize"):
+                probe_category = "XXE_DESERIALIZE"
+                hit = await _probe_xxe(target_url, method.upper(), headers or {}, project=proj) if method.upper() in ("POST", "PUT", "PATCH") else None
+                finding_title = "XML External Entity (XXE) Injection"
+            elif clean_focus == "open_redirect":
+                probe_category = "OPEN_REDIRECT"
+                hit = await _probe_open_redirect(target_url, method.upper(), headers or {}, project=proj)
+                finding_title = "Open Redirect"
+            elif clean_focus in ("cors", "cors_misconfig"):
+                probe_category = "CORS_MISCONFIG"
+                hit = await _probe_cors(target_url, method.upper(), headers or {}, project=proj)
+                finding_title = "Permissive CORS Configuration"
+            else:
+                probe_category = "REQUEST_SMUGGLING"
+                hit = await _probe_request_smuggling(target_url, headers or {}, project=proj)
+                finding_title = "HTTP Request Smuggling"
+
+            finding_id = None
+            if hit:
+                hit_dict = hit if isinstance(hit, dict) else {}
+                finding_id = await persist_synthetic_finding(
+                    project=proj,
+                    url=target_url,
+                    method=method.upper(),
+                    category=probe_category,
+                    title=finding_title,
+                    severity="CRITICAL" if probe_category == "REQUEST_SMUGGLING" else "HIGH",
+                    evidence=hit.get("evidence", "") if isinstance(hit, dict) else str(hit),
+                    description=finding_title,
+                    parameter=hit_dict.get("parameter"),
+                    payload=hit_dict.get("payload") or hit_dict.get("location") or hit_dict.get("signature"),
+                    oracle_meta=hit_dict,
+                )
+            return {
+                "status": "success",
+                "facet": "audit",
+                "vulnerability_focus": probe_category,
+                "routed_engine": "autonomous_probe_oracle",
+                "target_url": target_url,
+                "project": proj,
+                "verdict": "VULNERABLE" if hit else "CLEAN",
+                "probe_evidence": hit,
+                "finding_id": finding_id,
+                "next_action": _next_action(
+                    "proxsynth_autonomous_step",
+                    f"{probe_category} probe complete; continue the autonomous loop.",
+                    confidence=0.72 if hit else 0.6, project=proj
                 )
             }
 
@@ -1663,7 +1908,13 @@ async def verify_export_intent_router(
             "finding_id": finding.id if finding else None,
             "log_id": log_record.id if log_record else None,
             "verification_verdict": gate_res.get("verdict"),
+            "verification_status": gate_res.get("verification_status"),
+            "is_confirmed": gate_res.get("is_confirmed"),
             "verification_confidence": gate_res.get("confidence"),
+            "verification_evidence": gate_res.get("verification_evidence"),
+            "oracle_name": gate_res.get("oracle_name"),
+            "oracle_engine": gate_res.get("oracle_engine"),
+            "oracle_meta": gate_res.get("oracle_meta"),
             "cvss_v4": cvss_meta,
             "nuclei_yaml": nuclei_yaml,
             "report_markdown": markdown_dossier
@@ -1731,13 +1982,13 @@ async def autonomous_step_router(
                 format="auto",
                 project=proj
             )
-            # Stamp finding evidence and verification status with oracle verdict to prevent re-verification loop
+            # The verification gate already stamped the finding (evidence, oracle
+            # name, structured snapshot). Reuse those results instead of appending
+            # a duplicate verdict line here.
             verdict = verify_res.get("verification_verdict", "UNCONFIRMED")
             oracle_used = verify_res.get("oracle_name") or verify_res.get("oracle_engine") or "HEURISTIC"
-            unverified_finding.evidence = f"{unverified_finding.evidence or ''}\n[ORACLE VERDICT: {verdict}]"
-            unverified_finding.oracle_name = oracle_used
 
-            if "VERIFIED" in str(verdict):
+            if verify_res.get("is_confirmed") or "VERIFIED" in str(verdict):
                 unverified_finding.verification_status = "VERIFIED_BY_ORACLE"
                 if unverified_finding.log:
                     unverified_finding.log.flag_status = "CONFIRMED"
@@ -1750,10 +2001,10 @@ async def autonomous_step_router(
                 action_summary = f"Executed deterministic verification gate on Finding #{unverified_finding.id} ({unverified_finding.title}) -> REJECTED as FALSE_POSITIVE by {oracle_used}. Pruned AI slop."
                 next_guidance = "False-positive candidate pruned; call again to continue auditing the remaining surface."
             else:
-                unverified_finding.verification_status = "UNVERIFIED"
+                unverified_finding.verification_status = verify_res.get("verification_status") or "UNVERIFIED"
                 if unverified_finding.log:
-                    unverified_finding.log.flag_status = "FLAGGED"
-                action_summary = f"Executed deterministic verification gate on Finding #{unverified_finding.id} ({unverified_finding.title}) -> Verdict: {verdict}."
+                    unverified_finding.log.flag_status = "POTENTIAL"
+                action_summary = f"Executed deterministic verification gate on Finding #{unverified_finding.id} ({unverified_finding.title}) -> Verdict: {verdict} ({unverified_finding.verification_status})."
                 next_guidance = "Finding stamped; call again to continue auditing the remaining surface."
 
             db.commit()
@@ -1973,6 +2224,44 @@ async def autonomous_step_router(
                 )
             }
 
+        # Step D2: Coverage-matrix-driven audit of remaining untested / skipped / blocked cells.
+        # Exercises every vulnerability category (incl. LFI, upload, XXE, smuggling, CORS, race).
+        try:
+            from backend.coverage_matrix import next_untested_cells, coverage_score
+            pending_cells = next_untested_cells(proj, limit=5)
+            if pending_cells:
+                cov_before = coverage_score(proj)
+                first_cell = pending_cells[0]
+                cell_target = first_cell.get("url") or "http://localhost"
+                db.close()  # release before network probes
+                from backend.autonomous_engine import AutonomousPentestEngine
+                cov_engine = AutonomousPentestEngine(
+                    target=cell_target,
+                    project=proj,
+                    concurrency=2,
+                )
+                cov_res = await cov_engine.run_coverage_driven_pass(max_cells=5)
+                return {
+                    "status": "success",
+                    "facet": "autonomous_step",
+                    "phase": "COVERAGE_MATRIX_AUDIT",
+                    "action_taken": (
+                        f"Coverage-driven executor audited {cov_res.get('cells_executed', 0)} pending cell(s) "
+                        f"across categories {cov_res.get('categories', [])} "
+                        f"({cov_res.get('before_coverage_percentage', 0.0)}% -> {cov_res.get('after_coverage_percentage', 0.0)}%)."
+                    ),
+                    "coverage_before": cov_before,
+                    "coverage_result": cov_res,
+                    "next_recommended_call": "proxsynth_autonomous_step(project='...') to verify findings and continue the coverage loop.",
+                    "next_action": _next_action(
+                        "proxsynth_autonomous_step",
+                        "Remaining coverage cell(s) audited; call again to drive the coverage matrix to 100%.",
+                        confidence=0.86, project=proj
+                    )
+                }
+        except Exception:
+            pass
+
         coverage_gaps = _residual_coverage_gaps(proj)
         return {
             "status": "success",
@@ -2101,7 +2390,10 @@ async def run_cognitive_hexagon_campaign(
     # and vanity keys that were always 0 are dropped rather than faked.
     verified_count = sum(
         1 for f in findings_list
-        if isinstance(f, dict) and "[ORACLE VERDICT: VERIFIED]" in str(f.get("evidence", ""))
+        if isinstance(f, dict) and (
+            f.get("verification_status") == "VERIFIED_BY_ORACLE"
+            or "[ORACLE VERDICT: VERIFIED" in str(f.get("evidence", ""))
+        )
     )
     severity_breakdown: Dict[str, int] = {}
     for f in findings_list:

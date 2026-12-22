@@ -374,6 +374,39 @@ def build_attack_path_graph(project: str = "default") -> Dict[str, Any]:
         except Exception:
             pass
 
+        # 7c. Application Feature Graph Integration
+        try:
+            from backend.feature_graph_builder import get_feature_graph
+            fg = get_feature_graph(project=target_project)
+            feature_id_map: Dict[str, str] = {}
+            for feat in fg.get("features", [])[:120]:
+                fid = f"feature_{feat['feature_key'].replace(':', '_').replace('/', '_').replace('{', '').replace('}', '')}"
+                feature_id_map[feat["feature_key"]] = fid
+                _add_node({
+                    "id": fid,
+                    "label": f"Feature: {feat.get('name', feat['feature_key'])}",
+                    "type": "FEATURE",
+                    "severity": "INFO",
+                    "details": f"{feat.get('method', 'GET')} {feat.get('route', '')} ({feat.get('kind', 'FEATURE')})"
+                })
+                # Link feature to any finding whose log path matches the route
+                route_norm = (feat.get("route") or "").replace("{id}", "")
+                if route_norm:
+                    for f, f_nid in finding_nodes:
+                        f_path = ""
+                        if getattr(f, "log", None) and f.log:
+                            f_path = f.log.path or ""
+                        if route_norm in f_path or route_norm.split("/")[-1] in f_path:
+                            _add_edge(f_nid, fid, "AFFECTS_FEATURE")
+                            break
+            for fed in fg.get("edges", [])[:300]:
+                src = feature_id_map.get(fed.get("src_key"))
+                dst = feature_id_map.get(fed.get("dst_key"))
+                if src and dst:
+                    _add_edge(src, dst, f"FEATURE_{fed.get('relation', 'RELATED_TO')}")
+        except Exception:
+            pass
+
         # 8. Generate Mermaid Diagram
         mermaid_lines = ["flowchart LR"]
         for n in nodes:

@@ -6,8 +6,10 @@ and confirms whether an injected script payload actually fired in the real brows
 """
 
 import asyncio
+import os
 import urllib.parse
 from typing import Dict, Any, List, Optional
+import httpx
 from playwright.async_api import async_playwright, TimeoutError as PlaywrightTimeoutError
 
 from backend.user_agents import get_random_user_agent
@@ -49,16 +51,20 @@ async def verify_dom_execution(
     param_name: Optional[str] = None,
     trigger_event: str = "load",
     wait_timeout_ms: int = 4000,
-    oast_token: Optional[str] = None
+    oast_token: Optional[str] = None,
+    method: str = "GET",
+    body: Optional[str] = None
 ) -> Dict[str, Any]:
     """
     Spawns headless Chromium sandbox to prove if an exploit payload executed in the DOM.
     Hooks window.alert, window.confirm, window.prompt, console logs, and uncaught exceptions.
+    Supports GET query injection (param_name) and body-based POST/PUT/PATCH ingestion.
     """
     target_url = url.strip()
-    
+    nav_method = (method or "GET").upper()
+
     # If param_name and payload are provided, construct injected URL
-    if payload and param_name:
+    if payload and param_name and nav_method == "GET":
         parsed = urllib.parse.urlparse(target_url)
         qs = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
         qs[param_name] = [payload]
@@ -66,6 +72,30 @@ async def verify_dom_execution(
         target_url = urllib.parse.urlunparse(parsed._replace(query=new_query))
     elif payload and not param_name and "§" in target_url:
         target_url = target_url.replace("§", payload)
+
+    # For non-GET or body-bearing requests, prefetch the document with the real
+    # method/body so Chromium renders the server's response (reflected input from
+    # JSON/form bodies cannot be reached via page.goto's GET-only navigation).
+    _prefetched = None
+    if nav_method != "GET" or body:
+        try:
+            async with httpx.AsyncClient(
+                verify=False,
+                follow_redirects=True,
+                timeout=max(4.0, wait_timeout_ms / 1000.0 + 3.0),
+            ) as _hc:
+                _resp = await _hc.request(
+                    nav_method,
+                    target_url,
+                    content=(body.encode("utf-8") if body else None),
+                )
+                _prefetched = {
+                    "status": _resp.status_code,
+                    "headers": dict(_resp.headers),
+                    "content": _resp.content,
+                }
+        except Exception:
+            _prefetched = None
 
     dialog_events: List[Dict[str, Any]] = []
     console_logs: List[str] = []
@@ -153,6 +183,31 @@ async def verify_dom_execution(
                     pass
 
             # 4. Navigate and observe
+            if _prefetched is not None:
+                async def _serve_prefetched(route):
+                    req = route.request
+                    try:
+                        if req.url == target_url or req.resource_type == "document":
+                            hdrs = dict(_prefetched["headers"])
+                            for hop in ("content-encoding", "content-length", "transfer-encoding", "connection"):
+                                hdrs.pop(hop, None)
+                            await route.fulfill(
+                                status=_prefetched["status"],
+                                headers=hdrs,
+                                body=_prefetched["content"],
+                            )
+                            return
+                    except Exception:
+                        pass
+                    try:
+                        await route.continue_()
+                    except Exception:
+                        pass
+
+                try:
+                    await page.route("**/*", _serve_prefetched)
+                except Exception:
+                    pass
             try:
                 await page.goto(target_url, timeout=wait_timeout_ms, wait_until="domcontentloaded")
             except PlaywrightTimeoutError:

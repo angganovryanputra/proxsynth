@@ -1,6 +1,6 @@
 """
 Proxsynth MCP - Tool Metadata & Permissions Specification
-Single source of truth for all 83 FastMCP tool permissions, categories,
+Single source of truth for all 120 FastMCP tool permissions, categories,
 MCP-standard ToolAnnotations (readOnlyHint, destructiveHint), and outputSchemas.
 """
 
@@ -212,6 +212,9 @@ TOOL_PERMS: Dict[str, Dict[str, Any]] = {
     "proxsynth_execute": {"read_only": False, "destructive": False, "category": "execution"},
     "proxsynth_compress_context": {"read_only": True, "destructive": False, "category": "context"},
     "proxsynth_harness_state": {"read_only": True, "destructive": False, "category": "meta"},
+    "get_feature_graph": {"read_only": True, "destructive": False, "category": "reconnaissance"},
+    "synthesize_chains": {"read_only": True, "destructive": False, "category": "exploit_chaining"},
+    "run_workflow_audit": {"read_only": False, "destructive": False, "category": "business_logic"},
 }
 
 # Alias for backward compatibility
@@ -271,6 +274,9 @@ STRUCTURED_READ_ONLY_TOOLS = {
     "get_attack_surface_coverage_matrix",
     "proxsynth_fingerprint_techstack",
     "proxsynth_get_context_payloads",
+    "get_feature_graph",
+    "synthesize_chains",
+    "run_workflow_audit",
 }
 
 STRUCTURED_OUTPUT_SCHEMAS: Dict[str, Dict[str, Any]] = {
@@ -571,5 +577,34 @@ STRUCTURED_OUTPUT_SCHEMAS: Dict[str, Dict[str, Any]] = {
     "get_target_health": {"type": "object"},
     "infer_hidden_endpoints": {"type": "object"},
     "get_campaign_status": {"type": "object"},
-    "mine_cli_output": {"type": "object"}
+    "mine_cli_output": {"type": "object"},
+    "get_feature_graph": {
+        "type": "object",
+        "properties": {
+            "status": {"type": "string"},
+            "project": {"type": "string"},
+            "feature_count": {"type": "integer"},
+            "edge_count": {"type": "integer"},
+            "features": {"type": "array"},
+            "edges": {"type": "array"}
+        }
+    },
+    "synthesize_chains": {
+        "type": "object",
+        "properties": {
+            "status": {"type": "string"},
+            "project": {"type": "string"},
+            "synthesized_chains_count": {"type": "integer"},
+            "chains": {"type": "array"}
+        }
+    },
+    "run_workflow_audit": {
+        "type": "object",
+        "properties": {
+            "status": {"type": "string"},
+            "workflow_count": {"type": "integer"},
+            "workflows": {"type": "array"},
+            "test_candidates": {"type": "array"}
+        }
+    }
 }

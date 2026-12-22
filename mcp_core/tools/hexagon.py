@@ -127,7 +127,7 @@ async def proxsynth_traffic(
 @proxsynth_tool(name="proxsynth_audit")
 async def proxsynth_audit(
     target_url: Optional[str] = None,
-    vuln_focus: Literal["auto", "access_control", "logic", "oast", "xss", "graphql", "fuzz", "chain", "csrf", "upload", "cache", "race", "jwt"] = "auto",
+    vuln_focus: Literal["auto", "access_control", "logic", "business_logic", "workflow", "oast", "xss", "graphql", "fuzz", "chain", "exploit_chain", "chain_rules", "csrf", "upload", "cache", "race", "jwt", "swarm", "lfi", "xxe", "open_redirect", "cors", "smuggling"] = "auto",
     log_id: Optional[int] = None,
     params: Optional[Dict[str, Any]] = None,
     headers: Optional[Dict[str, str]] = None,
