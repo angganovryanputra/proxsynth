@@ -140,7 +140,7 @@
   </style>
 </head>
 
-<body class="ds-bg-void text-slate-200 font-sans antialiased h-screen overflow-hidden flex flex-row select-none"
+<body class="ds-bg-void ds-text-ink font-sans antialiased h-screen overflow-hidden flex flex-row select-none"
   x-data="proxsynthApp()" x-init="initApp()">
 
   <!-- ACCESSIBILITY: WCAG 2.4.1 Skip Link Landmark -->
@@ -153,66 +153,47 @@
     aria-label="Application Navigation Rail"
     class="h-screen ds-bg-raised border-r ds-border-line flex flex-col shrink-0 z-40 transition-[width] duration-200 select-none shadow-xl">
 
-    <!-- Sidebar Header: Brand & Collapse Toggle -->
+    <!-- Sidebar Header: Brand (compact; single topbar collapse toggle) -->
     <div class="h-14 border-b ds-border-line px-3.5 flex items-center shrink-0"
       :class="sidebarExpanded ? 'justify-between' : 'justify-center'">
 
       <!-- Brand (Expanded Mode) -->
       <div x-show="sidebarExpanded" class="flex items-center space-x-2.5 overflow-hidden">
-        <div
-          class="w-8 h-8 rounded-lg bg-gradient-to-br from-sky-500 via-indigo-600 to-rose-500 p-0.5 flex items-center justify-center shadow-lg shrink-0">
+        <div class="w-8 h-8 rounded-lg bg-gradient-to-br from-indigo-500 via-indigo-600 to-emerald-500 p-0.5 flex items-center justify-center shadow-sm shrink-0">
           <div class="w-full h-full ds-bg-void rounded-[7px] flex items-center justify-center">
-            <i data-lucide="shield-alert" class="w-4 h-4 text-sky-400"></i>
+            <i data-lucide="shield-alert" class="w-4 h-4 ds-text-signal"></i>
           </div>
         </div>
         <div class="truncate">
-          <div class="font-mono font-bold text-xs tracking-wider text-slate-100 flex items-center space-x-1">
+          <div class="font-mono font-bold text-xs tracking-wider ds-text-ink flex items-center space-x-1">
             <span>PROXSYNTH</span>
-            <span class="text-sky-400">//</span>
-            <span class="text-slate-400 text-[10px]">GATEWAY</span>
-          </div>
-          <div class="text-[9px] text-slate-400 flex items-center space-x-1.5 font-mono">
-            <span class="relative flex h-1.5 w-1.5 shrink-0">
-              <span x-show="wsConnected"
-                class="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-              <span class="relative inline-flex rounded-full h-1.5 w-1.5"
-                :class="wsConnected ? 'bg-emerald-500' : 'bg-rose-500'"></span>
-            </span>
-            <span x-text="wsConnected ? 'LIVE FEED' : 'OFFLINE'"
-              :class="wsConnected ? 'text-emerald-400 font-semibold' : 'text-rose-400'" class="truncate"></span>
+            <span class="ds-text-signal">//</span>
+            <span class="ds-text-mute text-[10px]">GATEWAY</span>
           </div>
         </div>
       </div>
 
-      <!-- Brand Icon (Collapsed Mode) -->
-      <div x-show="!sidebarExpanded"
-        class="w-8 h-8 rounded-lg bg-gradient-to-br from-sky-500 via-indigo-600 to-rose-500 p-0.5 flex items-center justify-center shadow-lg cursor-pointer"
-        @click="toggleSidebar()" title="Click to Expand Sidebar (Ctrl+B)">
-        <div class="w-full h-full ds-bg-void rounded-[7px] flex items-center justify-center">
-          <i data-lucide="shield-alert" class="w-4 h-4 text-sky-400"></i>
-        </div>
-      </div>
-
-      <!-- Collapse / Expand Toggle Button -->
-      <button x-show="sidebarExpanded" @click="toggleSidebar()"
-        aria-label="Collapse Sidebar (Ctrl+B)"
-        class="p-1.5 rounded-lg ds-hover-raised text-slate-400 hover:text-slate-200 transition"
-        title="Collapse Sidebar (Ctrl+B)">
-        <i data-lucide="panel-left-close" class="w-4 h-4"></i>
+      <!-- Brand Icon (Collapsed Mode, click to expand) -->
+      <button type="button" x-show="!sidebarExpanded" @click="toggleSidebar()"
+        class="w-8 h-8 rounded-lg bg-gradient-to-br from-indigo-500 via-indigo-600 to-emerald-500 p-0.5 flex items-center justify-center shadow-sm cursor-pointer"
+        title="Expand Sidebar (Ctrl+B)" aria-label="Expand Sidebar (Ctrl+B)">
+        <span class="w-full h-full ds-bg-void rounded-[7px] flex items-center justify-center">
+          <i data-lucide="shield-alert" class="w-4 h-4 ds-text-signal"></i>
+        </span>
       </button>
     </div>
 
     <!-- PROJECT SCOPE SELECTOR (Top of Sidebar for Immediate Scope Context) -->
     <div x-show="sidebarExpanded" class="px-2.5 pt-2.5 pb-1 shrink-0">
-      <div class="ds-card p-2 space-y-1.5 focus-within:border-sky-500/50 shadow-sm transition">
-        <div class="flex items-center justify-between text-[10px] text-slate-400 uppercase font-mono tracking-wider">
+      <div class="ds-card p-2 space-y-1.5 shadow-sm transition">
+        <div class="flex items-center justify-between text-[10px] ds-text-dim uppercase font-mono tracking-wider">
           <span class="flex items-center space-x-1.5">
-            <i data-lucide="folder-git-2" class="w-3.5 h-3.5 text-indigo-400"></i>
-            <span class="font-bold text-slate-300">Project Scope</span>
+            <i data-lucide="folder-git-2" class="w-3.5 h-3.5 ds-text-signal"></i>
+            <span class="font-bold ds-text-ink">Project Scope</span>
           </span>
-          <button @click="window.proxsynthWizard ? window.proxsynthWizard.open() : (openNewProjectModal = true)"
+          <button type="button" @click="window.proxsynthWizard ? window.proxsynthWizard.open() : (openNewProjectModal = true)"
             aria-label="New Engagement Wizard"
-            class="text-indigo-400 hover:text-indigo-300 font-bold px-1.5 py-0.2 rounded hover:bg-indigo-950/60 transition flex items-center space-x-1"
+            class="ds-text-signal ds-hover-signal font-bold px-1.5 py-0.2 rounded ds-hover-raised transition flex items-center space-x-1"
             title="New Engagement Wizard (4 steps)">
             <span class="text-xs">+</span>
             <span class="text-[9px]">NEW</span>
@@ -220,8 +201,8 @@
         </div>
         <select x-model="selectedProject" @change="onProjectChange()"
           aria-label="Target Project Scope Selector"
-          class="w-full ds-bg-void text-xs text-sky-300 font-mono font-semibold focus:outline-none cursor-pointer border ds-border-line hover:border-slate-700 focus:border-sky-500 rounded px-2 py-1 truncate">
-          <option value="ALL">🌐 ALL PROJECTS (Global Scope)</option>
+          class="w-full ds-bg-void text-xs ds-text-signal font-mono font-semibold focus:outline-none cursor-pointer border ds-border-line ds-hover-border-line rounded px-2 py-1 truncate">
+          <option value="ALL">ALL PROJECTS (Global Scope)</option>
           <template x-for="p in projects" :key="p.id">
             <option :value="p.name" x-text="p.name + ' (' + p.requests_count + ' reqs)'"></option>
           </template>
@@ -229,90 +210,64 @@
       </div>
     </div>
 
-    <!-- Project Scope Trigger (Collapsed Mode) -->
+    <!-- Project Scope Indicator (Collapsed Mode) -->
     <div x-show="!sidebarExpanded" class="pt-2.5 pb-1 flex justify-center shrink-0">
-      <button @click="toggleSidebar()"
-        aria-label="Target Project Scope: Click to expand sidebar"
-        class="w-10 h-10 rounded-lg ds-bg-raised border ds-border-line hover:border-indigo-500/60 flex items-center justify-center text-indigo-400 hover:text-indigo-300 shadow-sm transition"
-        :title="'Target Project Scope: ' + selectedProject + ' (Click to expand)'">
+      <span class="w-10 h-10 rounded-lg ds-bg-raised border ds-border-line flex items-center justify-center ds-text-signal shadow-sm"
+        :title="'Target Project Scope: ' + selectedProject"
+        aria-label="Active project scope indicator">
         <i data-lucide="folder-git-2" class="w-4 h-4"></i>
-      </button>
+      </span>
     </div>
 
     <!-- Sidebar Workspace Navigation — populated by core/store.js (no legacy 14-item flash) -->
     <div id="proxsynth-nav-rail" class="flex-1 overflow-y-auto px-2 py-3 space-y-2 smooth-scroll" role="navigation" aria-label="Workspaces"></div>
 
-    <!-- Sidebar Footer: Project Selector, Proxy Status, Session Cookies -->
-    <div class="border-t ds-border-line p-2.5 ds-bg-void space-y-2 shrink-0 font-mono text-xs">
+    <!-- Sidebar Footer: compact 2-row status + version/update -->
+    <div class="ds-sidebar-footer">
+      <div x-show="sidebarExpanded" class="ds-sidebar-status-row">
+        <span class="ds-status-chip" :title="wsConnected ? 'Live WebSocket telemetry connected' : 'WebSocket offline'">
+          <span class="ds-dot" :class="wsConnected ? 'ds-dot--live' : 'ds-dot--off'"></span>
+          <span>LIVE FEED</span>
+          <strong x-text="wsConnected ? 'CONNECTED' : 'OFFLINE'"></strong>
+        </span>
+        <span class="ds-status-chip" :title="'Forward Interception Proxy: 127.0.0.1:' + (proxyPort || '8088')">
+          <span class="ds-dot" :class="proxyRunning ? 'ds-dot--signal' : 'ds-dot--muted'"></span>
+          <span>PROXY</span>
+          <strong class="tabular-nums" x-text="':' + (proxyPort || '8088')"></strong>
+        </span>
+      </div>
 
-      <!-- Canonical LIVE connection status (expanded + compact collapsed dot) -->
-      <div x-show="sidebarExpanded"
-        class="flex items-center justify-between px-2.5 py-1 rounded-lg ds-bg-raised border ds-border-line text-[10px]"
-        :title="wsConnected ? 'Live WebSocket telemetry connected' : 'WebSocket offline'">
-        <span class="flex items-center space-x-2">
-          <span class="relative flex h-2 w-2">
-            <span x-show="wsConnected" class="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-            <span class="relative inline-flex rounded-full h-2 w-2" :class="wsConnected ? 'bg-emerald-500' : 'bg-rose-500'"></span>
+      <button x-show="sidebarExpanded" type="button" class="ds-sidebar-version-btn"
+        @click="checkForUpdates(true); showUpdateModal = true"
+        :title="(updateInfo && updateInfo.update_available) ? ('Update Ready: v' + (updateInfo.remote_version || 'new') + ' (' + (updateInfo.behind_by || 1) + ' commits behind)') : 'Check for updates'">
+        <template x-if="updateInfo && updateInfo.update_available">
+          <span class="flex items-center space-x-1.5">
+            <span class="ds-dot ds-dot--pending" style="background: var(--ds-potential)"></span>
+            <span class="ds-pill ds-pill--potential text-[9px] font-bold">UPDATE</span>
+            <span class="tabular-nums font-bold" style="color: var(--ds-potential)" x-text="'v' + (updateInfo.remote_version || 'NEW')"></span>
           </span>
-          <span class="text-slate-400 font-bold tracking-wider">LIVE FEED</span>
-        </span>
-        <span :class="wsConnected ? 'text-emerald-400' : 'text-rose-400'" x-text="wsConnected ? 'CONNECTED' : 'OFFLINE'"></span>
-      </div>
-      <div x-show="!sidebarExpanded" class="flex flex-col items-center gap-1">
-        <span class="relative flex h-2.5 w-2.5" :title="(proxyRunning ? 'Proxy :' + (proxyPort||8088) : 'Proxy offline') + ' · ' + (wsConnected ? 'Live feed connected' : 'Live feed offline')">
-          <span class="rounded-full h-2.5 w-2.5" :class="wsConnected ? 'bg-emerald-500' : 'bg-rose-500'"></span>
-        </span>
-        <span class="text-[9px] text-cyan-300 font-mono" :title="'Forward Proxy port'" x-text="':' + (proxyPort || '8088')"></span>
-      </div>
-
-      <!-- Proxy Port Status Pill (Expanded) -->
-      <div x-show="sidebarExpanded"
-        class="flex items-center justify-between px-2.5 py-1.5 rounded-lg ds-bg-raised border ds-border-line text-[11px]"
-        :title="'Forward Interception Proxy: 127.0.0.1:' + proxyPort">
-        <div class="flex items-center space-x-2">
-          <span class="w-2 h-2 rounded-full shrink-0"
-            :class="proxyRunning ? 'bg-cyan-400 shadow-[0_0_8px_rgba(34,211,238,0.8)]' : 'bg-slate-500'"></span>
-          <span class="text-slate-400 font-bold text-[10px]">PROXY PORT</span>
-        </div>
-        <span class="text-cyan-300 font-bold" x-text="':' + (proxyPort || '8088')"></span>
-      </div>
-
-      <!-- Session Cookies Button -->
-      <button @click="openSessionModal()"
-        :class="sidebarExpanded ? 'w-full px-2.5 py-1.5 justify-between' : 'w-10 h-10 mx-auto justify-center'"
-        class="flex items-center bg-amber-950/60 hover:bg-amber-900/80 border border-amber-800/60 text-amber-300 rounded-lg text-[11px] font-semibold transition"
-        title="Configure & Inject Session Cookies">
-        <div class="flex items-center space-x-2 truncate">
-          <i data-lucide="cookie" class="w-3.5 h-3.5 shrink-0 text-amber-400"></i>
-          <span x-show="sidebarExpanded" class="truncate text-[11px]">Active Session</span>
-        </div>
-        <span class="px-1.5 py-0.2 rounded-full text-[9px] bg-amber-500 text-black font-bold"
-          :class="!sidebarExpanded ? 'hidden' : ''" x-text="stats.active_sessions || 0"></span>
+        </template>
+        <template x-if="!updateInfo || !updateInfo.update_available">
+          <span class="flex items-center space-x-1.5">
+            <i data-lucide="git-branch" class="w-3 h-3 ds-text-dim"></i>
+            <span class="font-semibold tabular-nums ds-text-ink" x-text="'v' + (updateInfo?.current_version || '0.4.0')"></span>
+            <span class="text-[9px] ds-text-mute hidden xl:inline" x-text="updateInfo?.current_commit_sha ? ('#' + updateInfo.current_commit_sha.slice(0,7)) : ''"></span>
+          </span>
+        </template>
+        <i data-lucide="refresh-cw" class="w-3 h-3 ds-text-mute"></i>
       </button>
 
-      <!-- AUTO-UPDATE NOTIFICATION (Visible ONLY when update is available) -->
-      <div x-show="updateInfo && updateInfo.update_available" x-cloak class="transition-opacity duration-300">
-        <button x-show="sidebarExpanded" @click="showUpdateModal = true"
-          class="ds-card w-full text-left p-2 transition group"
-          title="Update Proxsynth Web & MCP">
-          <div class="flex items-center justify-between mb-1">
-            <span class="ds-pill ds-pill--potential text-[10px] font-bold">Update Ready</span>
-            <span class="ds-pill ds-pill--potential text-[9px] font-mono"
-              x-text="'v' + (updateInfo ? (updateInfo.remote_version || 'NEW') : '')"></span>
-          </div>
-          <div class="text-[11px] font-semibold flex items-center justify-between" style="color: var(--ds-ink)">
-            <span class="truncate">Update Web &amp; MCP</span>
-            <i data-lucide="sparkles" class="w-3.5 h-3.5 transition shrink-0 ml-1" style="color: var(--ds-potential)"></i>
-          </div>
+      <div x-show="!sidebarExpanded" class="ds-sidebar-collapsed-stack">
+        <button type="button" class="ds-sidebar-icon-btn" @click="showUpdateModal = true"
+          :title="'Version v' + (updateInfo?.current_version || '0.4.0') + ' - Check for updates'">
+          <i data-lucide="git-branch" class="w-3.5 h-3.5"></i>
+          <span x-show="updateInfo && updateInfo.update_available" class="ds-status-badge-update">!</span>
         </button>
-        <button x-show="!sidebarExpanded" @click="showUpdateModal = true"
-          class="ds-card w-10 h-10 mx-auto flex items-center justify-center relative"
-          :title="'Update available: ' + (updateInfo ? (updateInfo.remote_version || '') : '') + ' - Click to update Web &amp; MCP'">
-          <i data-lucide="sparkles" class="w-4 h-4" style="color: var(--ds-potential)"></i>
-          <span class="ds-pill ds-pill--potential absolute -top-1 -right-1 w-4 h-4 justify-center p-0 text-[9px]">!</span>
-        </button>
+        <span class="ds-sidebar-icon-btn"
+          :title="(wsConnected ? 'Live feed connected' : 'Live feed offline') + ' - Proxy :' + (proxyPort || '8088')">
+          <span class="ds-dot" :class="wsConnected ? 'ds-dot--live' : 'ds-dot--off'"></span>
+        </span>
       </div>
-
     </div>
   </aside>
 
@@ -321,20 +276,20 @@
   <!-- ========================================================================= -->
   <div class="flex-1 flex flex-col min-w-0 h-screen overflow-hidden ds-bg-void">
 
-    <!-- TOP COMMAND BAR (CLEAN & LEGA) -->
+    <!-- TOP COMMAND BAR (CLEAN, TOKEN-ONLY, MAX 5 CONTROL GROUPS + DYNAMIC HITL) -->
     <header class="h-14 ds-bg-raised border-b ds-border-line px-4 flex items-center justify-between shrink-0 z-30">
 
-      <!-- Left: Sidebar Toggle + Dynamic Breadcrumb -->
+      <!-- Left: single Sidebar Toggle + Dynamic Breadcrumb + Command Palette trigger -->
       <div class="flex items-center space-x-3 min-w-0">
-        <button @click="toggleSidebar()"
-          class="p-1.5 rounded-lg ds-bg-void border ds-border-line ds-hover-raised text-slate-400 hover:text-slate-200 transition shadow-sm"
-          :title="sidebarExpanded ? 'Collapse Sidebar (Ctrl+B)' : 'Expand Sidebar (Ctrl+B)'">
+        <button type="button" @click="toggleSidebar()"
+          class="p-1.5 rounded-lg ds-bg-void border ds-border-line ds-hover-raised ds-text-dim ds-hover-ink transition shadow-sm"
+          :title="sidebarExpanded ? 'Collapse Sidebar (Ctrl+B)' : 'Expand Sidebar (Ctrl+B)'" aria-label="Toggle Sidebar">
           <i :data-lucide="sidebarExpanded ? 'panel-left-close' : 'panel-left'" class="w-4 h-4"></i>
         </button>
 
         <div class="min-w-0 flex items-baseline gap-2.5" style="font-family: var(--ds-sans)">
-          <h1 class="text-[15px] font-semibold text-slate-100 truncate tracking-tight" x-text="getActiveTabTitle()"></h1>
-          <span class="text-[13px] text-slate-400 hidden md:inline truncate" x-text="getActiveTabSubtitle()"></span>
+          <h1 class="text-[15px] font-semibold ds-text-ink truncate tracking-tight" x-text="getActiveTabTitle()"></h1>
+          <span class="text-[13px] ds-text-dim hidden md:inline truncate" x-text="getActiveTabSubtitle()"></span>
         </div>
         <button type="button" id="commandPaletteTrigger" class="ds-icon-btn ds-search-pill hidden lg:inline-flex" onclick="window.proxsynthCommandPalette && window.proxsynthCommandPalette.toggle()" title="Command Palette (Ctrl+K)" aria-label="Open Command Palette">
           <span style="display:inline-flex;align-items:center;gap:6px"><i data-lucide="search" class="w-3.5 h-3.5"></i><span>Search...</span></span>
@@ -347,99 +302,76 @@
         x-transition:enter="transition ease-out duration-200"
         x-transition:enter-start="opacity-0 scale-95"
         x-transition:enter-end="opacity-100 scale-100"
-        class="flex items-center space-x-1.5 bg-rose-950/95 border border-rose-500/80 text-rose-200 px-2.5 py-1 rounded-lg shadow-[0_0_15px_rgba(244,63,94,0.4)] font-mono text-xs shrink-0 mx-2"
+        class="ds-trapped-bar flex items-center space-x-1.5 px-2.5 py-1 rounded-lg font-mono text-xs shrink-0 mx-2"
         x-cloak>
-        <div class="flex items-center space-x-1.5 font-bold mr-1">
+        <div class="flex items-center space-x-1.5 font-bold mr-1 ds-text-confirmed">
           <span class="relative flex h-2 w-2">
-            <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75"></span>
-            <span class="relative inline-flex rounded-full h-2 w-2 bg-rose-500"></span>
+            <span class="animate-ping absolute inline-flex h-full w-full rounded-full opacity-60" style="background: var(--ds-confirmed)"></span>
+            <span class="relative inline-flex rounded-full h-2 w-2" style="background: var(--ds-confirmed)"></span>
           </span>
-          <span class="text-rose-100" x-text="interceptPending.length + ' Trapped'"></span>
+          <span x-text="interceptPending.length + ' Trapped'"></span>
         </div>
-        <button @click="resolveIntercept(interceptPending[0].id, 'forward')"
-          class="px-2 py-0.5 bg-rose-600 hover:bg-rose-500 text-white rounded font-bold text-[11px] transition shadow flex items-center space-x-1"
+        <button type="button" @click="resolveIntercept(interceptPending[0].id, 'forward')"
+          class="ds-btn ds-btn--danger" style="font-size:11px;padding:2px 7px"
           title="Forward trapped request (Hotkey: F8 or Ctrl+Space)">
           <i data-lucide="play" class="w-3 h-3"></i>
           <span>Forward</span>
           <span class="text-[9px] opacity-75 font-normal">F8</span>
         </button>
-        <button @click="resolveIntercept(interceptPending[0].id, 'drop')"
-          class="px-2 py-0.5 bg-slate-800 hover:bg-rose-900 border border-rose-700/60 text-rose-300 rounded text-[11px] font-semibold transition flex items-center space-x-1"
+        <button type="button" @click="resolveIntercept(interceptPending[0].id, 'drop')"
+          class="ds-btn" style="font-size:11px;padding:2px 7px"
           title="Drop trapped request (Hotkey: Ctrl+D)">
           <i data-lucide="trash-2" class="w-3 h-3"></i>
           <span>Drop</span>
         </button>
-        <button @click="currentAppTab = 'intercept'"
-          class="px-2 py-0.5 bg-rose-900/50 hover:bg-rose-800 text-rose-200 border border-rose-700/80 rounded text-[11px] transition"
+        <button type="button" @click="currentAppTab = 'intercept'"
+          class="ds-btn" style="font-size:11px;padding:2px 7px"
           title="Inspect trapped request in Intercept Tab">
-          <span>Inspect →</span>
+          <span>Inspect -></span>
         </button>
       </div>
 
-      <!-- Right Controls: Intercept Toggle, Proxy Port Badge, Live Status, Exports, Clear -->
-      <div id="headerRightControls" class="flex items-center space-x-2 shrink-0">
-        <!-- THEME TOGGLE + CONNECT AI + KALI WORKER STATUS -->
-        <button type="button" id="themeToggleBtn" data-theme-toggle="1" onclick="window.proxsynthUi && window.proxsynthUi.toggleTheme()" class="ds-icon-btn" title="Toggle Light/Dark Theme" aria-label="Toggle Light/Dark Theme" aria-pressed="false">
-          <i data-lucide="sun" class="w-3.5 h-3.5"></i>
-          <span class="hidden xl:inline">Theme</span>
-        </button>
-        <button type="button" id="connectAiBtn" class="ds-icon-btn ds-connect-pill" onclick="window.proxsynthConnectAi && window.proxsynthConnectAi.open()" title="Connect AI Agent (MCP onboarding)" aria-label="Connect AI Agent">
-          <i data-lucide="plug" class="w-3.5 h-3.5"></i>
-          <span class="hidden md:inline">Connect AI</span>
-        </button>
-        <span id="workerStatusPill" class="ds-worker-pill" title="Kali Worker status" aria-label="Kali Worker status: Web-Only mode">
-          <span id="workerStatusDot" class="ds-worker-dot"></span>
-          <span id="workerStatusText" class="hidden xl:inline">Web-Only</span>
+      <!-- Right Controls: <=5 crisp groups (HITL injected first, Connect AI + Worker, Intercept, Export, Theme) -->
+      <div id="headerRightControls" class="flex items-center space-x-1.5 shrink-0">
+        <span class="ds-connect-group">
+          <button type="button" id="connectAiBtn" class="ds-icon-btn ds-connect-pill" onclick="window.proxsynthConnectAi && window.proxsynthConnectAi.open()" title="Connect AI Agent (MCP onboarding)" aria-label="Connect AI Agent">
+            <i data-lucide="plug" class="w-3.5 h-3.5"></i>
+            <span class="hidden md:inline">Connect AI</span>
+          </button>
+          <span id="workerStatusPill" class="ds-worker-pill" title="Kali Worker status" aria-label="Kali Worker status: Web-Only mode">
+            <span id="workerStatusDot" class="ds-worker-dot"></span>
+            <span id="workerStatusText" class="hidden xl:inline">Web-Only</span>
+          </span>
         </span>
-        <!-- INTERCEPT ON/OFF TOGGLE SWITCH -->
-        <button @click="toggleIntercept()"
-          :class="interceptEnabled ? 'bg-rose-950 border-rose-600 text-rose-300' : 'ds-bg-void ds-border-line text-slate-400 hover:text-slate-200'"
-          class="px-3 py-1.5 rounded-md border text-xs font-mono font-semibold transition flex items-center shadow-md">
-          <span class="w-2 h-2 rounded-full mr-2 shrink-0"
-            :class="interceptEnabled ? 'bg-rose-500 animate-ping' : 'bg-slate-500'"></span>
-          <span x-text="interceptEnabled ? 'INTERCEPT IS ON' : 'INTERCEPT IS OFF'"></span>
-        </button>
 
-        <!-- PERSISTENT SYSTEM VERSION & AUTO-UPDATE TRIGGER -->
-        <button @click="checkForUpdates(true); showUpdateModal = true"
-          :class="(updateInfo && updateInfo.update_available) ? 'ds-pill ds-pill--potential' : ''"
-          class="ds-btn flex items-center px-2.5 py-1.5 rounded-md border text-xs font-mono transition-colors duration-200 ease-out active:scale-[0.96] group shrink-0"
-          :title="(updateInfo && updateInfo.update_available) ? ('Update Ready: v' + (updateInfo.remote_version || 'new') + ' (' + (updateInfo.behind_by || 1) + ' commits behind)') : 'Check for system updates'">
-          <template x-if="updateInfo && updateInfo.update_available">
-            <span class="flex items-center space-x-1.5">
-              <span class="w-2 h-2 rounded-full" style="background: var(--ds-potential)"></span>
-              <span class="text-[10px] font-bold uppercase tracking-wider" style="color: var(--ds-potential)">UPDATE</span>
-              <span class="text-[9px] px-1 py-0.2 rounded font-mono tabular-nums font-bold" style="border: 1px solid var(--ds-potential)"
-                x-text="'v' + (updateInfo.remote_version || 'NEW')"></span>
-            </span>
-          </template>
-          <template x-if="!updateInfo || !updateInfo.update_available">
-            <span class="flex items-center space-x-1.5" style="color: var(--ds-ink-dim)">
-              <i data-lucide="git-branch" class="w-3.5 h-3.5"></i>
-              <span class="font-semibold tabular-nums" style="color: var(--ds-ink)"
-                x-text="'v' + (updateInfo?.current_version || '0.4.0')"></span>
-              <span class="text-[9px] font-mono hidden xl:inline"
-                x-text="updateInfo?.current_commit_sha ? ('#' + updateInfo.current_commit_sha.slice(0,7)) : ''"></span>
-            </span>
-          </template>
+        <!-- INTERCEPT ON/OFF TOGGLE SWITCH -->
+        <button type="button" @click="toggleIntercept()"
+          :class="interceptEnabled ? 'ds-intercept-on' : 'ds-bg-void ds-border-line ds-text-dim ds-hover-ink'"
+          class="px-3 py-1.5 rounded-md border text-xs font-mono font-semibold transition flex items-center shadow-sm">
+          <span class="ds-dot mr-2" :class="interceptEnabled ? 'ds-dot--off' : 'ds-dot--muted'"></span>
+          <span x-text="interceptEnabled ? 'INTERCEPT IS ON' : 'INTERCEPT IS OFF'"></span>
         </button>
 
         <!-- CONSOLIDATED EXPORT DROPDOWN -->
         <details class="relative" id="headerExportMenu">
-          <summary class="ds-btn list-none cursor-pointer px-2.5 py-1.5 ds-hover-raised border ds-border-line rounded-md text-xs font-mono text-slate-300 flex items-center space-x-1.5 select-none">
-            <i data-lucide="download" class="w-3.5 h-3.5 text-sky-400"></i>
+          <summary class="ds-btn list-none cursor-pointer px-2.5 py-1.5 ds-hover-raised border ds-border-line rounded-md text-xs font-mono ds-text-dim ds-hover-ink flex items-center space-x-1.5 select-none">
+            <i data-lucide="download" class="w-3.5 h-3.5 ds-text-signal"></i>
             <span>Export</span>
-            <i data-lucide="chevron-down" class="w-3 h-3 text-slate-500"></i>
+            <i data-lucide="chevron-down" class="w-3 h-3 ds-text-mute"></i>
           </summary>
           <div class="absolute right-0 mt-1 w-56 ds-bg-raised border ds-border-line rounded-lg shadow-xl p-1 z-50 font-mono text-xs">
-            <button @click="$el.closest('details').open=false; exportHar()" class="w-full text-left px-2.5 py-1.5 rounded ds-hover-raised text-slate-300 flex items-center space-x-2"><i data-lucide="download" class="w-3.5 h-3.5 text-sky-400"></i><span>HAR 1.2</span></button>
-            <button @click="$el.closest('details').open=false; exportReport()" class="w-full text-left px-2.5 py-1.5 rounded ds-hover-raised text-slate-300 flex items-center space-x-2"><i data-lucide="file-text" class="w-3.5 h-3.5 text-emerald-400"></i><span>Report (Markdown)</span></button>
-            <button @click="$el.closest('details').open=false; exportOpenAPI()" class="w-full text-left px-2.5 py-1.5 rounded ds-hover-raised text-slate-300 flex items-center space-x-2"><i data-lucide="file-code" class="w-3.5 h-3.5 text-purple-400"></i><span>OpenAPI 3.0</span></button>
-            <button @click="$el.closest('details').open=false; downloadSarifReport()" class="w-full text-left px-2.5 py-1.5 rounded ds-hover-raised text-slate-300 flex items-center space-x-2"><i data-lucide="shield-check" class="w-3.5 h-3.5 text-emerald-400"></i><span>SARIF v2.1.0</span></button>
+            <button type="button" @click="$el.closest('details').open=false; exportHar()" class="w-full text-left px-2.5 py-1.5 rounded ds-hover-raised ds-text-dim ds-hover-ink flex items-center space-x-2"><i data-lucide="download" class="w-3.5 h-3.5 ds-text-signal"></i><span>HAR 1.2</span></button>
+            <button type="button" @click="$el.closest('details').open=false; exportReport()" class="w-full text-left px-2.5 py-1.5 rounded ds-hover-raised ds-text-dim ds-hover-ink flex items-center space-x-2"><i data-lucide="file-text" class="w-3.5 h-3.5 ds-text-verified"></i><span>Report (Markdown)</span></button>
+            <button type="button" @click="$el.closest('details').open=false; exportOpenAPI()" class="w-full text-left px-2.5 py-1.5 rounded ds-hover-raised ds-text-dim ds-hover-ink flex items-center space-x-2"><i data-lucide="file-code" class="w-3.5 h-3.5 ds-text-agent"></i><span>OpenAPI 3.0</span></button>
+            <button type="button" @click="$el.closest('details').open=false; downloadSarifReport()" class="w-full text-left px-2.5 py-1.5 rounded ds-hover-raised ds-text-dim ds-hover-ink flex items-center space-x-2"><i data-lucide="shield-check" class="w-3.5 h-3.5 ds-text-verified"></i><span>SARIF v2.1.0</span></button>
           </div>
         </details>
-        <button type="button" onclick="window.proxsynthApi && window.proxsynthApi.openAuthModal()" title="Configure API key" class="px-2.5 py-1.5 ds-bg-void ds-hover-raised border ds-border-line rounded-md text-xs font-mono text-slate-400 hover:text-slate-200 flex items-center space-x-1.5"><i data-lucide="key-round" class="w-3.5 h-3.5"></i><span class="hidden xl:inline">API Key</span></button>
-        <button type="button" onclick="window.proxsynthApi && window.proxsynthApi.clearKey()" title="Lock / clear stored API key" class="px-2.5 py-1.5 ds-bg-void hover:bg-rose-950/60 border ds-border-line hover:border-rose-700 rounded-md text-xs font-mono text-slate-400 hover:text-rose-300 flex items-center space-x-1.5"><i data-lucide="lock" class="w-3.5 h-3.5"></i><span class="hidden xl:inline">Lock</span></button>
+
+        <!-- THEME TOGGLE (icon updates: sun in Dark Mode -> moon in Light Mode) -->
+        <button type="button" id="themeToggleBtn" data-theme-toggle="1" onclick="window.proxsynthUi && window.proxsynthUi.toggleTheme()" class="ds-icon-btn" title="Toggle Light/Dark Theme" aria-label="Toggle Light/Dark Theme" aria-pressed="false">
+          <i data-lucide="sun" class="w-3.5 h-3.5"></i>
+          <span class="hidden xl:inline">Theme</span>
+        </button>
       </div>
     </header>
 
@@ -909,18 +841,45 @@
                 </div>
               </template>
 
-              <!-- Actionable Empty State -->
-              <div x-show="filteredLogs.length === 0" class="ds-state">
-                <i data-lucide="inbox" class="ds-state__icon"></i>
-                <p class="ds-state__title">No captured HTTP traffic yet</p>
-                <p class="ds-state__hint">Route a browser, CLI or AI agent through the Proxsynth proxy, or connect an AI agent to start recording requests here.</p>
-                <div class="ds-state__actions">
-                  <button type="button" class="ds-btn ds-btn--primary" @click="window.proxsynthConnectAi && window.proxsynthConnectAi.open()">Connect AI</button>
-                  <button type="button" class="ds-btn" @click="currentAppTab = 'settings'">Configure Proxy</button>
-                  <button type="button" class="ds-btn" @click="clearAllColFilters()">Clear Filters</button>
+              <!-- First-run 3-step Quick-Start onboarding card -->
+              <div x-show="logs.length === 0" class="ds-state ds-quickstart">
+                <div class="ds-quickstart__head">
+                  <span class="ds-quickstart__badge"><i data-lucide="rocket" class="w-5 h-5"></i></span>
+                  <p class="ds-quickstart__title">No captured HTTP traffic yet</p>
+                  <p class="ds-quickstart__subtitle">Three quick steps to route traffic through Proxsynth and let your AI agent work inside your authorized scope.</p>
+                </div>
+                <div class="ds-quickstart__steps">
+                  <div class="ds-quickstart__step">
+                    <span class="ds-quickstart__step-num">1</span>
+                    <div class="ds-quickstart__step-title">Create Engagement / Scope</div>
+                    <p class="ds-quickstart__step-desc">Define the target project, allowed hosts/CIDRs and fail-closed engagement guardrails.</p>
+                    <button type="button" class="ds-btn ds-btn--primary" @click="window.proxsynthWizard ? window.proxsynthWizard.open() : (openNewProjectModal = true)">Create Engagement / Scope</button>
+                  </div>
+                  <div class="ds-quickstart__step">
+                    <span class="ds-quickstart__step-num">2</span>
+                    <div class="ds-quickstart__step-title">Trust Root CA &amp; Proxy :8088</div>
+                    <p class="ds-quickstart__step-desc">Configure Proxy trust and install the Root CA so HTTPS traffic is captured cleanly.</p>
+                    <button type="button" class="ds-btn" @click="currentAppTab = 'settings'">Trust Root CA &amp; Proxy :8088</button>
+                  </div>
+                  <div class="ds-quickstart__step">
+                    <span class="ds-quickstart__step-num">3</span>
+                    <div class="ds-quickstart__step-title">Connect Your AI Agent</div>
+                    <p class="ds-quickstart__step-desc">Copy the live MCP config for Claude Code, OpenCode, Cursor, Hermes, Oh-My-Pi and more.</p>
+                    <button type="button" class="ds-btn" @click="window.proxsynthConnectAi && window.proxsynthConnectAi.open()">Connect Your AI Agent</button>
+                  </div>
                 </div>
               </div>
-            </div>
+
+              <!-- Actionable No-Match Empty State (traffic exists, filters hide it) -->
+              <div x-show="logs.length > 0 && filteredLogs.length === 0" class="ds-state">
+                <i data-lucide="filter-x" class="ds-state__icon"></i>
+                <p class="ds-state__title">No traffic matches your filters</p>
+                <p class="ds-state__hint">Clear the active filters or search query to view captured Proxy Traffic history.</p>
+                <div class="ds-state__actions">
+                  <button type="button" class="ds-btn ds-btn--primary" @click="clearAllColFilters()">Clear Filters</button>
+                  <button type="button" class="ds-btn" @click="window.proxsynthConnectAi && window.proxsynthConnectAi.open()">Connect AI</button>
+                </div>
+              </div>            </div>
           </div>
         </div>
 
@@ -7911,7 +7870,7 @@
 
           // Project State
           projects: [],
-          selectedProject: 'ALL',
+          selectedProject: (function(){ try { return localStorage.getItem('proxsynth_selected_project') || 'default'; } catch(e) { return 'default'; } })(),
           openNewProjectModal: false,
           newProjectForm: { name: '', description: '' },
 
@@ -9255,6 +9214,7 @@
           },
 
           onProjectChange() {
+            try { localStorage.setItem('proxsynth_selected_project', this.selectedProject || 'default'); } catch (e) { }
             this.selectedLogDetail = null;
             this.selectedLogId = null;
             this.fetchStats();

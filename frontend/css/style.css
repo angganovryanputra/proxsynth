@@ -4,11 +4,11 @@
  */
 
 :root {
-  --bg-canvas: #0b0f17;
-  --bg-surface: #0b0f17;
+  --bg-canvas: #0b0f19;
+  --bg-surface: #0b0f19;
   --bg-panel: #111827;
-  --border-subtle: rgba(148, 163, 184, 0.16);
-  --border-strong: rgba(148, 163, 184, 0.32);
+  --border-subtle: rgba(148,163,184,0.14);
+  --border-strong: rgba(148,163,184,0.28);
   --accent-cyan: #818cf8;
   --accent-emerald: #34d399;
   --accent-amber: #fbbf24;
@@ -22,8 +22,8 @@
 }
 
 [data-theme="light"] {
-  --bg-canvas: #f8fafc;
-  --bg-surface: #f8fafc;
+  --bg-canvas: #f5f7fb;
+  --bg-surface: #f5f7fb;
   --bg-panel: #ffffff;
   --border-subtle: #e2e8f0;
   --border-strong: #cbd5e1;

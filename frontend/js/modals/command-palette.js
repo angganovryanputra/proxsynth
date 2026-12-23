@@ -154,6 +154,40 @@
       },
     });
     cmds.push({
+      id: "action:sessions",
+      title: "Session Cookies",
+      subtitle: "Configure & inject session cookies",
+      category: "Actions",
+      icon: "cookie",
+      keywords: "session cookies auth inject token",
+      run: function () {
+        var app = getApp();
+        if (app && typeof app.openSessionModal === "function") app.openSessionModal();
+      },
+    });
+    cmds.push({
+      id: "action:apikey",
+      title: "Configure API Key",
+      subtitle: "Set or update PROXSYNTH_API_KEY for REST and WebSocket auth",
+      category: "Actions",
+      icon: "key-round",
+      keywords: "api key auth xsrf mcp token lock",
+      run: function () {
+        if (window.proxsynthApi && window.proxsynthApi.openAuthModal) window.proxsynthApi.openAuthModal();
+      },
+    });
+    cmds.push({
+      id: "action:lock",
+      title: "Lock / Clear Stored API Key",
+      subtitle: "Remove the API key from this browser session",
+      category: "Actions",
+      icon: "lock",
+      keywords: "lock clear logout api key auth",
+      run: function () {
+        if (window.proxsynthApi && window.proxsynthApi.clearKey) window.proxsynthApi.clearKey();
+      },
+    });
+    cmds.push({
       id: "action:hitl",
       title: "Open HITL Approval Queue",
       subtitle: "Review pending high-risk actions",

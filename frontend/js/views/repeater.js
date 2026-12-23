@@ -246,9 +246,5 @@
       try { renderRepeaterDomDiff(); } catch (e) { }
     }
   };
-  if (window.proxsynthUi && window.proxsynthUi.startVisibleInterval) {
-    window.proxsynthUi.startVisibleInterval(repeaterPoll, 900);
-  } else {
-    setInterval(repeaterPoll, 900);
-  }
+  window.proxsynthUi.startVisibleInterval(repeaterPoll, 900);
 })();

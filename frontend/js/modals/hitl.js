@@ -383,12 +383,7 @@
     render();
     poll();
     if (!pollTask) {
-      if (window.proxsynthUi && window.proxsynthUi.startVisibleInterval) {
-        pollTask = window.proxsynthUi.startVisibleInterval(poll, 5000);
-      } else {
-        pollTask = { stop: function () { }, refresh: poll };
-        setInterval(poll, 5000);
-      }
+      pollTask = window.proxsynthUi.startVisibleInterval(poll, 5000);
     }
   }
 

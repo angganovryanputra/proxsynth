@@ -583,11 +583,7 @@
       if (!appState || appState.currentAppTab !== "proxy") return;
       if (document.getElementById("proxySplitPane") && !document.getElementById("dockedInspectorBar")) schedule();
     };
-    if (window.proxsynthUi && window.proxsynthUi.startVisibleInterval) {
-      window.proxsynthUi.startVisibleInterval(proxyPoll, 1500);
-    } else {
-      setInterval(proxyPoll, 1500);
-    }
+    window.proxsynthUi.startVisibleInterval(proxyPoll, 1500);
   }
 
   if (document.readyState === "loading") {

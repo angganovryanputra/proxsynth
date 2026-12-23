@@ -285,13 +285,17 @@
       renderCampaignBar();
       if (state.open) render();
     };
-    if (window.proxsynthUi && window.proxsynthUi.startVisibleInterval) {
-      window.proxsynthUi.startVisibleInterval(agentPoll, 3000);
-    } else {
-      setInterval(agentPoll, 3000);
-    }
+    window.proxsynthUi.startVisibleInterval(agentPoll, 3000);
   }
 
+  window.addEventListener("proxsynth-tab-changed", function () {
+    if (document.hidden) return;
+    var a = getApp();
+    if (a && (a.currentAppTab === "campaign" || a.currentAppTab === "autonomous")) {
+      renderCampaignBar();
+      if (state.open) render();
+    }
+  });
   window.addEventListener("proxsynth-ws-message", function (ev) {
     var msg = ev.detail || {};
     if (msg.type === "ENGAGEMENT_CONTROL" || msg.type === "ENGAGEMENT_STEERING_NOTE") {

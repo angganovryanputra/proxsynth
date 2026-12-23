@@ -14,38 +14,38 @@
 
   var WORKSPACES = [
     {
-      id: "traffic", label: "Traffic & Intercept", icon: "activity",
+      id: "traffic", label: "Traffic & Intercept", icon: "radar",
       tabs: [
-        { tab: "proxy", label: "Proxy Traffic", icon: "activity" },
+        { tab: "proxy", label: "Proxy Traffic", icon: "arrow-left-right" },
         { tab: "intercept", label: "Intercept Trap", icon: "crosshair" },
-        { tab: "websocket_frames", label: "WebSockets", icon: "radio" },
+        { tab: "websocket_frames", label: "WebSockets", icon: "cable" },
       ],
     },
     {
-      id: "manual", label: "Manual Testing", icon: "wrench",
+      id: "manual", label: "Manual Testing", icon: "flask-conical",
       tabs: [
-        { tab: "repeater", label: "Repeater", icon: "repeat" },
+        { tab: "repeater", label: "Repeater", icon: "repeat-2" },
         { tab: "fuzzer", label: "Fuzzer", icon: "zap" },
-        { tab: "rules", label: "Match & Replace", icon: "sliders" },
-        { tab: "payload_vault", label: "Payload Vault", icon: "database" },
-        { tab: "openapi_explorer", label: "OpenAPI Sandbox", icon: "play-circle" },
+        { tab: "rules", label: "Match & Replace", icon: "replace" },
+        { tab: "payload_vault", label: "Payload Vault", icon: "package" },
+        { tab: "openapi_explorer", label: "OpenAPI Sandbox", icon: "file-code-2" },
       ],
     },
     {
-      id: "findings", label: "Findings", icon: "alert-triangle",
+      id: "findings", label: "Findings", icon: "bug",
       tabs: [
-        { tab: "findings", label: "Findings & Triage", icon: "alert-triangle" },
+        { tab: "findings", label: "Findings & Triage", icon: "shield-alert" },
       ],
     },
     {
-      id: "surface", label: "Attack Surface", icon: "network",
+      id: "surface", label: "Attack Surface", icon: "compass",
       tabs: [
-        { tab: "attack_surface", label: "Surface Graph", icon: "network" },
+        { tab: "attack_surface", label: "Surface Graph", icon: "share-2" },
         { tab: "domains", label: "Multi-Domain Console", icon: "globe" },
       ],
     },
     {
-      id: "autonomous", label: "Autonomous Ops", icon: "bot",
+      id: "autonomous", label: "Autonomous Ops", icon: "cpu",
       tabs: [
         { tab: "campaign", label: "Auto Campaign", icon: "bot" },
         { tab: "hypotheses", label: "Hypothesis Ledger", icon: "brain-circuit" },
@@ -61,17 +61,17 @@
       ],
     },
     {
-      id: "audit", label: "Audit & Compliance", icon: "shield-alert",
+      id: "audit", label: "Audit & Compliance", icon: "file-check-2",
       tabs: [
-        { tab: "ci_audit", label: "Security Audit", icon: "shield-alert" },
+        { tab: "ci_audit", label: "Security Audit", icon: "clipboard-check" },
         { tab: "audit_log", label: "Audit Log", icon: "scroll-text" },
       ],
     },
     {
-      id: "settings", label: "Scope & Settings", icon: "shield-check",
+      id: "settings", label: "Scope & Settings", icon: "sliders-horizontal",
       tabs: [
         { tab: "scope", label: "Scope Guardrails", icon: "shield-check" },
-        { tab: "settings", label: "CA / mTLS / Bundle", icon: "settings" },
+        { tab: "settings", label: "CA / mTLS / Bundle", icon: "lock" },
       ],
     },
   ];
@@ -231,7 +231,9 @@
         style: expanded ? {} : { justifyContent: "center" },
         onclick: function () { openWorkspace(ws.id); },
       });
-      btn.appendChild(el("i", { "data-lucide": ws.icon, class: "ds-nav__icon" }));
+      var iconWrap = el("span", { class: "ds-nav__icon-wrap", "aria-hidden": "true" });
+      iconWrap.appendChild(el("i", { "data-lucide": ws.icon, class: "ds-nav__icon" }));
+      btn.appendChild(iconWrap);
       if (expanded) btn.appendChild(el("span", { class: "ds-nav__label", text: ws.label }));
       host.appendChild(btn);
 

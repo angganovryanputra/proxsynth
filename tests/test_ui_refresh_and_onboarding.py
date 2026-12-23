@@ -68,13 +68,23 @@ class UiRefreshStaticSecurityTests(unittest.TestCase):
         self.assertIn(':root', self.ds_css)
         self.assertIn('[data-theme="light"]', self.ds_css)
         self.assertIn('[data-theme="light"]', self.style_css)
-        self.assertIn("--ds-void: #0b0f17", self.ds_css)
+        self.assertIn("--ds-void: #0b0f19", self.ds_css)
         self.assertIn("--ds-raised: #111827", self.ds_css)
-        self.assertIn("rgba(148,163,184,0.16)", self.ds_css)
-        self.assertIn("#f8fafc", self.ds_css)
+        self.assertIn("--ds-overlay: #182234", self.ds_css)
+        self.assertIn("--ds-sunken: #070b14", self.ds_css)
+        self.assertIn("rgba(148,163,184,0.14)", self.ds_css)
+        self.assertIn("rgba(148,163,184,0.28)", self.ds_css)
+        self.assertIn("--ds-void: #f5f7fb", self.ds_css)
+        self.assertIn("--ds-overlay: #eef2f7", self.ds_css)
         self.assertIn("#ffffff", self.ds_css)
         self.assertIn("#0f172a", self.ds_css)
         self.assertIn("#e2e8f0", self.ds_css)
+        self.assertIn("#cbd5e1", self.ds_css)
+        self.assertIn("#4f46e5", self.ds_css)
+        self.assertIn("#059669", self.ds_css)
+        self.assertIn("#d97706", self.ds_css)
+        self.assertIn("#dc2626", self.ds_css)
+        self.assertIn("#7c3aed", self.ds_css)
         self.assertIn("JetBrains Mono", self.ds_css)
         self.assertIn("Cascadia Code", self.ds_css)
         self.assertIn("Inter", self.ds_css)
@@ -154,6 +164,82 @@ class UiRefreshStaticSecurityTests(unittest.TestCase):
         self.assertIn("emptyState", self.findings_js)
         self.assertIn("No captured HTTP traffic yet", self.index)
         self.assertIn("Configure Proxy", self.index)
+
+    def test_unique_workspace_and_subtab_icons(self):
+        store_text = (FRONTEND / "js" / "core" / "store.js").read_text(encoding="utf-8")
+        seg = store_text[store_text.index("var WORKSPACES"):store_text.index("var app = null;")]
+        icons = re.findall(r'icon:\s*"([^"]+)"', seg)
+        self.assertEqual(len(icons), 29, f"expected 8 workspaces + 21 sub-tabs, got {len(icons)}")
+        self.assertEqual(len(icons), len(set(icons)), "duplicate navigation icons found")
+        for required in ("radar", "arrow-left-right", "crosshair", "cable", "flask-conical",
+                         "repeat-2", "zap", "replace", "package", "file-code-2", "bug",
+                         "shield-alert", "compass", "share-2", "globe", "cpu", "bot",
+                         "brain-circuit", "grid-3x3", "terminal", "key-round", "radio",
+                         "cookie", "file-check-2", "clipboard-check", "scroll-text",
+                         "sliders-horizontal", "shield-check", "lock"):
+            self.assertIn(required, icons, f"missing requested icon {required}")
+        self.assertIn("ds-nav__icon-wrap", store_text)
+        self.assertIn(".ds-nav__icon-wrap", self.ds_css)
+        self.assertIn("width: 26px", self.ds_css)
+        self.assertIn("height: 26px", self.ds_css)
+
+    def test_zero_raw_setinterval_in_polling_modules(self):
+        for rel in ("js/views/repeater.js", "js/views/proxy.js", "js/views/scope.js",
+                    "js/agent_controls.js", "js/modals/hitl.js"):
+            txt = (FRONTEND / rel).read_text(encoding="utf-8")
+            self.assertNotIn("setInterval(", txt, f"raw setInterval remains in {rel}")
+            self.assertTrue("startVisibleInterval" in txt or "document.hidden" in txt, rel)
+        # Centralized implementation lives in core/ui.js
+        self.assertIn("setInterval(tick", self.ui_js)
+        # View timers are active-tab gated
+        for rel, tab, op in (("js/views/repeater.js", "repeater", "!=="),
+                             ("js/views/proxy.js", "proxy", "!=="),
+                             ("js/views/scope.js", "scope", "===")):
+            txt = (FRONTEND / rel).read_text(encoding="utf-8")
+            self.assertIn('currentAppTab ' + op + ' "' + tab + '"', txt, f"{rel} missing active-tab gate")
+
+    def test_shell_light_dark_tokens_no_legacy_dark_utilities(self):
+        shell = self.index[self.index.find("<body"):self.index.find('<main id="main-content"')]
+        for legacy in ("text-slate-100", "text-slate-200", "text-slate-300", "text-slate-400",
+                       "text-sky-300", "bg-amber-950/60", "bg-rose-950", "hover:text-slate-200"):
+            self.assertNotIn(legacy, shell, f"legacy dark utility remains in shell: {legacy}")
+        for token_class in ("ds-text-ink", "ds-text-dim", "ds-text-signal", "ds-bg-void",
+                            "ds-bg-raised", "ds-border-line", "ds-pill--potential",
+                            "ds-card", "ds-btn", "ds-connect-group"):
+            self.assertIn(token_class, shell)
+        self.assertIn('id="themeToggleBtn"', shell)
+        self.assertIn("theme === \"light\" ? \"moon\" : \"sun\"", self.ui_js)
+
+    def test_sidebar_topbar_deduplicated(self):
+        shell = self.index[self.index.find("<body"):self.index.find('<main id="main-content"')]
+        self.assertEqual(shell.count("panel-left-close"), 1, "duplicate sidebar collapse toggle remains")
+        self.assertNotIn("Active Session", shell, "duplicate Active Session button remains")
+        self.assertNotIn("PERSISTENT SYSTEM VERSION", self.index)
+        self.assertNotIn("Configure API key", shell)
+        self.assertIn("ds-sidebar-footer", shell)
+        self.assertIn("ds-status-chip", shell)
+        self.assertIn("showUpdateModal = true", shell)
+        self.assertIn("checkForUpdates(true)", shell)
+        # Right controls contain the compact groups only
+        right = shell[shell.find('id="headerRightControls"'):]
+        self.assertIn("connectAiBtn", right)
+        self.assertIn("workerStatusPill", right)
+        self.assertIn("toggleIntercept()", right)
+        self.assertIn("headerExportMenu", right)
+        self.assertIn("themeToggleBtn", right)
+
+    def test_first_run_onboarding_and_default_project(self):
+        self.assertIn("localStorage.getItem('proxsynth_selected_project') || 'default'", self.index)
+        self.assertIn("localStorage.setItem('proxsynth_selected_project'", self.index)
+        self.assertIn("logs.length === 0", self.index)
+        self.assertIn("Create Engagement / Scope", self.index)
+        self.assertIn("Trust Root CA &amp; Proxy :8088", self.index)
+        self.assertIn("Connect Your AI Agent", self.index)
+        self.assertIn("window.proxsynthWizard", self.index)
+        self.assertIn("currentAppTab = 'settings'", self.index)
+        self.assertIn("window.proxsynthConnectAi", self.index)
+        self.assertIn("ds-quickstart", self.index)
+        self.assertIn(".ds-quickstart", self.ds_css)
 
     def test_ui_assets_served_with_200(self):
         client = TestClient(app_module.app)

@@ -16,22 +16,22 @@
 
 :root {
   color-scheme: dark;
-  /* ---- Surfaces: modern slate/zinc dark theme ---- */
-  --ds-void: #0b0f17;
+  /* ---- Surfaces: deep slate/zinc dark theme ---- */
+  --ds-void: #0b0f19;
   --ds-raised: #111827;
-  --ds-overlay: #1a2335;
-  --ds-sunken: #070b12;
+  --ds-overlay: #182234;
+  --ds-sunken: #070b14;
 
   /* ---- Lines ---- */
-  --ds-line: rgba(148,163,184,0.16);
-  --ds-line-strong: rgba(148,163,184,0.32);
+  --ds-line: rgba(148,163,184,0.14);
+  --ds-line-strong: rgba(148,163,184,0.28);
 
   /* ---- Ink ---- */
   --ds-ink: #f1f5f9;
   --ds-ink-dim: #94a3b8;
   --ds-ink-mute: #64748b;
 
-  /* ---- Accents: high-contrast indigo + emerald ---- */
+  /* ---- Accents: indigo + emerald ---- */
   --ds-signal: #818cf8;
   --ds-signal-strong: #6366f1;
   --ds-signal-wash: rgba(99, 102, 241, 0.14);
@@ -56,7 +56,7 @@
 
   /* ---- Elevation ---- */
   --ds-shadow: 0 1px 2px rgba(0, 0, 0, 0.35), 0 4px 14px rgba(0, 0, 0, 0.22);
-  --ds-shadow-pop: 0 10px 32px rgba(0, 0, 0, 0.5);
+  --ds-shadow-pop: 0 10px 30px rgba(0, 0, 0, 0.48);
 
   /* ---- Typography: offline-safe system sans for chrome, mono for data ---- */
   --ds-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -76,9 +76,9 @@
 
 [data-theme="light"] {
   color-scheme: light;
-  --ds-void: #f8fafc;
+  --ds-void: #f5f7fb;
   --ds-raised: #ffffff;
-  --ds-overlay: #f1f5f9;
+  --ds-overlay: #eef2f7;
   --ds-sunken: #f8fafc;
   --ds-line: #e2e8f0;
   --ds-line-strong: #cbd5e1;
@@ -669,3 +669,99 @@ body { background: var(--ds-void); color: var(--ds-ink); }
 .ds-pill--danger { color: var(--ds-confirmed); background: var(--ds-confirmed-wash); border-color: rgba(251,113,133,0.3); }
 .ds-pill--success { color: var(--ds-verified); background: var(--ds-verified-wash); border-color: rgba(52,211,153,0.3); }
 .ds-pill--muted { color: var(--ds-ink-dim); background: var(--ds-overlay); border-color: var(--ds-line); }
+
+
+/* ==========================================================================
+   LAYOUT POLISH — unique icon badges, semantic theme utilities, sidebar
+   status footer, and first-run 3-step onboarding card
+   ========================================================================== */
+.ds-nav__icon-wrap {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background: var(--ds-overlay);
+  border: 1px solid transparent;
+  color: var(--ds-ink-mute);
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.ds-nav__icon-wrap .ds-nav__icon {
+  width: 15px;
+  height: 15px;
+  color: currentColor;
+}
+.ds-nav:hover .ds-nav__icon-wrap {
+  background: var(--ds-signal-wash);
+  border-color: var(--ds-signal-line);
+  color: var(--ds-signal);
+}
+.ds-nav.is-active .ds-nav__icon-wrap {
+  background: var(--ds-signal-wash);
+  border-color: var(--ds-signal-line);
+  color: var(--ds-signal);
+}
+
+/* Semantic theme-aware text / surface utilities used by the app shell */
+.ds-text-ink { color: var(--ds-ink) !important; }
+.ds-text-dim { color: var(--ds-ink-dim) !important; }
+.ds-text-mute { color: var(--ds-ink-mute) !important; }
+.ds-text-signal { color: var(--ds-signal) !important; }
+.ds-text-verified { color: var(--ds-verified) !important; }
+.ds-text-potential { color: var(--ds-potential) !important; }
+.ds-text-confirmed { color: var(--ds-confirmed) !important; }
+.ds-text-agent { color: var(--ds-agent) !important; }
+.ds-hover-ink:hover { color: var(--ds-ink) !important; }
+.ds-hover-signal:hover { color: var(--ds-signal) !important; }
+.ds-bg-signal-wash { background-color: var(--ds-signal-wash) !important; }
+.ds-bg-confirmed-wash { background-color: var(--ds-confirmed-wash) !important; }
+.ds-bg-verified-wash { background-color: var(--ds-verified-wash) !important; }
+.ds-bg-potential-wash { background-color: var(--ds-potential-wash) !important; }
+.ds-border-strong { border-color: var(--ds-line-strong) !important; }
+.ds-border-signal { border-color: var(--ds-signal-line) !important; }
+.ds-border-confirmed { border-color: rgba(251, 113, 133, 0.35) !important; }
+.ds-dot { width: 7px; height: 7px; border-radius: 999px; display: inline-block; flex-shrink: 0; }
+.ds-dot--live { background: var(--ds-verified); }
+.ds-dot--off { background: var(--ds-confirmed); }
+.ds-dot--signal { background: var(--ds-signal); }
+.ds-dot--muted { background: var(--ds-ink-mute); }
+
+/* Compact 2-row sidebar status footer */
+.ds-sidebar-footer { border-top: 1px solid var(--ds-line); background: var(--ds-sunken); padding: 8px; display: flex; flex-direction: column; gap: 6px; flex-shrink: 0; font-family: var(--ds-mono); font-size: 10px; }
+.ds-sidebar-status-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.ds-status-chip { display: inline-flex; align-items: center; gap: 5px; min-width: 0; padding: 4px 7px; border-radius: 7px; border: 1px solid var(--ds-line); background: var(--ds-raised); color: var(--ds-ink-dim); font-weight: 600; white-space: nowrap; }
+.ds-status-chip strong { color: var(--ds-ink); font-weight: 700; }
+.ds-sidebar-version-btn { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 5px 7px; border-radius: 7px; border: 1px solid var(--ds-line); background: var(--ds-raised); color: var(--ds-ink-dim); font-family: var(--ds-mono); font-size: 10px; cursor: pointer; transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease; }
+.ds-sidebar-version-btn:hover { color: var(--ds-ink); border-color: var(--ds-signal-line); background: var(--ds-overlay); }
+.ds-sidebar-collapsed-stack { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.ds-sidebar-icon-btn { width: 32px; height: 32px; border-radius: 8px; border: 1px solid var(--ds-line); background: var(--ds-raised); display: inline-flex; align-items: center; justify-content: center; position: relative; cursor: pointer; color: var(--ds-ink-dim); }
+.ds-sidebar-icon-btn:hover { color: var(--ds-signal); border-color: var(--ds-signal-line); }
+.ds-status-badge-update { position: absolute; top: -4px; right: -4px; min-width: 14px; height: 14px; padding: 0 3px; border-radius: 999px; background: var(--ds-potential); color: #1a1205; font-size: 8px; font-weight: 800; display: inline-flex; align-items: center; justify-content: center; }
+
+/* Topbar connect pill group: Connect AI paired snugly with Kali Worker dot */
+.ds-connect-group { display: inline-flex; align-items: center; gap: 4px; padding: 2px; border-radius: 10px; }
+.ds-connect-group .ds-worker-pill { padding: 4px 7px; }
+.ds-connect-group .ds-worker-pill .ds-worker-dot { margin: 0; }
+
+/* First-run 3-step Quick Start onboarding card */
+.ds-quickstart { padding: 28px 24px; max-width: 760px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; font-family: var(--ds-sans); }
+.ds-quickstart__head { text-align: center; display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.ds-quickstart__badge { width: 40px; height: 40px; border-radius: 12px; display: inline-flex; align-items: center; justify-content: center; background: var(--ds-signal-wash); border: 1px solid var(--ds-signal-line); color: var(--ds-signal); }
+.ds-quickstart__title { font-size: 17px; font-weight: 700; color: var(--ds-ink); margin: 0; }
+.ds-quickstart__subtitle { font-size: 12px; color: var(--ds-ink-dim); max-width: 52ch; margin: 0; line-height: 1.55; }
+.ds-quickstart__steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+@media (max-width: 760px) { .ds-quickstart__steps { grid-template-columns: 1fr; } }
+.ds-quickstart__step { background: var(--ds-raised); border: 1px solid var(--ds-line); border-radius: 12px; padding: 14px; display: flex; flex-direction: column; gap: 8px; text-align: left; }
+.ds-quickstart__step-num { width: 22px; height: 22px; border-radius: 999px; background: var(--ds-signal-wash); border: 1px solid var(--ds-signal-line); color: var(--ds-signal); font-family: var(--ds-mono); font-size: 10px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; }
+.ds-quickstart__step-title { font-size: 12px; font-weight: 700; color: var(--ds-ink); }
+.ds-quickstart__step-desc { font-size: 11px; color: var(--ds-ink-dim); line-height: 1.5; flex: 1; }
+.ds-quickstart__step .ds-btn { justify-content: center; font-size: 11px; padding: 6px 9px; width: 100%; }
+
+.ds-trapped-bar { background: var(--ds-confirmed-wash); border: 1px solid rgba(251, 113, 133, 0.42); color: var(--ds-confirmed); }
+.ds-intercept-on { background: var(--ds-confirmed-wash) !important; border-color: var(--ds-confirmed) !important; color: var(--ds-confirmed) !important; }
+[data-theme="light"] .ds-worker-pill { background: var(--ds-raised); }
+[data-theme="light"] .ds-icon-btn { background: var(--ds-raised); }
+[data-theme="light"] .ds-btn--primary { color: #ffffff; }
+[data-theme="light"] .ds-connect-pill { background: var(--ds-signal-wash); }

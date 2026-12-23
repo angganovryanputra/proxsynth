@@ -43,13 +43,9 @@
     if (a && a.currentAppTab === "scope" && typeof a.fetchScopeConfig === "function") a.fetchScopeConfig();
   });
   document.addEventListener("DOMContentLoaded", function () { setTimeout(renderScopeBanner, 500); });
-  if (window.proxsynthUi && window.proxsynthUi.startVisibleInterval) {
-    window.proxsynthUi.startVisibleInterval(function () {
-      if (document.hidden) return;
-      var a = getApp();
-      if (a && a.currentAppTab === "scope") renderScopeBanner();
-    }, 1500);
-  } else {
-    setInterval(renderScopeBanner, 1500);
-  }
+  window.proxsynthUi.startVisibleInterval(function () {
+    if (document.hidden) return;
+    var a = getApp();
+    if (a && a.currentAppTab === "scope") renderScopeBanner();
+  }, 1500);
 })();
