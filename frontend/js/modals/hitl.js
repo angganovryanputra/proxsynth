@@ -1,5 +1,7 @@
 /* Proxsynth HITL Approval Gate UI — header trigger + top-right drawer with
-   Pending/History tabs (History shows CONSUMED/EXPIRED/APPROVED/DENIED decisions). */
+   Pending/History tabs (History shows CONSUMED/EXPIRED/APPROVED/DENIED decisions).
+   Includes live pending counter badges, first-class tool_install rendering and
+   visibility-aware polling. */
 (function () {
   if (window.proxsynthHitl) return;
 
@@ -10,6 +12,9 @@
   function el(tag, attrs, children) { return window.proxsynthUi.el(tag, attrs, children); }
   function clear(n) { return window.proxsynthUi.clear(n); }
   function toast(title, message, type) { return window.proxsynthUi.toast(title, message, type); }
+  function refreshIcons(root) { return window.proxsynthUi.refreshIcons(root); }
+  function humanStatus(raw) { return window.proxsynthUi.humanStatus(raw); }
+  function statusPill(raw) { return window.proxsynthUi.statusPill(raw); }
 
   var approvals = [];
   var recent = [];
@@ -17,8 +22,7 @@
   var historyMode = false;
   var seen = {};
   var wrap = null;
-  var pollTimer = null;
-
+  var pollTask = null;
 
   function ensureWrap() {
     if (wrap) return wrap;
@@ -41,6 +45,19 @@
     return mount;
   }
 
+  function ensureSidebarMount() {
+    var aside = document.querySelector('aside[aria-label="Application Navigation Rail"]');
+    if (!aside) return null;
+    var mount = document.getElementById("hitlSidebarMount");
+    if (!mount) {
+      mount = el("div", { id: "hitlSidebarMount", style: { padding: "0 8px 6px", flexShrink: "0" } });
+      aside.appendChild(mount);
+    } else if (mount.parentNode !== aside) {
+      aside.appendChild(mount);
+    }
+    return mount;
+  }
+
   function fetchPending() {
     return api("/api/hitl/approvals?status=PENDING&limit=50").then(function (res) {
       if (!res.ok) return null;
@@ -51,8 +68,15 @@
       list.forEach(function (a) {
         if (!seen[a.request_id]) {
           seen[a.request_id] = true;
+          var label = String(a.action_type || "high-risk action");
+          var targetLabel = String(a.target || "unknown");
+          if (String(a.action_type || "").toLowerCase() === "tool_install") {
+            var det = a.details || {};
+            label = "custom package install";
+            targetLabel = String(det.package_name || det.package || a.target || "unknown") + " (" + String(det.source || "apt") + ")";
+          }
           toast("HITL Approval Required",
-            String(a.action_type || "high-risk action") + " -> " + String(a.target || "unknown") + " (request " + String(a.request_id).slice(0, 8) + "). Open the approval drawer.",
+            label + " -> " + targetLabel + " (request " + String(a.request_id).slice(0, 8) + "). Open the approval drawer.",
             "warning");
         }
       });
@@ -73,6 +97,7 @@
   }
 
   function poll() {
+    if (document.hidden) return;
     fetchPending();
     fetchRecent();
   }
@@ -88,7 +113,11 @@
       return res.json();
     }).then(function () {
       delete seen[requestId];
-      toast("HITL " + decision, "Approval request " + String(requestId).slice(0, 8) + " " + decision.toLowerCase() + ".", "success");
+      // Immediate local UI refresh before the authoritative poll resolves.
+      approvals = approvals.filter(function (a) { return a.request_id !== requestId; });
+      render();
+      var verb = decision === "APPROVED" ? "approved" : "denied";
+      toast("HITL " + decision, "Approval request " + String(requestId).slice(0, 8) + " " + verb + ".", "success");
       poll();
     }).catch(function (e) {
       toast("HITL decision failed", e && e.message ? e.message : String(e), "error");
@@ -113,27 +142,106 @@
     return bits.join(" | ");
   }
 
+  function parseExpiryMs(value) {
+    if (!value) return null;
+    var str = String(value).trim();
+    if (!/[zZ]|[+-]\d\d:?\d\d$/.test(str)) str += "Z";
+    var ms = Date.parse(str);
+    return isNaN(ms) ? null : ms;
+  }
+
+  function ttlLabel(a) {
+    var ms = parseExpiryMs(a && a.expires_at);
+    if (ms === null) return "No expiry metadata";
+    var diff = Math.floor((ms - Date.now()) / 1000);
+    if (diff <= 0) return "Expired";
+    var h = Math.floor(diff / 3600);
+    var m = Math.floor((diff % 3600) / 60);
+    var s = diff % 60;
+    if (h > 0) return "Expires in " + h + "h " + m + "m";
+    if (m > 0) return "Expires in " + m + "m " + s + "s";
+    return "Expires in " + s + "s";
+  }
+
+  function infoRow(label, value, mono) {
+    var row = el("div", { style: { display: "flex", gap: "8px", alignItems: "baseline", marginBottom: "3px" } });
+    row.appendChild(el("span", { style: { minWidth: "86px", color: "var(--ds-ink-mute)", fontSize: "9px", textTransform: "uppercase", letterSpacing: "0.05em", fontWeight: "700" }, text: label }));
+    row.appendChild(el("span", { style: { color: "var(--ds-ink)", fontSize: "11px", wordBreak: "break-word", fontFamily: mono === false ? "var(--ds-sans)" : "var(--ds-mono)" }, text: String(value === null || value === undefined || value === "" ? "-" : value) }));
+    return row;
+  }
+
+  function renderToolInstallDetails(card, a, details) {
+    var pkg = details.package_name || details.package || a.target || "-";
+    var source = String(details.source || "apt").toLowerCase() === "pipx" ? "pipx" : String(details.source || "apt").toLowerCase();
+    var container = details.container || "proxsynth-kali-worker";
+    var reason = a.reason || details.reason || details.agent_reason || details.message || "No reason supplied by agent";
+    var fp = String(a.action_fingerprint || "").slice(0, 12) || "-";
+
+    var box = el("div", { style: { padding: "7px 8px", borderRadius: "7px", background: "var(--ds-sunken)", border: "1px solid var(--ds-line)", marginBottom: "6px" } });
+    box.appendChild(infoRow("Package", pkg));
+    var srcRow = el("div", { style: { display: "flex", gap: "8px", alignItems: "center", marginBottom: "3px" } });
+    srcRow.appendChild(el("span", { style: { minWidth: "86px", color: "var(--ds-ink-mute)", fontSize: "9px", textTransform: "uppercase", letterSpacing: "0.05em", fontWeight: "700" }, text: "Source" }));
+    srcRow.appendChild(el("span", { class: "ds-pill " + (source === "pipx" ? "ds-pill--verified" : "ds-pill--pending"), text: source }));
+    srcRow.appendChild(el("span", { style: { color: "var(--ds-ink-dim)", fontSize: "10px" }, text: source === "pipx" ? "isolated pipx environment" : "apt package manager" }));
+    box.appendChild(srcRow);
+    box.appendChild(infoRow("Container", container));
+    box.appendChild(infoRow("Reason", reason, false));
+    card.appendChild(box);
+
+    var guard = el("div", { style: { display: "flex", flexWrap: "wrap", gap: "5px", alignItems: "center", marginBottom: "6px" } });
+    guard.appendChild(el("span", {
+      class: "ds-pill ds-pill--agent",
+      text: "Single-Use • SHA-256 Fingerprint Bound",
+      title: String(a.action_fingerprint || ""),
+    }));
+    guard.appendChild(el("span", {
+      style: { fontFamily: "var(--ds-mono)", fontSize: "9px", padding: "2px 6px", borderRadius: "999px", border: "1px solid var(--ds-line)", background: "var(--ds-overlay)", color: "var(--ds-ink-dim)" },
+      title: a.action_fingerprint || "",
+      text: "fp: " + fp,
+    }));
+    guard.appendChild(el("span", {
+      style: { fontFamily: "var(--ds-mono)", fontSize: "9px", padding: "2px 6px", borderRadius: "999px", border: "1px solid var(--ds-line)", background: "var(--ds-overlay)", color: "var(--ds-ink-dim)" },
+      text: ttlLabel(a),
+    }));
+    card.appendChild(guard);
+  }
+
   function renderDecisionCard(a, interactive) {
+    var details = a.details || {};
+    var isToolInstall = String(a.action_type || "").toLowerCase() === "tool_install";
     var card = el("div", { style: { padding: "9px", borderRadius: "8px", border: "1px solid var(--ds-line)", background: "var(--ds-void)", marginBottom: "8px" } });
     var top = el("div", { style: { display: "flex", flexWrap: "wrap", gap: "5px", alignItems: "center", marginBottom: "5px" } });
-    top.appendChild(el("span", { style: { padding: "1px 6px", borderRadius: "5px", background: "var(--ds-confirmed-wash)", color: interactive ? "var(--ds-confirmed)" : statusTone(a.status), fontWeight: "700", fontSize: "10px", border: "1px solid " + (interactive ? "var(--ds-confirmed)" : statusTone(a.status)) }, text: interactive ? (a.risk_level || "HIGH") : String(a.status || "PENDING").toUpperCase() }));
+    top.appendChild(el("span", { style: { padding: "1px 6px", borderRadius: "5px", background: "var(--ds-confirmed-wash)", color: interactive ? "var(--ds-confirmed)" : statusTone(a.status), fontWeight: "700", fontSize: "10px", border: "1px solid " + (interactive ? "var(--ds-confirmed)" : statusTone(a.status)) }, text: interactive ? (a.risk_level || "HIGH") : humanStatus(a.status) }));
     top.appendChild(el("span", { style: { fontWeight: "700" }, text: a.action_type || "action" }));
     top.appendChild(el("span", { style: { color: "var(--ds-ink-dim)" }, text: "project: " + (a.project || "default") }));
+    if (interactive) {
+      try { top.appendChild(statusPill("PENDING_HITL")); } catch (e) { }
+    } else {
+      try { top.appendChild(statusPill(a.status || "UNKNOWN")); } catch (e) { }
+    }
     card.appendChild(top);
+
+    if (isToolInstall) {
+      renderToolInstallDetails(card, a, details);
+    }
+
     card.appendChild(el("div", { style: { color: "var(--ds-ink)", wordBreak: "break-word", marginBottom: "3px" }, text: "Target: " + (a.target || "-") }));
     card.appendChild(el("div", { style: { color: "var(--ds-ink-mute)", fontSize: "10px", marginBottom: "3px" }, text: statusSummary(a) }));
     if (a.campaign_id) card.appendChild(el("div", { style: { color: "var(--ds-ink-mute)", fontSize: "10px", marginBottom: "3px" }, text: "campaign: " + a.campaign_id }));
-    if (a.details && Object.keys(a.details).length) {
-      card.appendChild(el("pre", { style: { margin: "0 0 6px", padding: "5px 6px", borderRadius: "5px", background: "var(--ds-sunken)", color: "var(--ds-ink-dim)", fontSize: "10px", whiteSpace: "pre-wrap", wordBreak: "break-word", maxHeight: "90px", overflow: "auto" }, text: JSON.stringify(a.details, null, 2) }));
+    if (details && Object.keys(details).length) {
+      card.appendChild(el("pre", { style: { margin: "0 0 6px", padding: "5px 6px", borderRadius: "5px", background: "var(--ds-sunken)", color: "var(--ds-ink-dim)", fontSize: "10px", whiteSpace: "pre-wrap", wordBreak: "break-word", maxHeight: "90px", overflow: "auto" }, text: JSON.stringify(details, null, 2) }));
     }
     card.appendChild(el("div", { style: { color: "var(--ds-ink-mute)", fontSize: "10px", marginBottom: interactive ? "5px" : "0" }, text: "request_id: " + a.request_id + " | requested_by: " + (a.requested_by || "agent") + (a.decided_by ? " | decided_by: " + a.decided_by : "") }));
-    if (a.reason) card.appendChild(el("div", { style: { color: "var(--ds-ink-dim)", fontSize: "10px", marginBottom: interactive ? "5px" : "0" }, text: "reason: " + a.reason }));
+    if (a.reason && !isToolInstall) card.appendChild(el("div", { style: { color: "var(--ds-ink-dim)", fontSize: "10px", marginBottom: interactive ? "5px" : "0" }, text: "reason: " + a.reason }));
     if (interactive) {
-      var reason = el("input", { id: "hitlReason_" + a.request_id, type: "text", placeholder: "Decision reason (optional)...", style: { width: "100%", boxSizing: "border-box", background: "var(--ds-sunken)", color: "var(--ds-ink)", border: "1px solid var(--ds-line)", borderRadius: "6px", padding: "5px 7px", fontFamily: "var(--ds-mono)", fontSize: "10px", marginBottom: "6px" } });
+      var reason = el("input", {
+        id: "hitlReason_" + a.request_id, type: "text", placeholder: "Decision reason (optional)...",
+        style: { width: "100%", boxSizing: "border-box", background: "var(--ds-sunken)", color: "var(--ds-ink)", border: "1px solid var(--ds-line)", borderRadius: "6px", padding: "5px 7px", fontFamily: "var(--ds-mono)", fontSize: "10px", marginBottom: "6px" }
+      });
       card.appendChild(reason);
       var row = el("div", { style: { display: "flex", gap: "6px" } });
-      row.appendChild(el("button", { class: "ds-btn ds-btn--primary", style: { fontSize: "10px", padding: "4px 9px" }, text: "Approve", onclick: function () { decide(a.request_id, "APPROVED"); } }));
-      row.appendChild(el("button", { class: "ds-btn ds-btn--danger", style: { fontSize: "10px", padding: "4px 9px" }, text: "Deny", onclick: function () { decide(a.request_id, "DENIED"); } }));
+      row.appendChild(el("button", { type: "button", class: "ds-btn ds-btn--primary", style: { fontSize: "10px", padding: "4px 9px" }, text: "Approve", onclick: function () { decide(a.request_id, "APPROVED"); } }));
+      row.appendChild(el("button", { type: "button", class: "ds-btn ds-btn--danger", style: { fontSize: "10px", padding: "4px 9px" }, text: "Deny", onclick: function () { decide(a.request_id, "DENIED"); } }));
       card.appendChild(row);
     } else {
       // Show decision/consumption/expiry times for history verification.
@@ -147,8 +255,18 @@
     return card;
   }
 
+  function renderBadge(count) {
+    return el("span", {
+      id: "hitlPendingCount",
+      class: "hitl-count-badge" + (count ? "" : " is-zero"),
+      title: count + " pending approval(s)",
+      text: String(count),
+    });
+  }
+
   function render() {
     var mount = ensureHeaderMount();
+    var sidebarMount = ensureSidebarMount();
     var proj = currentProject();
     var visible = approvals.filter(function (a) { return proj === "ALL" || !a.project || a.project === proj; });
     var count = visible.length;
@@ -162,17 +280,35 @@
         type: "button",
         class: "ds-btn" + (open ? " ds-btn--primary" : "") + (active ? " ds-pill ds-pill--potential" : ""),
         title: "Human-in-the-Loop approval queue (click to open; History shows CONSUMED/EXPIRED/APPROVED/DENIED)",
+        "aria-label": "HITL Approval Queue, " + count + " pending",
+        "aria-expanded": open ? "true" : "false",
         style: { display: "inline-flex", alignItems: "center", gap: "5px", padding: "5px 9px", fontSize: "11px", fontWeight: "700" },
         onclick: function () { open = !open; render(); if (open) poll(); },
       });
       btn.appendChild(document.createTextNode("HITL"));
-      if (active) {
-        btn.appendChild(el("span", {
-          style: { padding: "0 5px", borderRadius: "999px", background: "var(--ds-potential)", color: "#1a1205", fontSize: "10px", fontWeight: "700" },
-          text: String(count),
-        }));
-      }
+      btn.appendChild(renderBadge(count));
       mount.appendChild(btn);
+    }
+
+    if (sidebarMount) {
+      clear(sidebarMount);
+      var sbtn = el("button", {
+        id: "hitlSidebarBtn",
+        type: "button",
+        class: "hitl-sidebar-btn",
+        title: "HITL Approval Queue (" + count + " pending)",
+        "aria-label": "HITL Approval Queue, " + count + " pending",
+        onclick: function () { open = true; render(); poll(); },
+      });
+      sbtn.appendChild(el("i", { "data-lucide": "shield-alert", style: { width: "13px", height: "13px", color: count ? "var(--ds-potential)" : "var(--ds-ink-mute)" } }));
+      sbtn.appendChild(el("span", { style: { flex: "1", textAlign: "left" }, text: "Approvals" }));
+      sbtn.appendChild(el("span", {
+        id: "hitlSidebarPendingCount",
+        class: "hitl-count-badge" + (count ? "" : " is-zero"),
+        text: String(count),
+      }));
+      sidebarMount.appendChild(sbtn);
+      refreshIcons(sidebarMount);
     }
 
     var wrapEl = ensureWrap();
@@ -183,7 +319,7 @@
       id: "hitlApprovalDrawer", role: "dialog", "aria-label": "HITL Approval Queue & History",
       style: {
         position: "fixed", top: "56px", right: "16px", zIndex: "10001",
-        width: "min(440px, calc(100vw - 24px))", maxHeight: "calc(100vh - 72px)", overflowY: "auto",
+        width: "min(460px, calc(100vw - 24px))", maxHeight: "calc(100vh - 72px)", overflowY: "auto",
         background: "var(--ds-raised)", color: "var(--ds-ink)", border: "1px solid var(--ds-line-strong)",
         borderRadius: "12px", padding: "12px", fontFamily: "var(--ds-mono)", fontSize: "11px",
         boxShadow: "var(--ds-shadow-pop)",
@@ -201,18 +337,39 @@
       text: "History (" + recent.length + ")", onclick: function () { historyMode = true; fetchRecent(); render(); },
     }));
     head.appendChild(tabs);
-    head.appendChild(el("button", { class: "ds-btn", text: "\u2715", style: { padding: "3px 7px" }, onclick: function () { open = false; render(); } }));
+    head.appendChild(el("button", { type: "button", class: "ds-btn", text: "\u2715", "aria-label": "Close HITL queue", style: { padding: "3px 7px" }, onclick: function () { open = false; render(); } }));
     drawer.appendChild(head);
 
     if (!historyMode) {
       if (!count) {
-        drawer.appendChild(el("div", { style: { color: "var(--ds-ink-dim)", padding: "8px 0" }, text: "No pending high-risk actions. OT writes, live AD ACL changes and exploit/destructive CLI commands pause here for operator approval." }));
+        if (window.proxsynthUi && window.proxsynthUi.emptyState) {
+          drawer.appendChild(window.proxsynthUi.emptyState({
+            icon: "shield-check",
+            title: "No pending approvals",
+            hint: "High-risk actions like OT writes, live AD ACL changes and custom tool installs pause here for explicit operator approval.",
+            actions: [
+              { label: "Connect AI", primary: true, onclick: function () { if (window.proxsynthConnectAi && window.proxsynthConnectAi.open) window.proxsynthConnectAi.open(); } },
+              { label: "Refresh", onclick: poll },
+            ],
+          }));
+        } else {
+          drawer.appendChild(el("div", { style: { color: "var(--ds-ink-dim)", padding: "8px 0" }, text: "No pending high-risk actions. OT writes, live AD ACL changes and exploit/destructive CLI commands pause here for operator approval." }));
+        }
       }
       visible.forEach(function (a) { drawer.appendChild(renderDecisionCard(a, true)); });
     } else {
       var history = recent.filter(function (a) { return proj === "ALL" || !a.project || a.project === proj; });
       if (!history.length) {
-        drawer.appendChild(el("div", { style: { color: "var(--ds-ink-dim)", padding: "8px 0" }, text: "No approval decisions recorded yet." }));
+        if (window.proxsynthUi && window.proxsynthUi.emptyState) {
+          drawer.appendChild(window.proxsynthUi.emptyState({
+            icon: "history",
+            title: "No approval history yet",
+            hint: "Decisions on high-risk actions appear here with their fingerprint, decision reason and consumption timeline.",
+            actions: [{ label: "View Pending", onclick: function () { historyMode = false; render(); } }],
+          }));
+        } else {
+          drawer.appendChild(el("div", { style: { color: "var(--ds-ink-dim)", padding: "8px 0" }, text: "No approval decisions recorded yet." }));
+        }
       }
       history.forEach(function (a) { drawer.appendChild(renderDecisionCard(a, false)); });
     }
@@ -222,9 +379,17 @@
   function init() {
     ensureWrap();
     ensureHeaderMount();
+    ensureSidebarMount();
     render();
     poll();
-    if (!pollTimer) pollTimer = setInterval(poll, 5000);
+    if (!pollTask) {
+      if (window.proxsynthUi && window.proxsynthUi.startVisibleInterval) {
+        pollTask = window.proxsynthUi.startVisibleInterval(poll, 5000);
+      } else {
+        pollTask = { stop: function () { }, refresh: poll };
+        setInterval(poll, 5000);
+      }
+    }
   }
 
   window.addEventListener("proxsynth-ws-message", function (ev) {
@@ -238,19 +403,24 @@
   });
   window.addEventListener("proxsynth-auth-changed", function () { poll(); });
   window.addEventListener("proxsynth-project-changed", function () { if (open) poll(); render(); });
+  window.addEventListener("proxsynth-tab-changed", function () { if (open) poll(); });
   document.addEventListener("DOMContentLoaded", function () { setTimeout(init, 500); });
   // Header may be rendered slightly after DOMContentLoaded in slow loads.
   var bootRetries = 0;
-  var bootTimer = setInterval(function () {
+  (function bootHeaderMount() {
     bootRetries += 1;
-    if (ensureHeaderMount()) { render(); if (bootRetries > 3) clearInterval(bootTimer); }
-    else if (bootRetries > 40) clearInterval(bootTimer);
-  }, 150);
+    if (ensureHeaderMount()) {
+      render();
+      if (bootRetries > 3) return;
+    }
+    if (bootRetries <= 40) setTimeout(bootHeaderMount, 150);
+  })();
 
   window.proxsynthHitl = {
     refresh: poll,
     open: function () { open = true; poll(); render(); },
     close: function () { open = false; render(); },
     setHistory: function (flag) { historyMode = !!flag; if (historyMode) fetchRecent(); render(); },
+    pendingCount: function () { return approvals.length; },
   };
 })();

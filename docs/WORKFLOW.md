@@ -19,13 +19,13 @@
 
 ## 1. End-to-End Operational Workflow
 
-Two cooperating processes—the **FastAPI Backend & SOC Dashboard (`:8000`)** and the **MCP Server (`stdio`)**—share a single SQLite WAL database (`proxsynth.db`), a hash-verified `evidence/` store, and real-time WebSocket telemetry.
+Launched with a single command (`proxsynth up`), the host **FastAPI Backend, SOC Dashboard & Mounted MCP Gateway (`:8000`)** serves **Streamable HTTP (`/mcp`)**, **SSE (`/mcp/sse`)**, and WebSocket telemetry alongside legacy `stdio` (`mcp_server.py`) over one SQLite WAL database (`proxsynth.db`) and a hash-verified `evidence/` store under `PROXSYNTH_HOME`.
 
 ```mermaid
 flowchart LR
-    A["Operator UI (:8000)<br/>& AI Agent (MCP stdio)"] --> B["Scope Policy & HITL Gate<br/>(Fail-Closed · SHA-256)"]
+    A["Operator UI (:8000)<br/>& AI Harnesses (/mcp HTTP · SSE · stdio)"] --> B["Scope Policy & Tier-2 HITL Gate<br/>(Fail-Closed · SHA-256 · Single-Use)"]
     B --> C["MITM Proxy (:8088) & OAST<br/>(HTTP · WS · SSE · mTLS)"]
-    C --> D["Kali Worker & Scanners<br/>(Docker Exec · 6 Domains)"]
+    C --> D["Kali Worker (Auto-Live Docker Exec)<br/>(6 Domains · WEB Proxy/CA Inject)"]
     D --> E["Oracle & Verification Gate<br/>(Anti-Hallucination · SHA-256)"]
     E --> F["Findings Hub, Audit Log<br/>& Portable Bundle (.zip / SARIF)"]
     F -. "Promote / Re-test / Steer" .-> A
@@ -35,6 +35,7 @@ flowchart LR
 - **Read/Write Project Scoping:** Read views may inspect `ALL` projects, while every write operation (proxy logs, findings, scope updates, mTLS keys, bundle imports) resolves to a concrete project—never `ALL`.
 - **Fail-Closed Defaults:** New projects and imported bundles default to `strict_mode=true` and `lab_permissive=false`, blocking out-of-scope non-loopback targets until explicitly allowlisted.
 - **Evidence-First Truthfulness:** Every finding must link either to a same-project `HttpLog` or a SHA-256 verified `EvidenceRecord` confined inside `EVIDENCE_ROOT`.
+- **Host-Native Security Boundary:** The dashboard, proxy, and MCP gateway run on the host (zero `/var/run/docker.sock` mount), while containerized `WEB` tools receive per-command `HTTP_PROXY` and read-only Root CA injection (`/work/ca`) without routing `apt`/`pipx` provisioning through MITM.
 
 ---
 
@@ -57,17 +58,18 @@ Route browser, mobile, API client, or Python subprocess traffic (`sitecustomize.
   - **BOLA Matrix:** Replay multi-role access matrices and open inline side-by-side diffs comparing primary vs. vulnerable role responses.
   - **WebSocket Frames Viewer:** Filter captured frames by direction, opcode, or server-side full-text search across all persisted frames.
 
-### Stage 3: Autonomous AI Pentesting via MCP
-Connect any MCP-compatible AI coding or security agent to `mcp_server.py` over `stdio`:
-- **Default `hexagon` Mode (8 Super-Tools, ~2.8k tokens):** `proxsynth_recon`, `proxsynth_traffic`, `proxsynth_audit`, `proxsynth_session`, `proxsynth_verify_and_export`, `proxsynth_execute`, `proxsynth_autonomous_step`, and `proxsynth_context`.
+### Stage 3: Autonomous AI Pentesting via Dual-Transport MCP
+Connect any MCP-compatible AI harness (**Claude Code, OpenCode, Cursor, Windsurf, Hermes, Oh-My-Pi, DeepSeek, or Generic**) via `proxsynth connect <harness> --install` or the dashboard **Connect AI** modal (`GET /api/mcp/info`):
+- **Streamable HTTP (`/mcp`, recommended)** and **SSE (`/mcp/sse`)** work seamlessly across Windows/WSL/macOS/Linux without virtualenv path friction; `mcp_server.py` (`stdio`) remains supported as a fallback.
+- **Default `hexagon` Mode (8 Super-Tools, ~2.8k tokens):** `proxsynth_recon`, `proxsynth_traffic`, `proxsynth_audit`, `proxsynth_session`, `proxsynth_verify_and_export`, `proxsynth_execute`, `proxsynth_autonomous_step` (including `recommend_capabilities` & HITL-gated `custom_install`), and `proxsynth_context`.
 - **Alternative Modes:** `power` (12 tools), `ultra`/`compact` (1 universal dispatcher), or `full` (106 granular tools) via `PROXSYNTH_TOOL_MODE`.
 
-### Stage 4: Multi-Domain Tool-First Execution
-Non-web targets automatically route to specialized domain packs backed by real Kali Linux tools inside the long-lived `proxsynth-kali-worker` container (`docker exec`, zero-rebuild, on-demand apt/pipx provisioning):
+### Stage 4: Multi-Domain Tool-First Execution (Auto-Live + Proxy/CA Injection)
+Targets route to specialized domain packs backed by real Kali Linux tools inside the long-lived `proxsynth-kali-worker` container (`docker exec`, zero-rebuild, automatic live detection via `is_live_mode()`, and per-command `HTTP_PROXY` + Root CA injection for `WEB` tools):
 
 | Domain | Target Input | Primary Tools & Capabilities |
 | :--- | :--- | :--- |
-| **Web / API** | `http(s)://...`, OpenAPI | MITM proxy, SPA spider, JS miner, fuzzer, BOLA/BFLA, JWT, race, OAST |
+| **Web / API** | `http(s)://...`, OpenAPI | MITM proxy, `httpx`, `curl`, `testssl.sh`, `dig`, SPA spider, JS miner, fuzzer, BOLA/BFLA, JWT, race, OAST |
 | **Network** | CIDR, host, `IP:port` | `nmap`, `nxc`, `smbclient`, `snmpwalk`, `showmount`, `testssl.sh`, `dig` |
 | **Active Directory** | `ad://<domain>` | `bloodhound-python`, `certipy`, `impacket-*`, `ldapsearch`, ACL paths |
 | **Mobile** | `.apk`, `.ipa`, `mobile://` | `aapt`, `jadx`, `adb`, `frida` (static manifest/secrets + dynamic hooks) |
@@ -113,23 +115,24 @@ Operators retain full authority over running autonomous engagements through the 
 
 ```mermaid
 flowchart LR
-    ACT["High-Risk Action Request<br/>(OT Write · AD ACL · Destructive CLI)"] --> FP["Compute SHA-256 Action Fingerprint<br/>(project + action + target + canonical details)"]
-    FP --> Q["HITL Header Queue (PENDING)<br/>TTL: 600s · WebSocket Alert"]
-    Q -- "Operator Approves" --> USE["Execute Once -> Status: CONSUMED<br/>(Replay Blocked)"]
+    ACT["High-Risk Action Request<br/>(OT Write · AD ACL · Tier-2 tool_install · CLI)"] --> FP["Validate & Compute SHA-256 Fingerprint<br/>(project + action + target + canonical details)"]
+    FP --> Q["HITL Header/Sidebar Queue (PENDING)<br/>TTL: 600s · Live Counter Badge"]
+    Q -- "Operator Approves" --> USE["Execute Once -> Status: CONSUMED<br/>(Replay Blocked · Argv Array Only)"]
     Q -- "Operator Denies / TTL Expires" --> BLK["Action Blocked<br/>(DENIED / EXPIRED)"]
-    USE --> AUD["Append to SHA-256 Hash-Chained<br/>EngagementAuditLog"]
+    USE --> AUD["Append to SHA-256 Hash-Chained<br/>EngagementAuditLog & AgentArtifact"]
     BLK --> AUD
 ```
 
-- **Replay Prevention:** Approvals for state-changing operations (`ot_write`, `modbus_write`, `ad_acl_write`) are single-use and transition to `CONSUMED` immediately upon execution.
-- **History Transparency:** The header-mounted **HITL** drawer provides both **Pending** and **History** (`APPROVED`, `DENIED`, `CONSUMED`, `EXPIRED`) tabs with full timestamps and operator reasons.
+- **Tier-1 vs. Tier-2 Tool Provisioning:** Allowlisted capabilities in `backend/tool_catalog.py` auto-provision seamlessly (Tier 1). Any unlisted custom package (`tool_install` via `POST /api/tools/custom-install` or Hexagon `action="custom_install"`) is strictly regex-validated (`^[a-z0-9][a-z0-9.+\-]{0,63}$`), fails closed behind single-use HITL approval, and runs via argument-array `docker exec` without shell interpolation.
+- **Replay Prevention:** Approvals for state-changing operations (`ot_write`, `modbus_write`, `ad_acl_write`, `tool_install`) are single-use and transition to `CONSUMED` immediately upon execution.
+- **History Transparency:** The header/sidebar **HITL** drawer provides both **Pending** (with first-class `tool_install` package/source/container/reason/TTL cards) and **History** (`APPROVED`, `DENIED`, `CONSUMED`, `EXPIRED`) tabs with full timestamps and operator reasons.
 - **Cross-Project Isolation:** `POST /api/findings/manual` strictly verifies that any attached `log_id` belongs to the target project, rejecting cross-project evidence linkage with `HTTP 400`.
 
 ---
 
 ## 5. Dashboard Workspace Reference (8 Consolidated Workspaces)
 
-Navigate seamlessly using the left workspace rail, URL hash deep links (`#proxy`, `#findings`, `#websocket_frames`, `#settings`), or keyboard shortcuts (`Alt+Shift+1` through `Alt+Shift+8`):
+Navigate seamlessly using the collapsible left workspace rail, the **`Ctrl+K` / `Cmd+K` Command Palette** (tabs, Dark/Light theme, sidebar toggle, **Connect AI**, **HITL Queue**, and project switch), URL hash deep links (`#proxy`, `#findings`, `#websocket_frames`, `#settings`), or keyboard shortcuts (`Alt+Shift+1` through `Alt+Shift+8`):
 
 | Shortcut | Workspace | Sub-Tabs | Key Pentester Actions |
 | :--- | :--- | :--- | :--- |

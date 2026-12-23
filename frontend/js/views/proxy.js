@@ -577,9 +577,17 @@
       });
       obs.observe(document.body, { childList: true, subtree: true });
     } catch (e) { }
-    setInterval(function () {
+    var proxyPoll = function () {
+      if (document.hidden) return;
+      var appState = getApp();
+      if (!appState || appState.currentAppTab !== "proxy") return;
       if (document.getElementById("proxySplitPane") && !document.getElementById("dockedInspectorBar")) schedule();
-    }, 1200);
+    };
+    if (window.proxsynthUi && window.proxsynthUi.startVisibleInterval) {
+      window.proxsynthUi.startVisibleInterval(proxyPoll, 1500);
+    } else {
+      setInterval(proxyPoll, 1500);
+    }
   }
 
   if (document.readyState === "loading") {

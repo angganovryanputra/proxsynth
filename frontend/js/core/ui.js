@@ -212,6 +212,180 @@
     return banner;
   }
 
+  /* Scoped Lucide renderer: transforms only icons inside rootEl instead of
+     rescanning the whole document on every reactive update. */
+  function refreshIcons(rootEl) {
+    var root = rootEl || document.body || document;
+    if (!window.lucide) return;
+    var nodes = [];
+    try {
+      if (root && root.querySelectorAll) nodes = root.querySelectorAll("[data-lucide]");
+      if (!nodes.length && root && root.getAttribute && root.getAttribute("data-lucide")) nodes = [root];
+    } catch (e) { nodes = []; }
+    if (!nodes.length) return;
+    var icons = window.lucide.icons;
+    var createIcon = window.lucide.createElement;
+    if (icons && typeof createIcon === "function") {
+      Array.prototype.slice.call(nodes).forEach(function (node) {
+        try {
+          var name = node.getAttribute("data-lucide");
+          if (!name || !node.parentNode) return;
+          var pascal = name.replace(/(\w)(\w*)(_|-|\s*)/g, function (_, a, b, c) { return a.toUpperCase() + b.toLowerCase(); });
+          var icon = icons[pascal];
+          if (!icon) return;
+          var svg = createIcon(icon);
+          var classes = ["lucide", "lucide-" + name];
+          Array.prototype.slice.call(node.attributes).forEach(function (attr) {
+            if (attr.name === "data-lucide" || attr.name === "icon-name") return;
+            if (attr.name === "class") {
+              String(attr.value || "").split(/\s+/).forEach(function (c) { if (c) classes.push(c); });
+              return;
+            }
+            svg.setAttribute(attr.name, attr.value);
+          });
+          svg.setAttribute("class", classes.filter(function (v, i, arr) { return arr.indexOf(v) === i; }).join(" "));
+          node.parentNode.replaceChild(svg, node);
+        } catch (e) { }
+      });
+      return;
+    }
+    /* Fallback for Lucide builds that accept a scoped root option. */
+    try {
+      window.lucide.createIcons({
+        nameAttr: "data-lucide",
+        attrs: { "stroke-width": 2, "aria-hidden": "true" },
+        root: root
+      });
+    } catch (e) { }
+  }
+
+  var THEME_KEY = "proxsynth_theme";
+  function getTheme() {
+    try {
+      var dt = document.documentElement.dataset ? document.documentElement.dataset.theme : "";
+      if (dt === "light" || dt === "dark") return dt;
+      return localStorage.getItem(THEME_KEY) === "light" ? "light" : "dark";
+    } catch (e) { return "dark"; }
+  }
+  function updateThemeButtons(theme) {
+    var btns = document.querySelectorAll("#themeToggleBtn, [data-theme-toggle]");
+    Array.prototype.forEach.call(btns, function (btn) {
+      var label = theme === "light" ? "Switch to dark theme" : "Switch to light theme";
+      btn.setAttribute("title", label);
+      btn.setAttribute("aria-label", label);
+      btn.setAttribute("aria-pressed", theme === "light" ? "true" : "false");
+      var icon = btn.querySelector("[data-lucide]");
+      if (icon) icon.setAttribute("data-lucide", theme === "light" ? "moon" : "sun");
+    });
+    refreshIcons(document.querySelector("header") || document.body);
+  }
+  function applyTheme(theme, persist) {
+    var next = theme === "light" ? "light" : "dark";
+    document.documentElement.dataset.theme = next;
+    document.documentElement.classList.toggle("dark", next !== "light");
+    try { document.documentElement.style.colorScheme = next; } catch (e) { }
+    if (persist !== false) {
+      try { localStorage.setItem(THEME_KEY, next); } catch (e) { }
+    }
+    updateThemeButtons(next);
+    try { window.dispatchEvent(new CustomEvent("proxsynth-theme-changed", { detail: { theme: next } })); } catch (e) { }
+    return next;
+  }
+  function toggleTheme() { return applyTheme(getTheme() === "light" ? "dark" : "light", true); }
+
+  var STATUS_LABELS = {
+    PENDING_HITL: "Awaiting Approval", PENDING: "Awaiting Approval", PENDING_APPROVAL: "Awaiting Approval",
+    HITL_APPROVAL_REQUIRED: "Awaiting Approval", AWAITING_APPROVAL: "Awaiting Approval",
+    CONSUMED: "Used (Single-Use)", RUNNING: "Worker Online", ONLINE: "Worker Online",
+    OFFLINE: "Web-Only Mode", WEB_ONLY: "Web-Only Mode", APPROVED: "Approved", DENIED: "Denied",
+    EXPIRED: "Expired", READY: "Ready", INSTALLED: "Installed", FALLBACK: "Python Fallback",
+    MISSING: "Not Installed", SKIPPED_NO_TOOL: "Not Installed", BLOCKED: "Blocked",
+    COMPLETED: "Completed", ACTIVE: "Active", IDLE: "Idle", ERROR: "Error", FAILED: "Failed",
+    TIMEOUT: "Timed Out", VERIFIED: "Verified", FALSE_POSITIVE: "False Positive",
+    UNVERIFIED: "Unverified", MANUAL_OPERATOR: "Manual Operator", CONFIRMED: "Confirmed",
+    POTENTIAL: "Potential", CLEAN: "Clean", EXECUTED: "Executed", REFLECTED: "Reflected"
+  };
+  function humanStatus(raw) {
+    var key = String(raw === null || raw === undefined ? "" : raw).trim().toUpperCase().replace(/[\s-]+/g, "_");
+    if (STATUS_LABELS[key]) return STATUS_LABELS[key];
+    if (!key) return "Unknown";
+    return String(raw).replace(/_/g, " ");
+  }
+  function statusTone(raw) {
+    var k = String(raw || "").trim().toUpperCase().replace(/[\s-]+/g, "_");
+    if (/PENDING|AWAITING/.test(k)) return "pending";
+    if (/APPROVED|READY|INSTALLED|VERIFIED|CONFIRMED|ONLINE|RUNNING|COMPLETED|ACTIVE|SUCCESS/.test(k)) return "verified";
+    if (/DENIED|ERROR|FAILED|TIMEOUT|BLOCKED|FALSE_POSITIVE/.test(k)) return "danger";
+    if (/CONSUMED/.test(k)) return "agent";
+    if (/OFFLINE|MISSING|UNVERIFIED|EXPIRED|CLEAN|IDLE/.test(k)) return "neutral";
+    return "info";
+  }
+  function statusPill(raw) {
+    return badge(humanStatus(raw), statusTone(raw));
+  }
+
+  /* Visibility-aware interval helper: pauses background polling while the tab
+     is hidden and refreshes immediately when the user returns. */
+  function startVisibleInterval(fn, ms, opts) {
+    opts = opts || {};
+    var timer = null;
+    function isActive() { return !document.hidden; }
+    function tick() {
+      if (!isActive()) return;
+      try { fn(); } catch (e) { }
+    }
+    function start() {
+      if (timer === null && isActive()) timer = setInterval(tick, Math.max(250, ms || 1000));
+    }
+    function stop() {
+      if (timer !== null) { clearInterval(timer); timer = null; }
+    }
+    function onVisibility() {
+      if (isActive()) {
+        tick();
+        start();
+      } else {
+        stop();
+      }
+    }
+    document.addEventListener("visibilitychange", onVisibility);
+    start();
+    return {
+      refresh: tick,
+      stop: function () { stop(); document.removeEventListener("visibilitychange", onVisibility); },
+      isPaused: function () { return timer === null; }
+    };
+  }
+
+  function emptyState(opts) {
+    opts = opts || {};
+    var wrap = el("div", { class: "ds-state" });
+    wrap.appendChild(el("i", { "data-lucide": opts.icon || "inbox", class: "ds-state__icon" }));
+    wrap.appendChild(el("p", { class: "ds-state__title", text: opts.title || "Nothing here yet" }));
+    if (opts.hint) wrap.appendChild(el("p", { class: "ds-state__hint", text: opts.hint }));
+    if (opts.actions && opts.actions.length) {
+      var row = el("div", { class: "ds-state__actions" });
+      opts.actions.forEach(function (a) {
+        if (!a) return;
+        row.appendChild(el("button", {
+          type: "button",
+          class: "ds-btn" + (a.primary ? " ds-btn--primary" : ""),
+          text: a.label || "Action",
+          onclick: a.onclick || function () { }
+        }));
+      });
+      wrap.appendChild(row);
+    }
+    refreshIcons(wrap);
+    return wrap;
+  }
+
+  function openConnectAi() {
+    if (window.proxsynthConnectAi && typeof window.proxsynthConnectAi.open === "function") {
+      window.proxsynthConnectAi.open();
+    }
+  }
+
   window.proxsynthUi = {
     api: api,
     getApp: getApp,
@@ -225,5 +399,24 @@
     badge: badge,
     confirmDialog: confirmDialog,
     renderAllProjectBanner: renderAllProjectBanner,
+    refreshIcons: refreshIcons,
+    getTheme: getTheme,
+    applyTheme: applyTheme,
+    toggleTheme: toggleTheme,
+    humanStatus: humanStatus,
+    statusTone: statusTone,
+    statusPill: statusPill,
+    startVisibleInterval: startVisibleInterval,
+    emptyState: emptyState,
+    openConnectAi: openConnectAi,
   };
+
+  // Apply persisted theme once core UI is ready (head script already set it pre-paint).
+  try {
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", function () { applyTheme(getTheme(), false); });
+    } else {
+      applyTheme(getTheme(), false);
+    }
+  } catch (e) { }
 })();

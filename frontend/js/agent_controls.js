@@ -280,10 +280,16 @@
       var obs = new MutationObserver(function () { renderCampaignBar(); });
       obs.observe(document.body, { childList: true, subtree: true });
     } catch (e) { }
-    setInterval(function () {
+    var agentPoll = function () {
+      if (document.hidden) return;
       renderCampaignBar();
       if (state.open) render();
-    }, 1500);
+    };
+    if (window.proxsynthUi && window.proxsynthUi.startVisibleInterval) {
+      window.proxsynthUi.startVisibleInterval(agentPoll, 3000);
+    } else {
+      setInterval(agentPoll, 3000);
+    }
   }
 
   window.addEventListener("proxsynth-ws-message", function (ev) {

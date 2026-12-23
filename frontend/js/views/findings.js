@@ -406,7 +406,21 @@
         return;
       }
       if (!list.length) {
-        tableWrap.appendChild(el("div", { style: { padding: "24px", color: "var(--ds-ink-dim)", fontSize: "12px" }, text: "No findings match the current filters. Findings reported by web proxy, multi-domain oracles and manual operator entries appear here." }));
+        var hasAny = state.findings && state.findings.length > 0;
+        if (window.proxsynthUi && window.proxsynthUi.emptyState) {
+          tableWrap.appendChild(window.proxsynthUi.emptyState({
+            icon: "alert-triangle",
+            title: hasAny ? "No findings match these filters" : "No findings captured yet",
+            hint: "Findings reported by web proxy traffic, multi-domain oracles and manual operator reviews appear here with verifiable evidence.",
+            actions: [
+              { label: "Connect AI", primary: true, onclick: function () { if (window.proxsynthConnectAi && window.proxsynthConnectAi.open) window.proxsynthConnectAi.open(); } },
+              { label: "+ Manual Finding", onclick: function () { openManualModal(); } },
+              { label: "Clear Filters", onclick: function () { state.filters = { severity: "ALL", status: "ALL", domain: "ALL", search: "" }; refresh(); } },
+            ],
+          }));
+        } else {
+          tableWrap.appendChild(el("div", { style: { padding: "24px", color: "var(--ds-ink-dim)", fontSize: "12px" }, text: "No findings match the current filters. Findings reported by web proxy, multi-domain oracles and manual operator entries appear here." }));
+        }
         return;
       }
       var table = el("table", { class: "ds-table" });

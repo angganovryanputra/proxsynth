@@ -238,9 +238,17 @@
       sendActive();
     }
   });
-  setInterval(function () {
+  var repeaterPoll = function () {
+    if (document.hidden) return;
+    var a = getApp();
+    if (!a || a.currentAppTab !== "repeater") return;
     if (document.getElementById("repeaterDomDiffMount")) {
       try { renderRepeaterDomDiff(); } catch (e) { }
     }
-  }, 500);
+  };
+  if (window.proxsynthUi && window.proxsynthUi.startVisibleInterval) {
+    window.proxsynthUi.startVisibleInterval(repeaterPoll, 900);
+  } else {
+    setInterval(repeaterPoll, 900);
+  }
 })();

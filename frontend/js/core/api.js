@@ -104,7 +104,7 @@
       "aria-label": "API Key Authentication",
       style: {
         display: "none", position: "fixed", inset: "0", zIndex: "10020",
-        background: "rgba(2,6,23,0.78)", backdropFilter: "blur(4px)",
+        background: "rgba(2,6,23,0.84)",
         alignItems: "center", justifyContent: "center", padding: "16px",
         fontFamily: "var(--ds-sans, ui-sans-serif, system-ui, sans-serif)",
       },

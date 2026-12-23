@@ -14,11 +14,12 @@
 ### Why Proxsynth?
 
 - **Evidence-first anti-hallucination gate** — every finding is bound to a same-project `HttpLog` or SHA-256 verified `EvidenceRecord`; deterministic domain oracles decide `VERIFIED` / `REFUTED` / `INCONCLUSIVE` and reject ungrounded AI claims.
-- **Tool-first Kali Linux execution** — domain workers invoke real offensive tools (`nmap`, `nxc`, `ldapsearch`, `impacket`, `bloodhound-python`, `certipy`, `aapt`, `jadx`, `adb`, `frida`, `unsquashfs`, `binwalk`, `cve-bin-tool`, `tshark`, …) inside a long-lived `kalilinux/kali-rolling` container with on-demand apt/pipx provisioning and pure-Python fallbacks.
-- **Zero-rebuild architecture** — Proxsynth runs on the host while the Kali worker stays a stock container, so code updates never require rebuilding Docker images.
-- **Fail-closed scope & HITL safety** — per-domain `EngagementScope` allowlists default to `strict_mode=true`, while high-risk actions (OT writes, live AD ACL edits, destructive CLI) pause at a SHA-256 fingerprinted, TTL-bound, single-use **Human-in-the-Loop (HITL)** approval gate.
+- **Dual-transport MCP & unified CLI** — connect any AI harness (**Claude Code, OpenCode, Cursor, Windsurf, Hermes, Oh-My-Pi, DeepSeek**) over **Streamable HTTP (`/mcp`)**, **SSE (`/mcp/sse`)**, or legacy **`stdio`** with three commands: `proxsynth up`, `proxsynth doctor`, and `proxsynth connect <harness> --install`.
+- **Tool-first Kali Linux execution (auto-live + proxy-aware)** — domain workers invoke real tools inside a long-lived `kalilinux/kali-rolling` container with automatic live detection (`is_live_mode()`), per-command `HTTP_PROXY` + Root CA injection for `WEB` tools, on-demand apt/pipx provisioning, and pure-Python fallbacks.
+- **Zero-rebuild architecture** — Proxsynth runs natively on the host (zero `docker.sock` exposure, native VPN/ADB/browser proxy access) while the Kali worker stays a stock container.
+- **Fail-closed scope & Tier-2 HITL safety** — per-domain `EngagementScope` allowlists default to `strict_mode=true`, while high-risk actions (OT writes, live AD ACL edits, out-of-catalog `tool_install` packages, destructive CLI) pause at a SHA-256 fingerprinted, TTL-bound, single-use **Human-in-the-Loop (HITL)** approval gate.
 - **Token-efficient MCP Hexagon** — the default **hexagon** surface exposes **8 super-tools** (11,221 schema chars ≈ 2,805 tokens) instead of 106 granular tools (89,335 chars ≈ 22,334 tokens), saving ~87% context window overhead.
-- **100% air-gapped & portable** — zero external CDN dependencies, tamper-evident SHA-256 hash-chained audit logs, and secure `.zip` project bundle export/import with Zip Slip and zip-bomb protections.
+- **100% air-gapped & portable** — zero external CDN dependencies, zero `innerHTML` sinks, tamper-evident SHA-256 hash-chained audit logs, `PROXSYNTH_HOME` runtime isolation, and secure `.zip` project bundle export/import.
 
 ---
 
@@ -44,27 +45,31 @@
 ## Architecture
 
 ```
-Host (Windows / Linux / macOS)
-  core Proxsynth (Python)
+Host (Windows / Linux / macOS / WSL)
+  Proxsynth Unified Runtime (proxsynth up | PROXSYNTH_HOME)
   ├─ FastAPI backend :8000  + WebSocket telemetry + SOC dashboard (frontend/)
-  ├─ Forward MITM proxy :8088 (TLS CA in .proxsynth_ca/)
+  │    ├─ Mounted MCP Streamable HTTP (/mcp) & SSE (/mcp/sse) + /api/mcp/info
+  │    └─ API Key Auth (X-Proxsynth-Key / Authorization: Bearer) + DNS-rebinding guard
+  ├─ Forward MITM proxy :8088 (TLS Root CA in .proxsynth_ca/)
   ├─ OAST listeners (HTTP, DNS :5353, LDAP :1390)
-  ├─ MCP server (stdio, FastMCP): 8 hexagon super-tools (or power/ultra/full)
+  ├─ Legacy MCP stdio server (mcp_server.py): 8 hexagon super-tools (or power/ultra/full)
   ├─ SQLite (proxsynth.db, WAL): projects, HTTP logs, findings, evidence, tasks, coverage
   ├─ evidence/ : hash-verified artifacts, extracted firmware, worker staging
-  └─ script_runner / worker_exec
+  └─ script_runner / worker_exec (auto-live + per-command WEB proxy/CA injection)
         │
         └─ docker exec -i -w /work proxsynth-kali-worker ...   (stock kalilinux/kali-rolling)
-              ├─ /work/evidence  <->  host ./evidence
-              ├─ apt / pipx tools provisioned on demand
-              └─ nmap · nxc · ldapsearch · impacket · certipy · bloodhound
+              ├─ /work/evidence  <->  host $PROXSYNTH_EVIDENCE_HOST
+              ├─ /work/ca (ro)   <->  host $PROXSYNTH_CA_HOST (Root CA for WEB tools)
+              ├─ Tier-1 allowlist auto-provision (apt/pipx) + Tier-2 HITL custom install
+              └─ nmap · nxc · ldapsearch · impacket · certipy · bloodhound · httpx
                  aapt · jadx · adb · frida · unsquashfs · binwalk · tshark · ...
 ```
 
-Two processes cooperate through one SQLite database:
+One unified host runtime (`proxsynth up`) serves both the web workbench and MCP over HTTP/SSE, while `mcp_server.py` remains available for `stdio` clients:
 
-1. **FastAPI backend** (`backend/app.py`) — REST API, WebSocket live telemetry (`ws_manager`), SOC web UI (`frontend/`), forward proxy (`backend/forward_proxy.py`), OAST listeners, session keeper.
-2. **MCP server** (`mcp_server.py` → `mcp_core/`) — AI agent interface over stdio. `mcp_core/gateway.py` dispatches to the backend over HTTP, streams events to the dashboard, and has direct SQLite fallbacks.
+1. **FastAPI backend & mounted MCP gateway** (`backend/app.py` + `mcp_core/server.py`) — REST API, mounted Streamable HTTP (`/mcp`) and SSE (`/mcp/sse`), WebSocket live telemetry (`ws_manager`), SOC web UI (`frontend/`), forward proxy (`backend/forward_proxy.py`), OAST listeners, and session keeper.
+2. **Standalone MCP CLI** (`mcp_server.py` → `mcp_core/`) — supports `--transport stdio|http|sse` (default `stdio` for backward compatibility). `mcp_core/gateway.py` dispatches to the backend over HTTP, streams events to the dashboard, and falls back to SQLite.
+3. **Runtime home isolation** (`backend/paths.py`) — defaults to the repo root in git checkouts and `~/.proxsynth` (or `$PROXSYNTH_HOME`) for wheel/`uv`/`pipx` installations.
 
 **Project scoping:** every query resolves a project via `_resolve_project()`; reads may use the global `all` view, writes always target a concrete project (`_active_write_project`, target host's tagged project, explicit `project=`, or `default`).
 
@@ -93,9 +98,11 @@ Two processes cooperate through one SQLite database:
 | `firmware` | Identify, extract (zip/tar/squashfs/ubifs/cramfs/jffs2/binwalk), SBOM (opkg/dpkg, BusyBox, ELF arch, checksec), secret audit (redacted), update/debug/secure-boot audit, CVE correlation, QEMU emulation, CycloneDX | `binwalk`, `unsquashfs`, `ubireader_extract_*`, `cve-bin-tool`, `qemu-*-static`, `checksec` |
 | `ot` | PCAP analysis (Modbus/TCP pure-Python + tshark), inventory/flows/anomalies, Purdue levels, IEC 62443 refs, active reads (Modbus, S7 COTP, DNP3, BACnet Who-Is, EtherNet/IP ListIdentity, OPC-UA), default HMI HTTP credentials, write allowlist | `tshark`, worker Python (`pymodbus`/`asyncua`) + raw socket probes |
 
-### Security Hardening & Pentester UX Workbench
-- **Air-gapped UI & API Auth:** All frontend assets (`alpinejs@3.13.5`, `lucide@0.468.0`, local fonts) are vendored under `frontend/vendor/` with zero external CDN requests and **zero `innerHTML` sinks** across `frontend/js/`. `frontend/js/core/api.js` injects `X-Proxsynth-Key` on same-origin calls and appends `?api_key=` only for WebSockets.
-- **Fail-closed Scope & HITL Gate:** New projects and imported bundles default to `strict_mode=true` / `lab_permissive=false`. High-risk operations (`ot_write`, `modbus_write`, `ad_acl_write`, destructive CLI) pause at the header-mounted **HITL Approval Queue** (Pending + History tabs) with SHA-256 action fingerprinting, 600s TTL, and single-use `CONSUMED` enforcement.
+### Security Hardening & Modern Pentester UX Workbench
+- **Air-gapped UI & API Auth:** All frontend assets (`alpinejs@3.13.5`, `lucide@0.468.0`, local fonts) are vendored under `frontend/vendor/` with **zero external CDN requests** and **zero `innerHTML` / `outerHTML` / `insertAdjacentHTML` sinks** across `frontend/js/`. `frontend/js/core/api.js` injects `X-Proxsynth-Key` on same-origin calls and appends `?api_key=` only for WebSockets.
+- **Modern Dual Theme & Anti-Lag Performance:** Crisp **Dark / Light** theme toggle (`localStorage` persisted, zero FOUC), collapsible navigation rail, offline Sans/Mono typography hierarchy (`tabular-nums`), **zero `backdrop-filter`** on sticky/scrolling layers, scoped Lucide icon rendering (`refreshIcons(rootEl)`), `requestAnimationFrame` WebSocket UI batching, and visibility-aware background polling.
+- **Fast Onboarding & Keyboard Ergonomics:** **`Ctrl+K` / `Cmd+K` Command Palette** (`frontend/js/modals/command-palette.js`) for instant navigation, theme/sidebar toggles, and project switching; topbar **Connect AI** onboarding modal (`frontend/js/modals/connect-ai.js`) fetching live `/api/mcp/info` with 7 harness tabs and 1-click Copy JSON/CLI; plus live **Worker Online / Web-Only** status pill.
+- **Fail-closed Scope & Tier-2 HITL Gate:** New projects and imported bundles default to `strict_mode=true` / `lab_permissive=false`. High-risk operations (`ot_write`, `modbus_write`, `ad_acl_write`, Tier-2 `tool_install`, destructive CLI) pause at the header/sidebar **HITL Approval Queue** (`frontend/js/modals/hitl.js`, Pending + History tabs) with live pending counters, first-class `tool_install` package/source/reason/TTL rendering, SHA-256 action fingerprinting, and single-use `CONSUMED` enforcement.
 - **Pentester Proxy & Triage Ergonomics:** Docked split-pane Proxy Inspector (`bottom` / `right` / `modal-expanded`) with keyboard navigation, persisted 1-click **Hide Static Assets** toggle, DOM-safe JSON syntax highlighting, inline JWT/Base64/URL decoder, **Side-by-Side LCS Response Diff** (Repeater & BOLA Matrix), **WebSocket Frames Viewer** with server-side search, **Swissky Payload Vault** (280 vectors with `§PAYLOAD§` fuzzer markers), and **1-Click Promote to Finding** across Proxy, Repeater, and WebSockets (enforcing same-project `log_id` isolation).
 - **Protocols, CA/mTLS & Governance:** Forward proxy supports `ws://`/`wss://` WebSocket MITM relay, chunked SSE pass-through, gRPC tagging, dynamic Root CA + Frida presets (`127.0.0.1`, `10.0.2.2` AVD, LAN IP), encrypted per-project mTLS loaded via zero-overwritten ephemeral temp files, SHA-256 hash-chained `EngagementAuditLog`, and **Portable Project Bundles (`.json` and `.zip` + verified evidence)** with chunked upload limits, Zip Slip/symlink/zip-bomb rejection, and SHA-256 verification.
 - **Modular 8-Workspace Navigation:** Consolidated into 8 workspaces (`Alt+Shift+1..8`) with shared UI core (`frontend/js/core/ui.js`), non-blocking `confirmDialog`, `GLOBAL SCOPE` warning banner, and inline Multi-Domain Console.
@@ -112,35 +119,46 @@ Two processes cooperate through one SQLite database:
 
 ## Quick Start
 
-Requirements: Python **3.10–3.13**, Node.js 20+ (only for frontend syntax checks), Docker (for the Kali worker; optional for web-only usage).
+Requirements: Python **3.10–3.13**, Docker (optional — auto-enables Kali worker domains; Proxsynth runs in web-only mode without Docker). Node.js 20+ is only needed for frontend syntax checks.
+
+### 3-Step Quick Start (Recommended — Unified CLI)
+
+```bash
+# 1. Install (editable checkout or isolated CLI via uv/pipx)
+pip install -e .                        # or: uv tool install .
+
+# 2. Start Dashboard (:8000), MITM Proxy (:8088), Mounted MCP (/mcp) & Kali Worker
+proxsynth up
+
+# 3. Connect your AI agent (claude | opencode | cursor | windsurf | hermes | oh-my-pi | deepseek)
+proxsynth connect claude --install      # or open http://127.0.0.1:8000 -> "Connect AI"
+```
+
+Check environment health anytime (human-readable or JSON):
+
+```bash
+proxsynth doctor --json
+```
+
+### Repository Runner Scripts (Windows / Linux / macOS / WSL)
 
 ```powershell
 # Windows (PowerShell)
-.\install.ps1            # creates venv, installs requirements, Playwright Chromium, CA
-.\run.ps1 dashboard      # FastAPI + proxy + OAST on :8000 / :8088
-.\run.ps1 mcp            # MCP stdio server (for AI agents)
-.\run.ps1 all            # both (dashboard background + MCP foreground)
+.\install.ps1                          # creates venv, installs requirements, Playwright Chromium, CA
+.\run.ps1 up                           # FastAPI + Proxy + /mcp HTTP/SSE + auto-start Kali worker
+.\run.ps1 doctor --json                # verify Python, SQLite, CA, ports, Docker & worker
+.\run.ps1 connect opencode --install   # configure MCP (default HTTP transport, hexagon mode)
 ```
 
 ```bash
 # Linux / macOS / WSL
 ./install.sh
-./run.sh dashboard
-./run.sh mcp
-./run.sh all
+./run.sh up
+./run.sh doctor --json
+./run.sh connect claude --install
 ```
 
-Manual start:
-
-```bash
-python -m venv venv && source venv/bin/activate    # Windows: .\venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-python -m playwright install chromium
-uvicorn backend.app:app --host 127.0.0.1 --port 8000 --reload
-python mcp_server.py
-```
-
-MCP stdio rule: stdout is reserved for JSON-RPC; logs go to stderr only.
+> Legacy modes (`dashboard`, `mcp`, `all`, `config`) remain supported in `run.ps1` / `run.sh`. When using legacy `stdio` transport (`mcp_server.py`), stdout is reserved for JSON-RPC and logs go to stderr only.
 
 ---
 
@@ -159,11 +177,11 @@ docker run -d --name proxsynth-kali-worker --restart unless-stopped `
 ```
 
 How it works:
-- `PROXSYNTH_TOOL_PROVIDER=auto` (default) selects `docker` when the worker container is running, otherwise `local` (`docker|local|mock` can be forced; tests use `mock`).
-- Missing tools are installed on demand inside the container (`apt-get install --no-install-recommends` / `pipx install`) under a lock; a bare `kalilinux/kali-rolling` is bootstrapped once (`python3`, `pipx`, `curl`, `file`, `unzip`, `jq`). Disable with `PROXSYNTH_TOOL_AUTOPROVISION=0` or `PROXSYNTH_TOOL_OFFLINE=1`.
-- `backend/worker_exec.py` runs `docker exec -i -w /work [-e ENV_NAME] proxsynth-kali-worker <argv>`; secrets are passed through the docker CLI process environment (never argv). Host `evidence/` is mounted at `/work/evidence`; external files are staged to `/work/evidence/_worker_stage/<sha12>/<name>`.
-- Prewarm all tools for a platform: `proxsynth_autonomous_step(action="provision", platform="ad")` or `proxsynth_context(action="capabilities")`.
-- `GET /api/tools/capabilities` reports worker status, capability probes, and version-lock status; `GET /api/worker/status` reports container reachability.
+- **Auto-start & Auto-live:** `proxsynth up` automatically starts `proxsynth-kali-worker` when Docker is reachable (or gracefully falls back to web-only mode). Centralized `backend/worker_exec.py:is_live_mode()` activates live tool execution automatically whenever the container is running (disabled under `unittest`/`pytest` or `PROXSYNTH_TOOL_PROVIDER=mock`).
+- **Dynamic `PROXSYNTH_HOME` mounts:** `docker/docker-compose.yml` mounts `${PROXSYNTH_EVIDENCE_HOST:-../evidence}:/work/evidence`, `${PROXSYNTH_CA_HOST:-../.proxsynth_ca}:/work/ca:ro`, and `${PROXSYNTH_PIPX_STATE_HOST:-./state/pipx}:/root/.local`, populated automatically by `proxsynth up`.
+- **Per-command Proxy & Root CA injection:** Global `HTTP_PROXY` stays unset in the container so `apt-get`/`pipx` never route through MITM, while `WEB`-domain / `proxy_aware` executions automatically receive `HTTP_PROXY`/`HTTPS_PROXY=http://host.docker.internal:<proxy_port>` and `SSL_CERT_FILE`/`REQUESTS_CA_BUNDLE`/`CURL_CA_BUNDLE=/work/ca/proxsynth_ca.crt`.
+- **Tier-1 Auto-Provision & Tier-2 HITL Custom Install:** Allowlisted capabilities in `backend/tool_catalog.py` install on demand (`apt`/`pipx` under flock). Non-catalog custom packages (`POST /api/tools/custom-install` or Hexagon `action="custom_install"`) validate package names strictly (`^[a-z0-9][a-z0-9.+\-]{0,63}$`), fail closed behind single-use SHA-256 fingerprinted HITL approval, and execute via argument arrays (zero `sh -c` interpolation).
+- Prewarm or inspect capabilities: `proxsynth_autonomous_step(action="recommend_capabilities", platform="web")`, `action="provision"`, `GET /api/tools/capabilities`, and `GET /api/worker/status`.
 - Optional production image: `docker/kali-worker.Dockerfile` + `docker/versions.lock` (baseline minimum versions, checked by `backend/version_lock.py`).
 
 ---
@@ -185,8 +203,8 @@ Select mode with `PROXSYNTH_TOOL_MODE` (default `hexagon`):
 3. `proxsynth_audit(target_url, vuln_focus="auto", action="auto"|"batch"|"autonomous", platform="auto", category=None, ...)` — web or domain audit.
 4. `proxsynth_session(domain, action="set"|"get"|"list"|"refresh"|"configure_refresher", ...)` — multi-role identity vault.
 5. `proxsynth_verify_and_export(finding_id, format="verify"|"nuclei"|"report_markdown"|"sarif"|"ci_report", ...)` — oracle verification + dossiers (domain findings supported via oracle registry).
-6. `proxsynth_execute(command, script_content, ...)` — run CLI/script through the MITM engine; known Kali tools execute inside the worker; `EngagementScope` enforced on parsed targets.
-7. `proxsynth_autonomous_step(action, target, platform="auto", ...)` — autonomous step/campaign/engage; actions include `engage`, `engagement_status`, `engagements`, `agents`, `delegate`, `complete_task`, `resume`, `cancel`, `capabilities`, `provision`.
+6. `proxsynth_execute(command, script_content, ...)` — run CLI/script through the MITM engine; cataloged Kali binaries (`known_worker_binaries()`) route into the worker with Proxy/CA injection; `EngagementScope` enforced on parsed targets.
+7. `proxsynth_autonomous_step(action, target, platform="auto", ...)` — autonomous step/campaign/engage; actions include `engage`, `engagement_status`, `engagements`, `agents`, `delegate`, `complete_task`, `resume`, `cancel`, `capabilities`, `recommend_capabilities`/`catalog`, `provision`, and HITL-gated `custom_install`/`install_tool`.
 8. `proxsynth_context(action="get"|"set"|"proxy_env"|"manifest"|"init_target"|"harness_state"|"compress"|"coverage"|"system_update"|"features"|"behavior"|"capabilities", platform=None)` — workspace/context hub.
 
 ### MCP Resources
@@ -209,7 +227,7 @@ proxsynth_context(action="features", platform="firmware", project="client-alpha"
 proxsynth_autonomous_step(action="capabilities", platform="ot", project="client-alpha")
 ```
 
-Live mode (real tools): set `PROXSYNTH_LIVE=1` (and optionally `PROXSYNTH_OT_LIVE=1`). Without it, domain roles stay offline, accept fixtures in `inputs`, or report `SKIPPED_OFFLINE`.
+Live mode (real tools): **automatically enabled** via `is_live_mode()` whenever `proxsynth-kali-worker` is running (and can be explicitly forced with `PROXSYNTH_LIVE=1` / `PROXSYNTH_OT_LIVE=1` or disabled with `PROXSYNTH_LIVE=0`). When offline or under tests, domain roles accept fixtures in `inputs` or report `SKIPPED_OFFLINE`.
 
 **AD credentials:** `inputs` (`username`/`password`/`dc_ip`/`ticket_path`) → env (`PROXSYNTH_AD_USER/PASS/DOMAIN/DC/CCACHE`) → `ActiveSession` vault (domain match, incl. Basic auth header). Passwords travel via container env, never argv/logs, and are redacted. Controlled ACL write verification: `verify_acl_edge_live(..., allow_write=True)` requires `PROXSYNTH_AD_LIVE_WRITE=1` + `EngagementScope` allowlist (or a `before`/`after` fixture).
 
@@ -240,7 +258,8 @@ Selected endpoints:
 - `GET /api/engagements/{campaign_id}/report/sarif|markdown`, `GET /api/findings`, `GET /api/stats`, `GET /api/findings/{id}/nuclei`
 - Findings/triage: `POST /api/findings/manual` (same-project `log_id` enforced), `PATCH|DELETE /api/findings/{id}`, `GET /api/findings/export?format=sarif|markdown|nuclei`, `GET /api/evidence/screenshot/{file}`
 - Engagement scope: `GET|PUT /api/projects/{name}/engagement-scope`; mTLS: `GET|PUT /api/projects/{name}/mtls`; CA: `GET /api/ca/export?format=pem|der|android`, `GET /api/ca/frida-snippet?host=&port=`
-- HITL & agent controls: `GET|POST /api/hitl/approvals`, `POST /api/hitl/approvals/{request_id}/decide`, `POST /api/engagements/{id}/pause|resume|cancel|steer`, `POST /api/commands/kill`
+- MCP discovery & transports: `GET /api/mcp/info` (public metadata, never leaks keys), `/mcp` (Streamable HTTP), `/mcp/sse` (SSE)
+- HITL & agent controls: `GET|POST /api/hitl/approvals`, `POST /api/hitl/approvals/{request_id}/decide`, `POST /api/tools/custom-install` (Tier-2 HITL), `POST /api/engagements/{id}/pause|resume|cancel|steer`, `POST /api/commands/kill`
 - Protocols, audit & portable bundles: `GET|POST /api/ws-frames`, `GET /api/audit/log?project=`, `POST /api/audit/log/verify?project=`, `GET /api/projects/{name}/bundle/export?format=json|zip`, `POST /api/projects/bundle/import`, `POST /api/projects/bundle/import-zip`, `GET /api/vault/payloads`
 - `GET /api/evidence/{evidence_id}`, `POST /api/evidence/prune`
 - `GET /api/tools/capabilities`, `GET /api/tools/versions`, `GET /api/worker/status`
@@ -256,23 +275,26 @@ Runtime config is environment-driven (`.env`, loaded by runners). Core variables
 
 | Variable | Purpose |
 |---|---|
+| `PROXSYNTH_HOME` | Runtime data root (`proxsynth.db`, `.proxsynth_ca/`, `evidence/`); defaults to repo root in checkouts or `~/.proxsynth` when installed via `uv`/`pipx` |
 | `PROXSYNTH_TOOL_MODE` | `hexagon` (default) / `power` / `ultra` / `compact` / `full` |
-| `PROXSYNTH_BACKEND_URL` | FastAPI backend URL (default `http://127.0.0.1:8000`) |
+| `PROXSYNTH_BACKEND_URL`, `PROXSYNTH_DASHBOARD_PORT` | FastAPI backend URL (default `http://127.0.0.1:8000`) & dashboard/MCP port |
 | `PROXSYNTH_PROJECT` | Default project |
-| `PROXSYNTH_API_KEY` | MCP/API key when remote access enabled |
-| `PROXSYNTH_ALLOWED_ORIGINS`, `PROXSYNTH_ALLOW_REMOTE` | Network exposure controls |
-| `PROXSYNTH_MAX_BODY_SIZE`, `PROXSYNTH_PROXY_PORT` | Proxy/body limits |
+| `PROXSYNTH_API_KEY` | API/MCP auth key (`X-Proxsynth-Key` or `Authorization: Bearer`) |
+| `PROXSYNTH_ALLOWED_ORIGINS`, `PROXSYNTH_ALLOW_REMOTE` | Network exposure & DNS-rebinding controls |
+| `PROXSYNTH_MAX_BODY_SIZE`, `PROXSYNTH_PROXY_PORT` | Proxy/body limits (default proxy port `8088`) |
+| `PROXSYNTH_WORKER_PROXY_INJECT`, `PROXSYNTH_WORKER_CA_PATH` | Per-command `WEB` proxy/CA injection into Kali worker (default enabled) |
+| `PROXSYNTH_EVIDENCE_HOST`, `PROXSYNTH_CA_HOST`, `PROXSYNTH_PIPX_STATE_HOST` | Host volume overrides passed by `proxsynth up` to `docker/docker-compose.yml` |
 | `PROXSYNTH_DISABLE_AUTO_PROXY`, `PROXSYNTH_IS_PROXY` | `sitecustomize.py` control |
 | `PROXSYNTH_TOOL_PROVIDER` | `auto` / `docker` / `local` / `mock` |
 | `PROXSYNTH_KALI_CONTAINER` | Worker container name (default `proxsynth-kali-worker`) |
 | `PROXSYNTH_TOOL_AUTOPROVISION` | `1`/`0`; default true in docker mode |
 | `PROXSYNTH_TOOL_OFFLINE` | `1` disables installs |
 | `PROXSYNTH_TOOL_INSTALL_TIMEOUT` | apt/pipx install timeout (s) |
-| `PROXSYNTH_LIVE`, `PROXSYNTH_OT_LIVE`, `PROXSYNTH_NETWORK_LIVE` | Enable live domain modes |
-| `PROXSYNTH_EXECUTE_VIA_WORKER` | `auto` (known Kali tools only) / `0` / `force` |
+| `PROXSYNTH_LIVE`, `PROXSYNTH_OT_LIVE`, `PROXSYNTH_NETWORK_LIVE` | Explicit live-mode override (auto-enabled when Kali worker is running) |
+| `PROXSYNTH_EXECUTE_VIA_WORKER` | `auto` (cataloged binaries only) / `0` / `force` |
 | `PROXSYNTH_CLI_SCOPE_ENFORCE` | `0` opts out of CLI target scope enforcement |
-| `PROXSYNTH_AUTO_APPROVE_HIGH_RISK` | `true` bypasses the HITL approval gate for CI/lab (default `false`: OT writes/AD ACL writes/high-risk CLI pause for operator approval) |
-| `PROXSYNTH_HITL_TTL_SECONDS` | HITL approval validity window in seconds (default `600`; single-use `ot_write`/`modbus_write`/`ad_acl_write` are consumed on first grant) |
+| `PROXSYNTH_AUTO_APPROVE_HIGH_RISK` | `true` bypasses the HITL approval gate for CI/lab (default `false`: OT writes/AD ACL writes/custom `tool_install`/high-risk CLI pause for operator approval) |
+| `PROXSYNTH_HITL_TTL_SECONDS` | HITL approval validity window in seconds (default `600`; single-use `ot_write`/`modbus_write`/`ad_acl_write`/`tool_install` are consumed on first grant) |
 | `PROXSYNTH_AD_USER/PASS/DOMAIN/DC/CCACHE` | AD credential fallback |
 | `PROXSYNTH_AD_LIVE_WRITE` | `1` enables controlled ACL LDAP write verification |
 | `PROXSYNTH_EVIDENCE_DIR`, `PROXSYNTH_EVIDENCE_MAX_MB` | Evidence root / max blob size |
@@ -287,10 +309,10 @@ Runtime config is environment-driven (`.env`, loaded by runners). Core variables
 ## Testing & CI/CD
 
 ```bash
-# Full offline suite (346 tests; live worker tests skip unless PROXSYNTH_LIVE=1)
+# Full offline suite (401 tests; live worker tests skip unless PROXSYNTH_LIVE=1)
 .\venv\Scripts\python.exe -m unittest discover -s tests
-# Remediation hardening & UX guard tests: strict scope/HITL/audit/zip-bundle/WS/SSE/gRPC/mTLS/UI static
-.\venv\Scripts\python.exe -m unittest tests.test_remediation_hardening -v
+# Focused suites: hardening, connectivity, catalog/HITL/proxy/packaging, UI refresh & onboarding
+.\venv\Scripts\python.exe -m unittest tests.test_remediation_hardening tests.test_connectivity_architecture tests.test_catalog_hitl_proxy_packaging tests.test_ui_refresh_and_onboarding -v
 
 # Acceptance gate & hexagon TDD scripts (run in CI/release)
 python scripts/self_test.py
@@ -312,8 +334,9 @@ GitHub Actions workflows:
 ## Project Layout
 
 ```
+pyproject.toml, proxsynth_cli.py (unified CLI: up | doctor | connect), mcp_server.py
 backend/
-  app.py, cognitive_hexagon.py, campaign_orchestrator.py, autonomous_engine.py
+  app.py, paths.py (PROXSYNTH_HOME & wheel asset resolution), cognitive_hexagon.py
   engagement_orchestrator.py, agent_runtime.py        # sub-agent task graph harness
   evidence_store.py, finding_store.py, scope_policy.py, target_classifier.py
   domain_coverage.py, coverage_taxonomy.py, domain_intake.py, domain_report.py
@@ -324,21 +347,21 @@ backend/
   oracles/ (base, registry, network_oracle, ad_oracle, mobile_oracle,
             firmware_oracle, ot_oracle, http_oracle)
   verification_gate.py, coverage_matrix.py, worker_swarm.py, exploit_chainer.py, ...
-  hitl.py (approval gate), audit_log.py (hash chain), project_bundle.py (export/import)
+  hitl.py (single-use approval gate), audit_log.py (hash chain), project_bundle.py (export/import)
 mcp_core/
-  server.py, envelope.py, gateway.py, tool_meta.py, resources.py
+  server.py (Streamable HTTP + SSE + stdio), envelope.py, gateway.py, tool_meta.py, resources.py
   tools/hexagon.py, context.py, report.py, ... (106 tools)
 frontend/
-  index.html (loads zero-build modules), vendor/ (pinned alpine/lucide/local fonts)
+  index.html (zero-build modules), css/ (Dark/Light tokens, zero backdrop-filter), vendor/ (pinned alpine/lucide/local fonts)
   js/domains.js (native Multi-Domain Console workspace), js/attack_surface.js, ...
   js/core/{api.js,store.js,ui.js}, js/views/{proxy,websockets,findings,vault,repeater,fuzzer,campaigns,scope,audit,settings}.js
-  js/modals/{wizard,hitl,auth}.js, js/agent_controls.js, js/components/harness-token-monitor.js
+  js/modals/{wizard,hitl,auth,connect-ai,command-palette}.js, js/agent_controls.js, js/components/harness-token-monitor.js
 docs/
   WORKFLOW.md (end-to-end architecture, Mermaid flowcharts & workspace guide), PRD_COMPLIANCE.md
 docker/
-  docker-compose.yml (zero-rebuild stock Kali), kali-worker.Dockerfile, versions.lock
-tests/ (346 unit/integration tests + live/), tests/fixtures data inline
-scripts/self_test.py, test_cognitive_hexagon.py
+  docker-compose.yml (zero-rebuild stock Kali + dynamic PROXSYNTH_HOME mounts), kali-worker.Dockerfile, versions.lock
+tests/ (401 unit/integration tests + live/), tests/fixtures data inline
+scripts/configure_agent.py, scripts/self_test.py, test_cognitive_hexagon.py
 ```
 
 ---

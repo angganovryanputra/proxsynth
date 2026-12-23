@@ -160,6 +160,7 @@
     var ws = findWorkspaceByTab(tab);
     if (ws) saveLastTab(ws.id, tab);
     a.currentAppTab = tab;
+    try { window.dispatchEvent(new CustomEvent("proxsynth-tab-changed", { detail: { tab: tab, workspace: ws ? ws.id : "" } })); } catch (e) { }
     if (!opts.noHash) {
       try {
         if (window.location.hash !== "#" + tab) {
@@ -213,6 +214,7 @@
     var expanded = a.sidebarExpanded !== false;
     var current = a.currentAppTab || "proxy";
     var activeWs = findWorkspaceByTab(current);
+    host.setAttribute("data-active-tab", current);
     clear(host);
 
     host.appendChild(el("div", { class: "ds-rail-group mt-1", style: { display: expanded ? "" : "none" }, text: "Workspaces" }));
@@ -221,8 +223,11 @@
     WORKSPACES.forEach(function (ws, idx) {
       var isActive = activeWs && activeWs.id === ws.id;
       var btn = el("button", {
+        type: "button",
         class: "ds-nav" + (isActive ? " is-active" : ""),
-        title: expanded ? ws.label + " (Alt+Shift+" + (idx + 1) + ")" : ws.label + " (Alt+Shift+" + (idx + 1) + ")",
+        title: ws.label + " (Alt+Shift+" + (idx + 1) + ")",
+        "aria-label": ws.label,
+        "aria-current": isActive ? "page" : "false",
         style: expanded ? {} : { justifyContent: "center" },
         onclick: function () { openWorkspace(ws.id); },
       });
@@ -246,6 +251,7 @@
               color: tabActive ? "var(--ds-signal)" : "var(--ds-ink-dim)",
             },
             title: t.label,
+            "aria-label": t.label,
             onclick: function () {
               if (t.action === "sessions") { if (typeof a.openSessionModal === "function") a.openSessionModal(); }
               else setTab(t.tab);
@@ -260,7 +266,51 @@
       }
     });
 
-    if (window.safeCreateIcons) { try { window.safeCreateIcons(); } catch (e) { } }
+    if (window.proxsynthUi && window.proxsynthUi.refreshIcons) {
+      try { window.proxsynthUi.refreshIcons(host); } catch (e) { }
+    }
+  }
+
+  var wsQueue = [];
+  var wsFlushScheduled = false;
+  var wsLastFlushAt = 0;
+
+  function flushWsQueue() {
+    wsFlushScheduled = false;
+    wsLastFlushAt = Date.now();
+    var batch = wsQueue.splice(0, wsQueue.length);
+    if (!batch.length) return;
+    var needsNavRender = false;
+    var refreshCampaigns = false;
+    batch.forEach(function (msg) {
+      var type = (msg && msg.type) || "";
+      if (type === "FINDING_CREATED" || type === "FINDING_UPDATED" || type === "FINDING_DELETED" ||
+          type === "NEW_LOG" || type === "NEW_FINDING" || type === "LOG_UPDATED") {
+        needsNavRender = true;
+      }
+      if (type === "ENGAGEMENT_CONTROL" || type === "ENGAGEMENT_STEERING_NOTE" || type === "WS_FRAME") {
+        refreshCampaigns = true;
+      }
+    });
+    if (needsNavRender) scheduleRender();
+    if (refreshCampaigns && window.proxsynthCampaigns && typeof window.proxsynthCampaigns.refresh === "function") {
+      try { window.proxsynthCampaigns.refresh(); } catch (e) { }
+    }
+    try { window.dispatchEvent(new CustomEvent("proxsynth-ws-batch", { detail: { messages: batch } })); } catch (e) { }
+  }
+
+  function enqueueWsMessage(msg) {
+    wsQueue.push(msg || {});
+    if (wsFlushScheduled) return;
+    wsFlushScheduled = true;
+    var delay = Math.max(0, 100 - (Date.now() - wsLastFlushAt));
+    if (delay > 0) {
+      setTimeout(flushWsQueue, delay);
+    } else if (window.requestAnimationFrame) {
+      window.requestAnimationFrame(flushWsQueue);
+    } else {
+      setTimeout(flushWsQueue, 16);
+    }
   }
 
   function scheduleRender() {
@@ -338,29 +388,39 @@
     syncHashToTab();
     window.addEventListener("hashchange", syncHashToTab);
     window.addEventListener("proxsynth-ws-message", function (ev) {
-      var msg = (ev && ev.detail) || {};
-      if (msg.type === "FINDING_CREATED" || msg.type === "FINDING_UPDATED" || msg.type === "FINDING_DELETED" || msg.type === "NEW_LOG") {
-        scheduleRender();
-      }
-      if (msg.type === "ENGAGEMENT_CONTROL" || msg.type === "ENGAGEMENT_STEERING_NOTE" || msg.type === "WS_FRAME") {
-        if (window.proxsynthCampaigns && window.proxsynthCampaigns.refresh) window.proxsynthCampaigns.refresh();
-      }
+      enqueueWsMessage((ev && ev.detail) || {});
     });
-    setInterval(function () { if (navHost()) scheduleRender(); else patchProjectEvents(); }, 1500);
+    window.addEventListener("proxsynth-project-changed", function () {
+      if (navHost()) scheduleRender();
+    });
+    window.addEventListener("proxsynth-tab-changed", function () {
+      if (navHost()) scheduleRender();
+    });
+    // Visibility-aware fallback: only repairs missing/stale nav state, never re-renders blindly.
+    if (window.proxsynthUi && window.proxsynthUi.startVisibleInterval) {
+      window.proxsynthUi.startVisibleInterval(function () {
+        if (document.hidden) return;
+        var app = getApp();
+        if (!app) return;
+        var host = navHost();
+        if (!host) {
+          patchProjectEvents();
+          scheduleRender();
+        } else if (host.getAttribute("data-active-tab") !== (app.currentAppTab || "proxy")) {
+          scheduleRender();
+        }
+      }, 2500);
+    }
   }
 
   function boot() {
     var tries = 0;
-    var timer = setInterval(function () {
+    (function check() {
       tries += 1;
       var a = getApp();
-      if (a) {
-        clearInterval(timer);
-        install();
-      } else if (tries > 60) {
-        clearInterval(timer);
-      }
-    }, 100);
+      if (a) { install(); return; }
+      if (tries <= 60) setTimeout(check, 100);
+    })();
   }
 
   window.proxsynthStore = {
@@ -371,6 +431,8 @@
     afterTabSwitch: afterTabSwitch,
     currentWorkspace: function () { var a = getApp(); return a ? findWorkspaceByTab(a.currentAppTab) : null; },
     refreshNav: scheduleRender,
+    enqueueWsMessage: enqueueWsMessage,
+    flushWsQueue: flushWsQueue,
   };
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);
   else boot();

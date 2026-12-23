@@ -4,17 +4,25 @@
  */
 
 :root {
-  --harness-accent: #06b6d4;
-  --harness-accent-rgb: 6, 182, 212;
-  --harness-success: #10b981;
-  --harness-success-rgb: 16, 185, 129;
-  --harness-warning: #f59e0b;
-  --harness-danger: #ef4444;
-  --harness-surface: #0f172a;
-  --harness-surface-elevated: #1e293b;
-  --harness-border: #334155;
-  --harness-text: #f8fafc;
+  --harness-accent: #818cf8;
+  --harness-accent-rgb: 129, 140, 248;
+  --harness-success: #34d399;
+  --harness-success-rgb: 52, 211, 153;
+  --harness-warning: #fbbf24;
+  --harness-danger: #fb7185;
+  --harness-surface: #0b0f17;
+  --harness-surface-elevated: #111827;
+  --harness-border: rgba(148, 163, 184, 0.18);
+  --harness-text: #f1f5f9;
   --harness-text-muted: #94a3b8;
+}
+
+[data-theme="light"] {
+  --harness-surface: #ffffff;
+  --harness-surface-elevated: #ffffff;
+  --harness-border: #e2e8f0;
+  --harness-text: #0f172a;
+  --harness-text-muted: #475569;
 }
 
 /* ==============================================================================
@@ -60,7 +68,7 @@
 }
 
 .harness-metric-value {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Consolas, monospace;
   font-variant-numeric: tabular-nums;
   font-size: 1.125rem;
   font-weight: 700;
@@ -160,7 +168,7 @@
 
 .harness-tab-panel {
   padding: 1rem;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Consolas, monospace;
   font-size: 0.8125rem;
   line-height: 1.5;
   color: #cbd5e1;

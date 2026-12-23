@@ -306,7 +306,7 @@
         id: "engagementWizardOverlay", role: "dialog", "aria-modal": "true", "aria-label": "New Engagement Wizard",
         style: {
           position: "fixed", inset: "0", zIndex: "10040", background: "rgba(2,6,15,0.82)",
-          backdropFilter: "blur(4px)", display: "flex", alignItems: "center", justifyContent: "center", padding: "16px",
+          display: "flex", alignItems: "center", justifyContent: "center", padding: "16px",
           fontFamily: "var(--ds-mono)",
         },
       });

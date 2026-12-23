@@ -1230,7 +1230,7 @@
     state.open = true;
     if (state.els.projectInput) state.els.projectInput.value = currentProject();
     if (mountInlinePanel()) {
-      if (inlineWaitTimer) { clearInterval(inlineWaitTimer); inlineWaitTimer = null; }
+      if (inlineWaitTimer) { inlineWaitTimer = null; }
       refreshAll(currentProject());
       return;
     }
@@ -1238,16 +1238,24 @@
     // briefly instead of falling back to a floating modal overlay.
     if (inlineWaitTimer) return;
     var tries = 0;
-    inlineWaitTimer = setInterval(function () {
+    inlineWaitTimer = true;
+    (function waitForMount() {
+      if (!inlineWaitTimer) return;
       tries += 1;
+      if (document.hidden) {
+        setTimeout(waitForMount, 120);
+        return;
+      }
       if (mountInlinePanel()) {
-        clearInterval(inlineWaitTimer); inlineWaitTimer = null;
+        inlineWaitTimer = null;
         const proj = state.els.projectInput ? state.els.projectInput.value : currentProject();
         refreshAll(proj || currentProject());
       } else if (tries > 40) {
-        clearInterval(inlineWaitTimer); inlineWaitTimer = null;
+        inlineWaitTimer = null;
+      } else {
+        setTimeout(waitForMount, 40);
       }
-    }, 40);
+    })();
   }
 
   // Explicit modal overlay mode (only when triggered via window.proxsynthDomains.openModal()).
@@ -1255,7 +1263,7 @@
     state.open = true;
     state.els.explicitModal = true;
     state.els.inlineMode = false;
-    if (inlineWaitTimer) { clearInterval(inlineWaitTimer); inlineWaitTimer = null; }
+    if (inlineWaitTimer) { inlineWaitTimer = null; }
     if (state.els.panel) {
       state.els.panel.classList.remove("is-inline");
       state.els.panel.style.display = "flex";
@@ -1272,7 +1280,7 @@
   function closePanel() {
     if (!state.open) return;
     state.open = false;
-    if (inlineWaitTimer) { clearInterval(inlineWaitTimer); inlineWaitTimer = null; }
+    if (inlineWaitTimer) { inlineWaitTimer = null; }
     if (state.els.overlay) state.els.overlay.classList.remove("is-open");
     if (state.els.inlineMode) {
       if (state.els.panel) state.els.panel.style.display = "none";
@@ -1309,7 +1317,7 @@
       ".pxd-launcher.is-hidden{opacity:0;pointer-events:none}",
       ".pxd-panel.is-inline{width:100%;height:100%;max-height:100%;border:0;border-radius:0;box-shadow:none}",
       ".pxd-overlay.is-inline{display:none}",
-      ".pxd-overlay{position:fixed;top:0;right:0;bottom:0;left:0;z-index:9998;display:none;align-items:center;justify-content:center;padding:16px;background:rgba(2,6,23,.74);backdrop-filter:blur(4px);box-sizing:border-box}",
+      ".pxd-overlay{position:fixed;top:0;right:0;bottom:0;left:0;z-index:9998;display:none;align-items:center;justify-content:center;padding:16px;background:rgba(2,6,23,.74);box-sizing:border-box}",
       ".pxd-overlay.is-open{display:flex}",
       ".pxd-panel{width:min(1100px,96vw);height:85vh;max-height:85vh;display:flex;flex-direction:column;background:var(--ds-void, #0b1220);color:var(--ds-ink, #e2e8f0);border:1px solid var(--ds-line, #1e293b);border-radius:14px;box-shadow:0 24px 70px rgba(0,0,0,.65),0 0 0 1px rgba(34,211,238,.08) inset;font-family:ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:12px;overflow:hidden}",
       ".pxd-panel *{box-sizing:border-box}",

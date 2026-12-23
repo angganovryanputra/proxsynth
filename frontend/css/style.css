@@ -4,20 +4,43 @@
  */
 
 :root {
-  --bg-canvas: #06090e;
+  --bg-canvas: #0b0f17;
   --bg-surface: #0b0f17;
   --bg-panel: #111827;
-  --border-subtle: #1e293b;
-  --border-strong: #334155;
-  --accent-cyan: #00f0ff;
-  --accent-emerald: #10b981;
-  --accent-amber: #f59e0b;
-  --accent-rose: #f43f5e;
-  --accent-purple: #a855f7;
-  --text-primary: #f8fafc;
+  --border-subtle: rgba(148, 163, 184, 0.16);
+  --border-strong: rgba(148, 163, 184, 0.32);
+  --accent-cyan: #818cf8;
+  --accent-emerald: #34d399;
+  --accent-amber: #fbbf24;
+  --accent-rose: #fb7185;
+  --accent-purple: #a78bfa;
+  --text-primary: #f1f5f9;
   --text-secondary: #94a3b8;
   --text-muted: #64748b;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+
+[data-theme="light"] {
+  --bg-canvas: #f8fafc;
+  --bg-surface: #f8fafc;
+  --bg-panel: #ffffff;
+  --border-subtle: #e2e8f0;
+  --border-strong: #cbd5e1;
+  --accent-cyan: #4f46e5;
+  --accent-emerald: #059669;
+  --accent-amber: #d97706;
+  --accent-rose: #dc2626;
+  --accent-purple: #7c3aed;
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+
+body {
+  font-family: var(--font-sans);
 }
 
 /* ========================================================================= */
@@ -37,7 +60,7 @@
   text-transform: uppercase;
   letter-spacing: 0.05em;
   border-radius: 6px;
-  box-shadow: 0 0 20px rgba(0, 240, 255, 0.5);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
   text-decoration: none;
   transition: top 0.15s ease-in-out;
 }
@@ -83,7 +106,7 @@ textarea:focus-visible,
 [role="tab"]:focus-visible {
   outline: 2px solid var(--accent-cyan) !important;
   outline-offset: 2px !important;
-  box-shadow: 0 0 8px rgba(0, 240, 255, 0.4) !important;
+  box-shadow: 0 0 0 3px rgba(129, 140, 248, 0.25) !important;
 }
 
 /* Minimum interactive touch/click targets (WCAG 2.5.8) */
@@ -264,7 +287,7 @@ aside nav button:active {
 
 .attack-node-card {
   transition: transform 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease;
-  backdrop-filter: blur(8px);
+  background: var(--ds-raised, var(--bg-panel));
 }
 
 .attack-node-card:hover {

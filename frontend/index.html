@@ -4,6 +4,19 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('proxsynth_theme');
+        var theme = saved === 'light' ? 'light' : 'dark';
+        document.documentElement.dataset.theme = theme;
+        document.documentElement.classList.toggle('dark', theme !== 'light');
+        document.documentElement.style.colorScheme = theme;
+      } catch (e) {
+        document.documentElement.dataset.theme = 'dark';
+      }
+    })();
+  </script>
   <title>PROXSYNTH // Autonomous Security Testing Gateway &amp; Observability Platform</title>
   <link rel="icon" type="image/svg+xml"
     href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2306b6d4' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z'/></svg>">
@@ -323,6 +336,10 @@
           <h1 class="text-[15px] font-semibold text-slate-100 truncate tracking-tight" x-text="getActiveTabTitle()"></h1>
           <span class="text-[13px] text-slate-400 hidden md:inline truncate" x-text="getActiveTabSubtitle()"></span>
         </div>
+        <button type="button" id="commandPaletteTrigger" class="ds-icon-btn ds-search-pill hidden lg:inline-flex" onclick="window.proxsynthCommandPalette && window.proxsynthCommandPalette.toggle()" title="Command Palette (Ctrl+K)" aria-label="Open Command Palette">
+          <span style="display:inline-flex;align-items:center;gap:6px"><i data-lucide="search" class="w-3.5 h-3.5"></i><span>Search...</span></span>
+          <kbd>Ctrl K</kbd>
+        </button>
       </div>
 
       <!-- GLOBAL TRAPPED REQUEST ALERT BAR (Sticky in Top Bar) -->
@@ -361,6 +378,19 @@
 
       <!-- Right Controls: Intercept Toggle, Proxy Port Badge, Live Status, Exports, Clear -->
       <div id="headerRightControls" class="flex items-center space-x-2 shrink-0">
+        <!-- THEME TOGGLE + CONNECT AI + KALI WORKER STATUS -->
+        <button type="button" id="themeToggleBtn" data-theme-toggle="1" onclick="window.proxsynthUi && window.proxsynthUi.toggleTheme()" class="ds-icon-btn" title="Toggle Light/Dark Theme" aria-label="Toggle Light/Dark Theme" aria-pressed="false">
+          <i data-lucide="sun" class="w-3.5 h-3.5"></i>
+          <span class="hidden xl:inline">Theme</span>
+        </button>
+        <button type="button" id="connectAiBtn" class="ds-icon-btn ds-connect-pill" onclick="window.proxsynthConnectAi && window.proxsynthConnectAi.open()" title="Connect AI Agent (MCP onboarding)" aria-label="Connect AI Agent">
+          <i data-lucide="plug" class="w-3.5 h-3.5"></i>
+          <span class="hidden md:inline">Connect AI</span>
+        </button>
+        <span id="workerStatusPill" class="ds-worker-pill" title="Kali Worker status" aria-label="Kali Worker status: Web-Only mode">
+          <span id="workerStatusDot" class="ds-worker-dot"></span>
+          <span id="workerStatusText" class="hidden xl:inline">Web-Only</span>
+        </span>
         <!-- INTERCEPT ON/OFF TOGGLE SWITCH -->
         <button @click="toggleIntercept()"
           :class="interceptEnabled ? 'bg-rose-950 border-rose-600 text-rose-300' : 'ds-bg-void ds-border-line text-slate-400 hover:text-slate-200'"
@@ -662,7 +692,7 @@
 
             <!-- 2. STICKY COLUMN FILTER INPUTS ROW -->
             <div x-show="showColFilters"
-              class="flex ds-bg-void border-b ds-border-line text-[10px] font-mono shrink-0 py-1.5 px-0.5 sticky top-[33px] z-10 backdrop-blur-md shadow-inner">
+              class="flex ds-bg-void border-b ds-border-line text-[10px] font-mono shrink-0 py-1.5 px-0.5 sticky top-[33px] z-10 shadow-inner">
               <!-- Filter: ID -->
               <div class="px-1" :style="'width:' + colWidths.id + 'px; min-width:' + colWidths.id + 'px'">
                 <input type="text" x-model="colFilters.id" @input.debounce.150ms="filterLogs()" placeholder="ID / >10"
@@ -879,14 +909,16 @@
                 </div>
               </template>
 
-              <!-- Empty Filter State -->
-              <div x-show="filteredLogs.length === 0"
-                class="p-8 text-center text-slate-500 font-mono text-xs space-y-2">
-                <i data-lucide="filter-x" class="w-8 h-8 mx-auto opacity-30 text-slate-400"></i>
-                <p>No HTTP logs match your active filters.</p>
-                <button @click="clearAllColFilters()" class="text-sky-400 hover:text-sky-300 underline text-[11px]">
-                  Clear all filters
-                </button>
+              <!-- Actionable Empty State -->
+              <div x-show="filteredLogs.length === 0" class="ds-state">
+                <i data-lucide="inbox" class="ds-state__icon"></i>
+                <p class="ds-state__title">No captured HTTP traffic yet</p>
+                <p class="ds-state__hint">Route a browser, CLI or AI agent through the Proxsynth proxy, or connect an AI agent to start recording requests here.</p>
+                <div class="ds-state__actions">
+                  <button type="button" class="ds-btn ds-btn--primary" @click="window.proxsynthConnectAi && window.proxsynthConnectAi.open()">Connect AI</button>
+                  <button type="button" class="ds-btn" @click="currentAppTab = 'settings'">Configure Proxy</button>
+                  <button type="button" class="ds-btn" @click="clearAllColFilters()">Clear Filters</button>
+                </div>
               </div>
             </div>
           </div>
@@ -996,7 +1028,7 @@
         @keydown.arrow-up.window.prevent="inspectorModalOpen && inspectNextLog(-1)"
         @keydown.arrow-down.window.prevent="inspectorModalOpen && inspectNextLog(1)"
         role="dialog" aria-modal="true" aria-label="HTTP request and response inspector">
-        <div class="absolute inset-0 bg-black/70 backdrop-blur-sm" @click="inspectorModalOpen = false"></div>
+        <div class="absolute inset-0 bg-black/70" @click="inspectorModalOpen = false"></div>
         <section
           class="relative ds-card w-full max-w-6xl h-[88vh] flex flex-col overflow-hidden shadow-2xl">
         <div class="ds-loadbar" x-show="inspectorLoading" x-cloak></div>
@@ -5572,7 +5604,7 @@
 
   <!-- NUCLEI V3 EXPLOIT & REGRESSION TEMPLATE MODAL -->
   <div x-show="showNucleiModal" x-cloak
-    class="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 font-mono">
+    class="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 font-mono">
     <div @click.away="showNucleiModal = false"
       class="w-full max-w-3xl ds-card p-6 space-y-4 shadow-2xl flex flex-col max-h-[90vh]">
       <!-- Header -->
@@ -5626,7 +5658,7 @@
 
   <!-- ROOT CA CERTIFICATE & OS TRUST WIZARD MODAL -->
   <div x-show="showCaModal" x-cloak
-    class="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 font-mono">
+    class="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 font-mono">
     <div @click.away="showCaModal = false"
       class="w-full max-w-2xl ds-card p-6 space-y-4 shadow-2xl">
       <!-- Header -->
@@ -5722,7 +5754,7 @@
 
   <!-- ADD ASSET MODAL -->
   <div x-show="showAddAssetModal"
-    class="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4 font-mono">
+    class="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 font-mono">
     <div @click.away="showAddAssetModal = false"
       class="w-full max-w-md ds-card p-5 space-y-3.5 shadow-2xl">
       <h3 class="text-sm font-bold text-slate-100 flex items-center space-x-2">
@@ -5761,7 +5793,7 @@
 
   <!-- ADD SERVICE MODAL -->
   <div x-show="showAddServiceModal"
-    class="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4 font-mono">
+    class="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 font-mono">
     <div @click.away="showAddServiceModal = false"
       class="w-full max-w-md ds-card p-5 space-y-3.5 shadow-2xl">
       <h3 class="text-sm font-bold text-slate-100 flex items-center space-x-2">
@@ -5803,7 +5835,7 @@
   <!-- MODALS -->
   <!-- MODAL: IMPORT OPENAPI / SWAGGER SPEC -->
   <div x-show="showOpenApiImportModal" x-cloak
-    class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm font-mono">
+    class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 font-mono">
     <div @click.away="showOpenApiImportModal = false"
       class="w-full max-w-xl ds-bg-raised border border-indigo-700/60 rounded-xl p-5 shadow-2xl space-y-4 text-xs">
       <div class="flex items-center justify-between border-b ds-border-line pb-3">
@@ -5846,7 +5878,7 @@
     aria-modal="true"
     aria-labelledby="create-project-title"
     @keydown.escape.window="openNewProjectModal = false"
-    class="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
+    class="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
     <div @click.away="openNewProjectModal = false"
       class="w-full max-w-md ds-card p-6 space-y-4">
       <h3 id="create-project-title" class="text-sm font-bold text-slate-100">Create New Project</h3>
@@ -5868,7 +5900,7 @@
 
   <!-- SESSION & COOKIE MANAGER MODAL (Direct Paste & AI Auto-Injection) -->
   <div x-show="openLoginModal"
-    class="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-4 overflow-y-auto">
+    class="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 overflow-y-auto">
     <div @click.away="openLoginModal = false"
       class="w-full max-w-3xl ds-card p-6 space-y-4 font-mono text-xs shadow-2xl my-auto">
 
@@ -6259,7 +6291,7 @@
 
   <!-- MODAL: ADD INTERCEPTION RULE -->
     <div x-show="showNewRuleModal"
-      class="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4 select-text font-mono text-xs"
+      class="fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-4 select-text font-mono text-xs"
       x-cloak>
       <div @click.away="showNewRuleModal = false"
         class="ds-bg-raised border border-indigo-500/40 rounded-2xl max-w-xl w-full flex flex-col shadow-2xl overflow-hidden">
@@ -6346,7 +6378,7 @@
 
     <!-- MODAL: PROXSYNTH SYSTEM & MCP SERVER AUTO-UPDATE -->
     <div x-show="showUpdateModal"
-      class="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4 select-text" x-cloak>
+      class="fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-4 select-text" x-cloak>
       <div @click.away="!isUpdating && (showUpdateModal = false)"
         class="ds-bg-raised border border-cyan-500/40 rounded-2xl max-w-2xl w-full flex flex-col ds-shadow-pop overflow-hidden font-mono text-xs">
 
@@ -6542,7 +6574,7 @@
 
     <!-- MODAL: STANDALONE POC & REMEDIATION DOSSIER -->
     <div x-show="showPocModal"
-      class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 select-text" x-cloak>
+      class="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4 select-text" x-cloak>
       <div @click.away="showPocModal = false"
         class="ds-bg-raised border border-rose-900/60 rounded-xl max-w-4xl w-full max-h-[90vh] flex flex-col shadow-2xl overflow-hidden font-mono text-xs">
         <div class="p-4 ds-bg-void border-b ds-border-line flex items-center justify-between">
@@ -6627,7 +6659,7 @@
         <!-- MODAL: APPLICATION FEATURE MAP -->
     <div x-show="showFeatureMapModal"
       role="dialog" aria-modal="true" aria-labelledby="feature-map-modal-title"
-      class="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4 select-text" x-cloak>
+      class="fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-4 select-text" x-cloak>
       <div @click.away="showFeatureMapModal = false"
         class="bg-[#0f172a] border border-cyan-500/40 rounded-xl max-w-4xl w-full max-h-[90vh] flex flex-col shadow-2xl overflow-hidden font-mono text-xs">
         <div class="p-4 bg-[#06090e] border-b ds-border-line flex items-center justify-between">
@@ -6681,7 +6713,7 @@
         <!-- MODAL: ATTACK PATH & KILL CHAIN GRAPH (PILAR 1 & 4 ENHANCED) -->
     <div x-show="showAttackPathsModal"
       role="dialog" aria-modal="true" aria-labelledby="attack-paths-modal-title"
-      class="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4 select-text" x-cloak>
+      class="fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-4 select-text" x-cloak>
       <div @click.away="showAttackPathsModal = false"
         class="bg-[#0f172a] border border-cyan-500/40 rounded-xl max-w-5xl w-full max-h-[92vh] flex flex-col shadow-2xl overflow-hidden font-mono text-xs">
         
@@ -6917,7 +6949,7 @@
     <!-- MODAL 1: LLM RESPONSE BODY DISTILLER (P1)                                 -->
     <!-- ========================================================================= -->
     <div x-show="distilledResponseModal"
-      class="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-4 overflow-y-auto font-mono select-text"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 overflow-y-auto font-mono select-text"
       x-cloak>
       <div @click.away="distilledResponseModal = null"
         class="w-full max-w-4xl ds-bg-raised border border-indigo-700/60 rounded-2xl p-6 space-y-4 text-xs shadow-2xl my-auto">
@@ -7002,7 +7034,7 @@
     <!-- MODAL 2: BROWSER DOM EXECUTION ORACLE (P4)                                 -->
     <!-- ========================================================================= -->
     <div x-show="domOracleModalData"
-      class="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-4 overflow-y-auto font-mono select-text"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 overflow-y-auto font-mono select-text"
       x-cloak>
       <div @click.away="domOracleModalData = null"
         class="w-full max-w-3xl ds-bg-raised border rounded-2xl p-6 space-y-4 text-xs shadow-2xl my-auto"
@@ -7062,7 +7094,7 @@
     <!-- MODAL 3: OAST CANARY SPRAYER (P2)                                         -->
     <!-- ========================================================================= -->
     <div x-show="showOastSprayModal"
-      class="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-4 overflow-y-auto font-mono select-text"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 overflow-y-auto font-mono select-text"
       x-cloak>
       <div @click.away="showOastSprayModal = false"
         class="w-full max-w-2xl ds-bg-raised border border-orange-700/60 rounded-2xl p-6 space-y-4 text-xs shadow-2xl my-auto">
@@ -7149,7 +7181,7 @@
     <!-- MODAL 4: RECORD HYPOTHESIS (P3)                                           -->
     <!-- ========================================================================= -->
     <div x-show="showNewHypothesisModal"
-      class="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-4 overflow-y-auto font-mono select-text"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 overflow-y-auto font-mono select-text"
       x-cloak>
       <div @click.away="showNewHypothesisModal = false"
         class="w-full max-w-lg ds-bg-raised border border-indigo-700/60 rounded-2xl p-6 space-y-4 text-xs shadow-2xl my-auto">
@@ -7227,63 +7259,27 @@
     </div>
 
     <!-- ========================================================================= -->
-    <!-- GLOBAL COMMAND PALETTE MODAL (Ctrl+K / Cmd+K)                               -->
+    <!-- COMMAND PALETTE TEMPLATE (Ctrl+K / Cmd+K; rendered by modals/command-palette.js) -->
     <!-- ========================================================================= -->
-    <div x-show="showCommandPalette"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Universal Command Palette"
-      @keydown.escape.window="showCommandPalette = false"
-      class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-start justify-center pt-20 p-4 select-text font-mono text-xs"
-      x-cloak>
-      <div @click.away="showCommandPalette = false"
-        class="ds-card max-w-xl w-full shadow-2xl overflow-hidden flex flex-col">
-        <div class="p-3.5 ds-bg-void border-b ds-border-line flex items-center space-x-3">
-          <i data-lucide="search" class="w-4 h-4 text-sky-400" aria-hidden="true"></i>
-          <input type="text" x-model="commandPaletteQuery" x-ref="paletteInput"
-            aria-label="Type a command, navigate module, or jump to log #"
-            placeholder="Type a command, navigate module, or jump to log #..."
-            class="w-full bg-transparent text-slate-100 placeholder-slate-500 focus:outline-none text-xs">
-          <kbd class="px-2 py-0.5 rounded ds-bg-raised border ds-border-line text-[10px] text-slate-400">ESC</kbd>
-        </div>
-
-        <div class="max-h-80 overflow-y-auto divide-y divide-[#1E293B]/40 smooth-scroll p-1.5">
-          <template x-for="cmd in filteredPaletteCommands" :key="cmd.id">
-            <div @click="executePaletteCommand(cmd)"
-              class="p-2.5 rounded-lg flex items-center justify-between cursor-pointer ds-hover-raised transition text-slate-300 hover:text-white group">
-              <div class="flex items-center space-x-3">
-                <div class="p-1.5 rounded ds-bg-void text-sky-400 group-hover:text-sky-300">
-                  <i :data-lucide="cmd.icon" class="w-4 h-4"></i>
-                </div>
-                <div>
-                  <div class="font-semibold text-slate-200 group-hover:text-white" x-text="cmd.title"></div>
-                  <div class="text-[10px] text-slate-500" x-text="cmd.category"></div>
-                </div>
-              </div>
-              <i data-lucide="corner-down-left" class="w-3.5 h-3.5 text-slate-600 group-hover:text-sky-400 transition"></i>
-            </div>
-          </template>
-
-          <div x-show="filteredPaletteCommands.length === 0" class="p-6 text-center text-slate-500">
-            No matching commands or navigation targets found.
+    <template id="command-palette-template">
+      <div class="cp-overlay" data-cp-overlay role="presentation">
+        <div class="cp-dialog" role="dialog" aria-modal="true" aria-label="Command Palette">
+          <div class="cp-input-row">
+            <i data-lucide="search" class="w-4 h-4" style="color: var(--ds-signal)" aria-hidden="true"></i>
+            <input class="cp-input" data-cp-input type="text" placeholder="Search commands, views, actions..." aria-label="Search commands" autocomplete="off" spellcheck="false">
+            <kbd style="font-family: var(--ds-mono); font-size: 9px; color: var(--ds-ink-mute);">ESC</kbd>
           </div>
-        </div>
-
-        <div class="p-2.5 ds-bg-void border-t ds-border-line flex items-center justify-between text-[10px] text-slate-500">
-          <span>Universal Proxsynth Command Bar</span>
-          <div class="flex items-center space-x-2">
-            <span>Use <kbd class="px-1 ds-bg-raised rounded text-slate-400">↑</kbd> <kbd class="px-1 ds-bg-raised rounded text-slate-400">↓</kbd> to navigate</span>
-            <span><kbd class="px-1 ds-bg-raised rounded text-slate-400">↵</kbd> to select</span>
-          </div>
+          <div class="cp-list" data-cp-list role="listbox" aria-label="Commands"></div>
+          <div class="cp-footer"><span>Proxsynth Command Palette</span><span>Up/Down navigate &middot; Enter select</span></div>
         </div>
       </div>
-    </div>
+    </template>
 
     <!-- ========================================================================= -->
     <!-- HOTKEYS CHEAT SHEET MODAL (?)                                             -->
     <!-- ========================================================================= -->
     <div x-show="showHotkeysModal"
-      class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 select-text font-mono text-xs"
+      class="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4 select-text font-mono text-xs"
       x-cloak>
       <div @click.away="showHotkeysModal = false"
         class="ds-card max-w-lg w-full shadow-2xl overflow-hidden">
@@ -7351,7 +7347,7 @@
     <!-- ========================================================================= -->
     <div x-show="contextMenuVisible" @click.away="closeContextMenu()"
       :style="'top: ' + contextMenuY + 'px; left: ' + contextMenuX + 'px;'"
-      class="fixed z-50 ds-card shadow-2xl py-1.5 w-60 font-mono text-xs select-none backdrop-blur-md"
+      class="fixed z-50 ds-card shadow-2xl py-1.5 w-60 font-mono text-xs select-none"
       x-cloak>
       <div class="px-3 py-1.5 text-[10px] text-slate-500 uppercase border-b ds-border-line flex items-center justify-between">
         <span>Request Options</span>
@@ -7436,7 +7432,7 @@
     <!-- MODAL: PAYLOAD TEST SANDBOX                                               -->
     <!-- ========================================================================= -->
     <div x-show="payloadTestModal"
-      class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 select-text font-mono text-xs"
+      class="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4 select-text font-mono text-xs"
       x-cloak>
       <div @click.away="payloadTestModal = false"
         class="ds-bg-raised border border-amber-900/60 rounded-2xl max-w-2xl w-full max-h-[90vh] flex flex-col shadow-2xl overflow-hidden">
@@ -7522,7 +7518,7 @@
       x-transition:leave-start="opacity-100 translate-y-0 scale-100"
       x-transition:leave-end="opacity-0 translate-y-1 scale-95"
       x-cloak
-      class="fixed bottom-20 right-4 z-50 max-w-sm w-full ds-bg-raised border border-cyan-500/50 rounded-2xl p-4 shadow-[0_0_25px_rgba(6,182,212,0.25)] backdrop-blur-md font-mono text-xs select-text">
+      class="fixed bottom-20 right-4 z-50 max-w-sm w-full ds-bg-raised border border-cyan-500/50 rounded-2xl p-4 shadow-[0_0_25px_rgba(6,182,212,0.25)] font-mono text-xs select-text">
       <div class="flex items-start justify-between">
         <div class="flex items-center space-x-2.5">
           <div class="p-2 bg-gradient-to-br from-cyan-900 to-indigo-900 border border-cyan-500/40 rounded-xl text-cyan-300 shadow">
@@ -7558,7 +7554,7 @@
     </div>
 
     <!-- Clear History typed-confirmation modal -->
-    <div x-show="showClearModal" x-cloak class="fixed inset-0 z-[10010] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+    <div x-show="showClearModal" x-cloak class="fixed inset-0 z-[10010] bg-black/80 flex items-center justify-center p-4">
       <div class="w-full max-w-md ds-bg-raised border border-rose-800/70 rounded-xl p-5 space-y-3 font-mono text-xs" @keydown.escape.window="showClearModal = false">
         <h3 class="text-sm font-bold text-rose-300 flex items-center"><i data-lucide="alert-triangle" class="w-4 h-4 mr-1.5"></i>Confirm Clear History</h3>
         <p class="text-slate-400">This permanently deletes HTTP traffic history and findings for
@@ -7577,7 +7573,7 @@
     <!-- ========================================================================= -->
     <div class="fixed bottom-10 right-4 z-50 space-y-2 max-w-sm pointer-events-none">
       <template x-for="toast in toasts" :key="toast.id || Math.random()">
-        <div class="pointer-events-auto p-3 rounded-xl shadow-2xl border flex items-start space-x-3 backdrop-blur-md transition-opacity duration-200"
+        <div class="pointer-events-auto p-3 rounded-xl shadow-2xl border flex items-start space-x-3 transition-opacity duration-200"
           :class="{
             'bg-emerald-950/90 border-emerald-700/80 text-emerald-200': toast.type === 'success',
             'bg-rose-950/90 border-rose-700/80 text-rose-200': toast.type === 'error',
@@ -7626,10 +7622,12 @@
           toggleSidebar() {
             this.sidebarExpanded = !this.sidebarExpanded;
             try {
-              localStorage.setItem('proxsynth_sidebar_expanded', this.sidebarExpanded);
+              localStorage.setItem('proxsynth_sidebar_collapsed', this.sidebarExpanded ? 'false' : 'true');
+              localStorage.setItem('proxsynth_sidebar_expanded', String(this.sidebarExpanded));
             } catch (e) { }
             this.$nextTick(() => {
-              if (window.lucide) lucide.createIcons();
+              if (window.proxsynthUi && window.proxsynthUi.refreshIcons) window.proxsynthUi.refreshIcons(document.querySelector('aside'));
+              else if (window.lucide) lucide.createIcons();
             });
           },
           getActiveTabTitle() {
@@ -8115,8 +8113,10 @@
               if (savedPageSize) {
                 this.pageSize = savedPageSize === 'ALL' ? 999999 : (parseInt(savedPageSize) || 50);
               }
+              const savedCollapsed = localStorage.getItem('proxsynth_sidebar_collapsed');
               const savedSidebar = localStorage.getItem('proxsynth_sidebar_expanded') ?? localStorage.getItem('proxynth_sidebar_expanded');
-              if (savedSidebar !== null) this.sidebarExpanded = savedSidebar === 'true';
+              if (savedCollapsed !== null) this.sidebarExpanded = savedCollapsed !== 'true';
+              else if (savedSidebar !== null) this.sidebarExpanded = savedSidebar === 'true';
               const savedDensity = localStorage.getItem('proxsynth_density');
               if (savedDensity) this.tableDensity = savedDensity;
               const savedInspectorView = localStorage.getItem('proxsynth_inspector_view_mode');
@@ -8269,7 +8269,13 @@
             this.fetchInterceptionRules();
             this.fetchTunnelStatus();
             this.checkForUpdates();
-            setInterval(() => this.checkForUpdates(), 15 * 60 * 1000);
+            setInterval(() => { if (!document.hidden) this.checkForUpdates(); }, 15 * 60 * 1000);
+            document.addEventListener('visibilitychange', () => {
+              if (!document.hidden) {
+                if (this.currentAppTab === 'findings' && window.proxsynthFindings) window.proxsynthFindings.refresh();
+                if (this.currentAppTab === 'audit_log' && window.proxsynthAudit) window.proxsynthAudit.refresh();
+              }
+            });
             this.connectWebSocket();
             this.connectTerminalWebSocket();
             window.addEventListener('proxsynth-auth-changed', () => this.reconnectAfterAuth());
@@ -10673,12 +10679,15 @@
           },
 
           toggleCommandPalette() {
+            if (window.proxsynthCommandPalette && typeof window.proxsynthCommandPalette.toggle === 'function') {
+              window.proxsynthCommandPalette.toggle();
+              return;
+            }
             this.showCommandPalette = !this.showCommandPalette;
             if (this.showCommandPalette) {
               this.commandPaletteQuery = '';
               this.$nextTick(() => {
                 if (this.$refs.paletteInput) this.$refs.paletteInput.focus();
-                if (window.lucide) lucide.createIcons();
               });
             }
           },
@@ -12392,6 +12401,8 @@
     <script src="/static/js/views/settings.js?v=1.0.0"></script>
     <script src="/static/js/modals/wizard.js?v=1.0.0"></script>
     <script src="/static/js/modals/hitl.js?v=1.0.0"></script>
+    <script src="/static/js/modals/connect-ai.js?v=1.0.0"></script>
+    <script src="/static/js/modals/command-palette.js?v=1.0.0"></script>
     <script src="/static/js/modals/auth.js?v=1.0.0"></script>
     <script src="/static/js/agent_controls.js?v=1.0.0"></script>
 </body>
