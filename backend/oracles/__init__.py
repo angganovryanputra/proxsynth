@@ -15,6 +15,7 @@ from backend.oracles.registry import (  # noqa: F401
 )
 
 for _mod in (
+    "http_oracle",
     "network_oracle",
     "ad_oracle",
     "mobile_oracle",

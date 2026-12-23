@@ -13,9 +13,10 @@
 # Optional: to move Android dynamic testing into the container, run an adb server
 # on the host (`adb -a -P 5037 server nodaemon`) and attach the host network or
 # set ADB_SERVER_SOCKET=tcp:host.docker.internal:5037 (see commented block).
+# Default fallback image: kalilinux/kali-rolling:latest (override via PROXSYNTH_KALI_IMAGE)
 services:
   kali-worker:
-    image: kalilinux/kali-rolling:latest
+    image: ${PROXSYNTH_KALI_IMAGE:-kalilinux/kali-rolling:latest}
     container_name: proxsynth-kali-worker
     restart: unless-stopped
     stdin_open: true

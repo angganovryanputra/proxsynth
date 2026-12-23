@@ -9,8 +9,10 @@ ARG DEBIAN_FRONTEND=noninteractive
 ENV DEBIAN_FRONTEND=noninteractive PIP_NO_INPUT=1
 
 # Pin critical versions in docker/versions.lock; build args can override here.
+# Core fast-start toolset always baked in (no secrets, no user data)
 RUN apt-get update -qq && apt-get install -y --no-install-recommends \
     ca-certificates curl jq python3 python3-pip pipx file unzip zip tar cpio \
+    nmap dnsutils tshark httpx-toolkit testssl.sh \
     && rm -rf /var/lib/apt/lists/*
 
 COPY provision_entrypoint.sh /usr/local/bin/provision_entrypoint.sh

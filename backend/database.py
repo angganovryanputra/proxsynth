@@ -144,6 +144,9 @@ class HttpLog(Base):
     response_body = Column(Text, default="")
     flag_status = Column(String(32), default="CLEAN", index=True)  # CLEAN, POTENTIAL, CONFIRMED, BLOCKED
     reasoning = Column(Text, nullable=True, default="")  # AI Agent Hypothesis / Intent
+    http_version = Column(String(16), default="HTTP/1.1")
+    grpc_detected = Column(Boolean, default=False)
+    h2_upgrade_requested = Column(Boolean, default=False)
     command_id = Column(Integer, nullable=True, index=True)  # Associated AgentCommandLog.id
 
     findings = relationship("Finding", back_populates="log", cascade="all, delete-orphan", lazy="joined")
@@ -176,6 +179,9 @@ class HttpLog(Base):
             "response_headers": res_headers,
             "flag_status": self.flag_status,
             "reasoning": self.reasoning or "",
+            "http_version": getattr(self, "http_version", None) or "HTTP/1.1",
+            "grpc_detected": bool(getattr(self, "grpc_detected", False)),
+            "h2_upgrade_requested": bool(getattr(self, "h2_upgrade_requested", False)),
             "findings": [f.to_dict() for f in (self.findings or [])]
         }
         if include_body:
@@ -1880,6 +1886,19 @@ def _run_migrations():
         payload_cols = [row[1] for row in cur.fetchall()]
         if "waf_vendor" not in payload_cols:
             cur.execute("ALTER TABLE fuzzer_payload_vault ADD COLUMN waf_vendor VARCHAR(64) DEFAULT 'ALL'")
+
+        # HTTP/2 / gRPC protocol readiness metadata columns on captured proxy logs
+        try:
+            cur.execute("PRAGMA table_info(http_logs)")
+            http_cols = [row[1] for row in cur.fetchall()]
+            if http_cols and "http_version" not in http_cols:
+                cur.execute("ALTER TABLE http_logs ADD COLUMN http_version VARCHAR(16) DEFAULT 'HTTP/1.1'")
+            if http_cols and "grpc_detected" not in http_cols:
+                cur.execute("ALTER TABLE http_logs ADD COLUMN grpc_detected BOOLEAN DEFAULT 0")
+            if http_cols and "h2_upgrade_requested" not in http_cols:
+                cur.execute("ALTER TABLE http_logs ADD COLUMN h2_upgrade_requested BOOLEAN DEFAULT 0")
+        except Exception:
+            pass
 
         # Performance Indexes for zero-lag filtering & sorting
         cur.execute("CREATE INDEX IF NOT EXISTS ix_http_logs_proj_id ON http_logs(project, id DESC)")

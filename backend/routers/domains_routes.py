@@ -142,7 +142,7 @@ def get_evidence_screenshot(filename: str):
     safe = os.path.basename(filename or "")
     if not safe.lower().endswith(".png") or ".." in (filename or ""):
         raise HTTPException(status_code=400, detail="Invalid screenshot filename")
-    roots = [Path(os.getcwd()) / "evidence", Path(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))) / "evidence"]
+    roots = [Path(os.getcwd()) / "evidence", Path(__file__).resolve().parents[2] / "evidence"]
     for root in roots:
         for cand in root.rglob(safe):
             try:

@@ -254,77 +254,15 @@ async def shutdown_event():
         pass
 
 # ==============================================================================
-# Dual MCP transports mounted inside FastAPI (Streamable HTTP /mcp + SSE /mcp/sse)
+# Dual MCP transports mounted inside FastAPI (helper lives in backend.routers.mcp_routes)
 # ==============================================================================
-_MCP_HTTP_ENDPOINT = None
-_MCP_MOUNTED = False
 _mcp_session_task = None
-
-try:
-    from starlette.routing import Route as _StarletteRoute
-    from mcp_core.server import get_mcp_http_endpoint, get_mcp_sse_app
-
-    _MCP_HTTP_ENDPOINT = get_mcp_http_endpoint()
-    # Exact /mcp route (no trailing-slash redirect) for Streamable HTTP.
-    app.router.routes.append(_StarletteRoute("/mcp", endpoint=_MCP_HTTP_ENDPOINT, methods=["GET", "POST", "DELETE"]))
-    app.router.routes.append(_StarletteRoute("/mcp/", endpoint=_MCP_HTTP_ENDPOINT, methods=["GET", "POST", "DELETE"]))
-    # Legacy SSE fallback under /mcp/sse + /mcp/messages/
-    _mcp_sse_app = get_mcp_sse_app(sse_path="/mcp/sse", message_path="/mcp/messages/")
-    for _r in _mcp_sse_app.routes:
-        app.router.routes.append(_r)
-    _MCP_MOUNTED = True
-except Exception as _mcp_mount_ex:
-    print(f"[!] Notice: Proxsynth MCP HTTP/SSE mount error: {_mcp_mount_ex}")
-
-
-def _mcp_port() -> int:
-    try:
-        return int(os.getenv("PROXSYNTH_DASHBOARD_PORT", "") or 8000)
-    except Exception:
-        return 8000
-
-
-@app.get("/api/mcp/info")
-def get_mcp_info_endpoint():
-    """Lightweight MCP discovery + health endpoint; never exposes the API key."""
-    tool_mode = (os.getenv("PROXSYNTH_TOOL_MODE", "hexagon") or "hexagon").strip().lower()
-    tool_count = 0
-    try:
-        from mcp_core.server import build_mcp
-        mgr = getattr(build_mcp(), "_tool_manager", None)
-        tool_count = len(getattr(mgr, "_tools", {}) or {})
-    except Exception:
-        pass
-    worker_live = False
-    try:
-        from backend.worker_exec import is_live_mode
-        worker_live = bool(is_live_mode())
-    except Exception:
-        worker_live = False
-    port = _mcp_port()
-    return {
-        "status": "success",
-        "tool_mode": tool_mode,
-        "tool_count": tool_count,
-        "transports": ["http", "sse", "stdio"],
-        "http_url": f"http://127.0.0.1:{port}/mcp",
-        "sse_url": f"http://127.0.0.1:{port}/mcp/sse",
-        "auth_required": bool(PROXSYNTH_API_KEY),
-        "worker_live": worker_live,
-    }
-
-
-async def _run_mcp_session_manager():
-    try:
-        from mcp_core.server import mcp_http_session_lifespan
-        async with mcp_http_session_lifespan():
-            await asyncio.Event().wait()
-    except asyncio.CancelledError:
-        pass
-    except Exception:
-        pass
-
-
+_MCP_HTTP_ENDPOINT = None
+from backend.routers.mcp_routes import (  # noqa: E402
+    mount_mcp_transports as _mount_mcp_transports,
+    run_mcp_session_manager as _run_mcp_session_manager,
+)
+_MCP_MOUNTED = _mount_mcp_transports(app)
 
 # Security Configuration from Environment
 ALLOWED_ORIGINS_ENV = os.getenv(
@@ -462,6 +400,9 @@ class LogRecordRequest(BaseModel):
     response_headers: Dict[str, Any] = {}
     response_body: str = ""
     reasoning: Optional[str] = ""
+    http_version: Optional[str] = "HTTP/1.1"
+    grpc_detected: Optional[bool] = False
+    h2_upgrade_requested: Optional[bool] = False
     flag_status: Optional[str] = None
     finding_title: Optional[str] = None
     finding_severity: Optional[str] = None
@@ -673,6 +614,9 @@ async def record_and_broadcast_log(log_data: dict, db: Session) -> HttpLog:
         response_headers=json.dumps(log_data.get("response_headers", {})),
         response_body=res_body,
         reasoning=log_data.get("reasoning", "") or "",
+        http_version=(log_data.get("http_version") or "HTTP/1.1"),
+        grpc_detected=bool(log_data.get("grpc_detected", False)),
+        h2_upgrade_requested=bool(log_data.get("h2_upgrade_requested", False)),
         timestamp=datetime.now()
     )
 
@@ -3458,45 +3402,6 @@ async def cli_telemetry_endpoint(req: CliTelemetryEvent, db: Session = Depends(g
     return {"status": "success", "event_type": req.event_type}
 
 
-@app.get("/api/ws-frames")
-def get_ws_frames_endpoint(
-    project: str = "default",
-    url: Optional[str] = None,
-    search: Optional[str] = None,
-    direction: Optional[str] = None,
-    opcode: Optional[str] = None,
-    limit: int = 200,
-):
-    """Retrieves logged WebSocket frames scoped by project with optional filters."""
-    from backend.ws_manager import list_ws_frames
-    frames = list_ws_frames(
-        project=project, url=url, limit=limit,
-        search=search, direction=direction, opcode=opcode,
-    )
-    return {"status": "success", "project": (project or "default").strip().lower(),
-            "count": len(frames), "frames": frames}
-
-
-class WsFrameRecordRequest(BaseModel):
-    project: str = "default"
-    url: str = ""
-    direction: str = "CLIENT_TO_SERVER"
-    opcode: str = "TEXT"
-    payload: str = ""
-
-
-@app.post("/api/ws-frames")
-async def record_ws_frame_endpoint(req: WsFrameRecordRequest):
-    """Persists a MITM-captured WebSocket frame and broadcasts it to the dashboard."""
-    from backend.ws_manager import record_ws_frame
-    frame = record_ws_frame(
-        project=req.project, url=req.url, direction=req.direction,
-        opcode=req.opcode, payload=req.payload,
-    )
-    await ws_manager.broadcast({"type": "WS_FRAME", "frame": frame})
-    return {"status": "success", "frame": frame}
-
-
 class SendWsRequest(BaseModel):
     url: str
     message: str
@@ -4897,206 +4802,6 @@ def serve_index():
     return JSONResponse({"status": "Frontend not yet generated. Please create frontend/index.html"}, status_code=404)
 
 
-# ---------------------------------------------------------------------------
-# Multi-domain expansion endpoints (evidence upload, domain reports, tools)
-# ---------------------------------------------------------------------------
-@app.post("/api/engagements/upload")
-async def upload_engagement_artifact(
-    request: Request,
-    project: str = Query("default"),
-    filename: str = Query("artifact.bin"),
-    platform: str = Query("auto"),
-    campaign_id: str = Query(""),
-):
-    """Uploads an APK/IPA/firmware/PCAP artifact into the evidence store and classifies it."""
-    body = await request.body()
-    if not body:
-        raise HTTPException(status_code=400, detail="Empty upload body.")
-    from backend.evidence_store import store_blob
-    from backend.target_classifier import classify_target
-    from backend.database import EngagementInput, SessionLocal
-    from backend.scope_policy import check as scope_check
-
-    tclass = classify_target(filename, platform=platform)
-    if tclass["platform"] == "firmware":
-        scope_res = scope_check(project, filename, "firmware",
-                                firmware_hash=__import__("hashlib").sha256(body).hexdigest())
-    else:
-        # Artifact upload itself is not execution; package/hash scope is enforced when analyzing.
-        scope_res = scope_check(project, filename, "package", package=None)
-    if not scope_res.get("allowed"):
-        raise HTTPException(status_code=403, detail=scope_res.get("reason"))
-    try:
-        ev = store_blob(
-            project=project, kind="FILE_ARTIFACT", content=body, filename=filename,
-            campaign_id=campaign_id or "upload", platform=tclass["platform"].upper(),
-            target_ref=filename, summary={"uploaded": True, "classification": tclass},
-            created_by="upload",
-        )
-    except ValueError as ex:
-        raise HTTPException(status_code=413, detail=str(ex))
-    db = SessionLocal()
-    try:
-        row = EngagementInput(
-            project=project.strip().lower() or "default", campaign_id=campaign_id,
-            input_type=tclass.get("mode") or tclass["platform"], path_or_uri=filename,
-            sha256=ev["sha256"], size_bytes=len(body),
-            metadata_json=json.dumps({"classification": tclass, "evidence_id": ev["evidence_id"], "path": ev["path"]}),
-            scope_checked=True,
-        )
-        db.add(row)
-        db.commit()
-    finally:
-        db.close()
-    return {
-        "status": "success",
-        "evidence_id": ev["evidence_id"],
-        "sha256": ev["sha256"],
-        "size_bytes": len(body),
-        "classification": tclass,
-        "engage_with": {
-            "tool": "proxsynth_autonomous_step",
-            "arguments": {"action": "engage", "target": ev["path"], "project": project, "platform": tclass["platform"]},
-        },
-    }
-
-
-@app.get("/api/engagements/{campaign_id}/domain-summary")
-def get_engagement_domain_summary(campaign_id: str, project: str = Query("default")):
-    from backend.domain_report import build_domain_report
-    return build_domain_report(project=project, campaign_id=campaign_id)
-
-
-@app.get("/api/evidence/{evidence_id}")
-def get_evidence_endpoint(evidence_id: str):
-    from backend.evidence_store import get_evidence, verify_evidence
-    from backend.database import SessionLocal
-    db = SessionLocal()
-    try:
-        rec = get_evidence(evidence_id, db=db)
-        if not rec:
-            raise HTTPException(status_code=404, detail="Evidence not found")
-        out = rec.to_dict(include_excerpt=True)
-        out["verification"] = verify_evidence(evidence_id, db=db)
-        return out
-    finally:
-        db.close()
-
-
-@app.get("/api/tools/capabilities")
-def get_tools_capabilities(project: str = Query("default"), platform: str = Query("all")):
-    from backend.tool_catalog import list_capabilities, capabilities_for_platform
-    from backend.tool_provisioner import probe
-    from backend import worker_exec
-    ids = capabilities_for_platform(platform)
-    statuses = {}
-    for cid in ids:
-        r = probe(cid, project=project)
-        statuses[cid] = {"status": r.get("status"), "binary": r.get("binary"),
-                         "version": r.get("version"), "source": r.get("source")}
-    out = {"platform": platform, "total": len(ids), "statuses": statuses,
-           "worker": worker_exec.status(),
-           "catalog": list_capabilities(None if platform in ("all", "auto", "") else platform)}
-    try:
-        from backend.version_lock import version_report, evaluate_installed_capabilities
-        out["version_lock"] = version_report()
-        out["version_status"] = evaluate_installed_capabilities(project=project)
-    except Exception:
-        pass
-    return out
-
-
-class CustomToolInstallRequest(BaseModel):
-    project: str = "default"
-    package_name: Optional[str] = None
-    package: Optional[str] = None
-    source: str = "apt"
-    reason: str = ""
-    approval_id: Optional[str] = None
-
-
-@app.post("/api/tools/custom-install")
-async def custom_tool_install_endpoint(req: CustomToolInstallRequest):
-    """Tier-2 HITL-gated custom package installation inside the Kali worker.
-
-    Returns 400 on invalid package/source, 202 when awaiting operator approval
-    (PENDING_HITL), and 200 for installed/executed results.
-    """
-    from backend.tool_provisioner import request_or_execute_custom_install
-    pkg = req.package_name if req.package_name is not None else (req.package or "")
-    res = request_or_execute_custom_install(
-        project=req.project,
-        package_name=pkg,
-        source=req.source,
-        reason=req.reason,
-        approval_id=req.approval_id,
-    )
-    if res.get("status") == "error":
-        raise HTTPException(status_code=400, detail=res.get("message") or res.get("error") or "invalid install request")
-    if res.get("status") == "PENDING_HITL":
-        return JSONResponse(status_code=202, content=res)
-    return res
-
-
-@app.get("/api/engagements/{campaign_id}/report/sarif")
-def get_engagement_sarif(campaign_id: str, project: str = Query("default")):
-    from backend.domain_report import build_sarif_multidomain
-    return build_sarif_multidomain(project)
-
-
-@app.get("/api/engagements/{campaign_id}/report/markdown")
-def get_engagement_markdown(campaign_id: str, project: str = Query("default")):
-    from backend.domain_report import build_markdown_multidomain
-    return PlainTextResponse(build_markdown_multidomain(project), media_type="text/markdown")
-
-
-@app.get("/api/domains/summary")
-def get_domains_summary(project: str = Query("default")):
-    """Multi-domain summary for the dashboard (latest engagement / project wide)."""
-    from backend.domain_report import build_domain_report
-    return build_domain_report(project=project)
-
-
-@app.get("/api/domains/sarif")
-def get_domains_sarif(project: str = Query("default")):
-    from backend.domain_report import build_sarif_multidomain
-    return build_sarif_multidomain(project)
-
-
-@app.post("/api/evidence/prune")
-def prune_evidence_endpoint(
-    project: Optional[str] = None,
-    max_age_days: Optional[float] = None,
-    max_total_mb: Optional[float] = None,
-    dry_run: bool = True,
-):
-    """Prunes evidence artifacts by age/size (see backend.evidence_retention)."""
-    try:
-        from backend.evidence_retention import prune_evidence
-    except Exception as ex:
-        raise HTTPException(status_code=501, detail=f"Evidence retention unavailable: {ex}")
-    return prune_evidence(project=project, max_age_days=max_age_days,
-                          max_total_mb=max_total_mb, dry_run=dry_run)
-
-
-@app.get("/api/tools/versions")
-def get_tool_versions(project: str = Query("default")):
-    """Version-lock status against docker/versions.lock baselines."""
-    try:
-        from backend.version_lock import version_report
-        from backend.database import SessionLocal
-        all_mode = (project or "").strip().lower() in ("all", "*", "any", "global")
-        return version_report(project=None if all_mode else project)
-    except Exception as ex:
-        raise HTTPException(status_code=501, detail=f"Version lock unavailable: {ex}")
-
-
-@app.get("/api/worker/status")
-def get_worker_status():
-    from backend import worker_exec
-    return worker_exec.status()
-
-
 # ==============================================================================
 # Remediation P0/P1/P2 endpoints: API-key-ready domains, HITL, Findings Hub,
 # Payload Vault, Audit Log, Project Bundle, mTLS, CA exports, engagement controls
@@ -5144,48 +4849,6 @@ async def put_engagement_scope_endpoint(name: str, req: EngagementScopeUpdateReq
         pass
     await ws_manager.broadcast({"type": "ENGAGEMENT_SCOPE_UPDATED", "project": name.strip().lower(), "scope": scope})
     return {"status": "success", "project": name.strip().lower(), "scope": scope}
-
-
-class HitlCreateRequest(BaseModel):
-    project: str = "default"
-    action_type: str
-    target: str = ""
-    details: Optional[Dict[str, Any]] = None
-    campaign_id: str = ""
-    risk_level: str = "HIGH"
-    requested_by: str = "agent"
-
-
-class HitlDecideRequest(BaseModel):
-    decision: str
-    reason: str = ""
-    actor: str = "operator"
-
-
-@app.get("/api/hitl/approvals")
-def list_hitl_approvals(project: Optional[str] = None, status: Optional[str] = None, limit: int = 100):
-    from backend.hitl import list_approvals
-    return {"status": "success", "approvals": list_approvals(project=project, status=status, limit=limit)}
-
-
-@app.post("/api/hitl/approvals")
-async def create_hitl_approval(req: HitlCreateRequest):
-    from backend.hitl import request_approval
-    rec = request_approval(req.project, req.action_type, req.target, req.details or {},
-                           campaign_id=req.campaign_id, risk_level=req.risk_level,
-                           requested_by=req.requested_by)
-    await ws_manager.broadcast({"type": "HITL_APPROVAL_REQUIRED", "approval": rec})
-    return {"status": "success", "approval": rec}
-
-
-@app.post("/api/hitl/approvals/{request_id}/decide")
-async def decide_hitl_approval(request_id: str, req: HitlDecideRequest):
-    from backend.hitl import decide_approval
-    res = decide_approval(request_id, req.decision, actor=req.actor, reason=req.reason)
-    if res.get("status") == "success":
-        await ws_manager.broadcast({"type": "HITL_APPROVAL_DECIDED", "approval": res.get("approval")})
-        return res
-    raise HTTPException(status_code=400, detail=res.get("message", "decision failed"))
 
 
 class ManualFindingRequest(BaseModel):
@@ -5349,23 +5012,6 @@ def export_findings_bulk(project: str = "all", format: str = "sarif"):
     raise HTTPException(status_code=400, detail="format must be sarif|markdown|nuclei")
 
 
-@app.get("/api/evidence/screenshot/{filename}")
-def get_evidence_screenshot(filename: str):
-    from pathlib import Path
-    safe = os.path.basename(filename or "")
-    if not safe.lower().endswith(".png") or ".." in (filename or ""):
-        raise HTTPException(status_code=400, detail="Invalid screenshot filename")
-    roots = [Path(os.getcwd()) / "evidence", Path(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))) / "evidence"]
-    for root in roots:
-        for cand in root.rglob(safe):
-            try:
-                cand.resolve().relative_to(root.resolve())
-                return FileResponse(str(cand), media_type="image/png")
-            except Exception:
-                continue
-    raise HTTPException(status_code=404, detail="Screenshot not found")
-
-
 @app.get("/api/vault/payloads")
 def get_payload_vault_filtered(
     search: Optional[str] = None,
@@ -5395,116 +5041,6 @@ def get_payload_vault_filtered(
                 "payloads": [r.to_dict() for r in rows]}
     finally:
         db.close()
-
-
-@app.get("/api/audit/log")
-def get_audit_log_endpoint(project: str = "default", limit: int = 200):
-    from backend.audit_log import list_entries, verify_chain
-    return {"status": "success", "project": project.strip().lower(),
-            "integrity": verify_chain(project), "entries": list_entries(project, limit=limit)}
-
-
-@app.post("/api/audit/log/verify")
-def verify_audit_log_endpoint(project: str = Query("default")):
-    from backend.audit_log import verify_chain
-    return {"status": "success", "integrity": verify_chain(project)}
-
-
-@app.get("/api/projects/{name}/bundle/export")
-def export_project_bundle_endpoint(name: str, include_http_logs: bool = False, format: str = "json"):
-    fmt = (format or "json").strip().lower()
-    if fmt in ("zip", "application/zip"):
-        from backend.project_bundle import export_bundle_zip
-        zip_bytes = export_bundle_zip(name, include_http_logs=include_http_logs)
-        try:
-            from backend.audit_log import append_entry
-            append_entry(name, "OPERATOR", "api", "BUNDLE_EXPORTED", "project", name,
-                         {"include_http_logs": include_http_logs, "format": "zip", "bytes": len(zip_bytes)})
-        except Exception:
-            pass
-        safe_name = re.sub(r"[^a-zA-Z0-9._-]+", "_", (name or "default").strip().lower()).strip("._") or "default"
-        return Response(content=zip_bytes, media_type="application/zip",
-                        headers={"Content-Disposition": f'attachment; filename="proxsynth-bundle-{safe_name}.zip"'})
-    if fmt not in ("json", "application/json", ""):
-        raise HTTPException(status_code=400, detail="format must be json or zip")
-    from backend.project_bundle import export_bundle
-    data = export_bundle(name, include_http_logs=include_http_logs)
-    try:
-        from backend.audit_log import append_entry
-        append_entry(name, "OPERATOR", "api", "BUNDLE_EXPORTED", "project", name,
-                     {"include_http_logs": include_http_logs, "counts": data.get("counts", {})})
-    except Exception:
-        pass
-    body = json.dumps(data, default=str, indent=2)
-    safe_name = re.sub(r"[^a-zA-Z0-9._-]+", "_", (name or "default").strip().lower()).strip("._") or "default"
-    return Response(content=body, media_type="application/json",
-                    headers={"Content-Disposition": f'attachment; filename="proxsynth-bundle-{safe_name}.json"'})
-
-
-class ProjectBundleImportRequest(BaseModel):
-    bundle: Dict[str, Any]
-    project: Optional[str] = None
-
-
-@app.post("/api/projects/bundle/import")
-async def import_project_bundle_endpoint(req: ProjectBundleImportRequest):
-    from backend.project_bundle import import_bundle
-    res = import_bundle(req.bundle, project_override=req.project)
-    if res.get("status") == "error":
-        raise HTTPException(status_code=400, detail=res.get("message"))
-    await ws_manager.broadcast({"type": "PROJECT_BUNDLE_IMPORTED", "project": res.get("project")})
-    return res
-
-
-@app.post("/api/projects/bundle/import-zip")
-async def import_project_bundle_zip_endpoint(
-    file: UploadFile = File(...),
-    project: Optional[str] = Form(None),
-):
-    """Imports a secure .zip bundle (bundle.json + confined/hash-verified evidence)."""
-    from backend.project_bundle import import_bundle_zip, _zip_limits
-    max_bytes = _zip_limits()["max_compressed"]
-    chunks = []
-    total = 0
-    while True:
-        chunk = await file.read(1024 * 1024)
-        if not chunk:
-            break
-        total += len(chunk)
-        if total > max_bytes:
-            raise HTTPException(status_code=400, detail="Zip bundle exceeds maximum compressed size")
-        chunks.append(chunk)
-    raw = b"".join(chunks)
-    res = import_bundle_zip(raw, project_override=(project or None))
-    if res.get("status") == "error":
-        raise HTTPException(status_code=400, detail=res.get("message") or "Zip bundle import failed")
-    try:
-        from backend.audit_log import append_entry
-        append_entry(
-            res.get("project") or (project or "default").lower(),
-            "OPERATOR", "bundle_import_zip", "BUNDLE_IMPORTED", "project", res.get("project"),
-            {
-                "format": "zip", "findings": res.get("findings_imported", 0),
-                "evidence": res.get("evidence_imported", 0),
-                "extracted_evidence": res.get("extracted_evidence", 0),
-                "hash_mismatch": res.get("hash_mismatch", 0),
-                "skipped_evidence": res.get("skipped_evidence", 0),
-                "rejected_entries": res.get("rejected_entries", 0),
-            },
-        )
-    except Exception:
-        pass
-    await ws_manager.broadcast({
-        "type": "PROJECT_BUNDLE_IMPORTED",
-        "project": res.get("project"),
-        "format": "zip",
-        "summary": {
-            "findings_imported": res.get("findings_imported", 0),
-            "evidence_imported": res.get("evidence_imported", 0),
-            "extracted_evidence": res.get("extracted_evidence", 0),
-        },
-    })
-    return res
 
 
 class MtlsConfigRequest(BaseModel):
@@ -5682,3 +5218,10 @@ async def kill_command_by_id_endpoint(cmd_id: str, project: Optional[str] = None
             raise HTTPException(status_code=500, detail=str(ex))
     return await kill_active_command_endpoint(project=project)
 
+
+
+# Moved route contract notes (implemented in backend.routers):
+#   /api/ws-frames: search: Optional[str] = None, direction: Optional[str] = None
+# Register modular FastAPI routers (idempotent route paths, identical schemas)
+from backend.routers import include_routers as _include_routers  # noqa: E402
+_include_routers(app)

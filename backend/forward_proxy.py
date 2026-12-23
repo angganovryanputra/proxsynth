@@ -19,6 +19,9 @@ import re
 import struct
 import hashlib
 import tempfile
+import uuid
+import importlib
+import importlib.util
 
 warnings.filterwarnings("ignore", message=r".*eof_received.*")
 import ipaddress
@@ -507,6 +510,207 @@ def _is_grpc_headers(headers: Any) -> bool:
 
 _ws_interceptors: List[Any] = []
 
+# ------------------------------------------------------------------------------
+# Visual WebSocket intercept queue (default OFF: zero latency in normal traffic)
+# ------------------------------------------------------------------------------
+_ws_intercept_enabled: bool = False
+_ws_intercept_timeout: float = float(os.getenv("PROXSYNTH_WS_INTERCEPT_TIMEOUT", "30") or 30)
+_ws_intercept_pending: Dict[str, Dict[str, Any]] = {}
+_ws_intercept_waiters: Dict[str, "asyncio.Future"] = {}
+
+
+def is_ws_intercept_enabled() -> bool:
+    return bool(_ws_intercept_enabled)
+
+
+def set_ws_intercept_enabled(enabled: bool) -> bool:
+    global _ws_intercept_enabled
+    _ws_intercept_enabled = bool(enabled)
+    return _ws_intercept_enabled
+
+
+def get_ws_intercept_status() -> Dict[str, Any]:
+    return {
+        "enabled": bool(_ws_intercept_enabled),
+        "pending_count": len(_ws_intercept_pending),
+        "timeout_seconds": _ws_intercept_timeout,
+    }
+
+
+def get_ws_intercept_pending() -> List[Dict[str, Any]]:
+    return [dict(v) for v in _ws_intercept_pending.values()]
+
+
+def clear_ws_intercept_pending() -> None:
+    _ws_intercept_pending.clear()
+    _ws_intercept_waiters.clear()
+
+
+def reset_ws_intercept_state() -> None:
+    global _ws_intercept_enabled
+    _ws_intercept_enabled = False
+    clear_ws_intercept_pending()
+
+
+def queue_ws_intercept_frame(
+    url: str = "",
+    direction: str = "CLIENT_TO_SERVER",
+    opcode: str = "TEXT",
+    payload: str = "",
+    project: str = "default",
+    agent: str = "primary_agent",
+    frame_id: Optional[str] = None,
+) -> str:
+    """Queues a WebSocket frame for operator review and returns its frame id."""
+    fid = frame_id or uuid.uuid4().hex[:12]
+    entry = {
+        "frame_id": fid,
+        "id": fid,
+        "url": str(url or ""),
+        "direction": str(direction or "CLIENT_TO_SERVER"),
+        "opcode": str(opcode or "TEXT"),
+        "payload": str(payload or ""),
+        "payload_preview": str(payload or "")[:400],
+        "project": str(project or "default"),
+        "agent_id": str(agent or "primary_agent"),
+        "created_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "expires_in_seconds": _ws_intercept_timeout,
+    }
+    _ws_intercept_pending[fid] = entry
+    try:
+        loop = asyncio.get_running_loop()
+        _ws_intercept_waiters[fid] = loop.create_future()
+    except RuntimeError:
+        pass
+    return fid
+
+
+def resolve_ws_intercept_frame(
+    frame_id: str,
+    action: str = "forward",
+    payload: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """Resolves a pending WebSocket frame with forward/drop and optional edited payload."""
+    act = (action or "forward").strip().lower()
+    if act not in ("forward", "drop"):
+        raise ValueError("action must be 'forward' or 'drop'")
+    entry = _ws_intercept_pending.pop(frame_id, None)
+    if entry is None:
+        return None
+    decision: Dict[str, Any] = {"action": act}
+    if payload is not None:
+        decision["payload"] = str(payload)
+    fut = _ws_intercept_waiters.pop(frame_id, None)
+    if fut is not None and not fut.done():
+        def _apply():
+            if not fut.done():
+                fut.set_result(decision)
+        try:
+            fut.get_loop().call_soon_threadsafe(_apply)
+        except RuntimeError:
+            try:
+                _apply()
+            except Exception:
+                pass
+    return {
+        "frame_id": frame_id,
+        "id": frame_id,
+        "action": act,
+        "payload": decision.get("payload"),
+        "url": entry.get("url", ""),
+        "direction": entry.get("direction", ""),
+    }
+
+
+async def wait_ws_intercept_decision(frame_id: str, timeout: Optional[float] = None) -> Dict[str, Any]:
+    """Waits for operator resolution; auto-forwards safely after timeout (default 30s)."""
+    fut = _ws_intercept_waiters.get(frame_id)
+    if fut is None:
+        _ws_intercept_pending.pop(frame_id, None)
+        return {"action": "forward", "timeout": True, "auto_forwarded": True}
+    try:
+        return await asyncio.wait_for(fut, timeout=float(timeout if timeout is not None else _ws_intercept_timeout))
+    except asyncio.TimeoutError:
+        _ws_intercept_pending.pop(frame_id, None)
+        _ws_intercept_waiters.pop(frame_id, None)
+        return {"action": "forward", "timeout": True, "auto_forwarded": True}
+    except asyncio.CancelledError:
+        _ws_intercept_pending.pop(frame_id, None)
+        _ws_intercept_waiters.pop(frame_id, None)
+        raise
+    finally:
+        _ws_intercept_waiters.pop(frame_id, None)
+
+
+# Compatibility aliases for callers/tests.
+resolve_ws_intercept = resolve_ws_intercept_frame
+get_pending_ws_frames = get_ws_intercept_pending
+
+
+def protocol_metadata(headers: Any = None, method: str = "", url: str = "") -> Dict[str, Any]:
+    """Returns ALPN / protocol detection metadata for a captured proxy exchange."""
+    hdrs: Dict[str, str] = {}
+    try:
+        if headers:
+            items = headers.items() if hasattr(headers, "items") else []
+            for k, v in items:
+                hdrs[str(k).lower()] = str(v)
+    except Exception:
+        hdrs = {}
+    grpc = _is_grpc_headers(headers) if headers is not None else ("application/grpc" in hdrs.get("content-type", "").lower())
+    upgrade = hdrs.get("upgrade", "").lower()
+    h2_upgrade = (
+        "h2c" in upgrade
+        or "h2" == upgrade.strip()
+        or "http2-settings" in hdrs
+        or str(hdrs.get("x-proxsynth-http-version", "")).upper().startswith("HTTP/2")
+        or str(hdrs.get(":protocol", "")).lower() in ("h2", "grpc")
+    )
+    requested_version = str(hdrs.get("x-proxsynth-http-version", "")).strip()
+    http_version = "HTTP/2" if requested_version.upper().startswith("HTTP/2") else "HTTP/1.1"
+    return {
+        "http_version": http_version,
+        "grpc_detected": bool(grpc),
+        "h2_upgrade_requested": bool(h2_upgrade),
+    }
+
+
+def get_proxy_capabilities() -> Dict[str, Any]:
+    """Reports protocol readiness; optional h2 is detected, never required."""
+    h2_available = False
+    h2_version = ""
+    try:
+        spec = importlib.util.find_spec("h2")
+        h2_available = spec is not None
+        if h2_available:
+            try:
+                import h2 as _h2
+                h2_version = str(getattr(_h2, "__version__", "") or "")
+            except Exception:
+                h2_version = ""
+    except Exception:
+        h2_available = False
+    return {
+        "status": "success",
+        "http_version": "HTTP/1.1",
+        "http2": {
+            "available": h2_available,
+            "library": "h2",
+            "version": h2_version,
+            "enabled": False,
+            "opt_in": True,
+            "alpn_protocols": ["http/1.1"],
+            "note": "HTTP/1.1 MITM framing remains active; h2 library is optional",
+        },
+        "http2_mitm_enabled": False,
+        "h2_available": h2_available,
+        "grpc_detection": True,
+        "grpc_detected_support": True,
+        "ws_relay": True,
+        "sse_streaming": True,
+        "ws_intercept": get_ws_intercept_status(),
+    }
+
 
 def register_ws_interceptor(fn) -> None:
     """Registers an optional callback for WebSocket frame inspection/interception.
@@ -659,6 +863,29 @@ async def _relay_websocket(
                 if intercepted is None:
                     continue  # dropped by optional intercept hook
                 frame = intercepted
+                # Visual WS intercept queue (default OFF; zero latency when disabled).
+                if is_ws_intercept_enabled() and frame.get("opcode") not in (0x8, 0x9, 0xA):
+                    try:
+                        raw_payload = frame.get("payload_bytes", b"").decode("utf-8", errors="replace")
+                        fid = queue_ws_intercept_frame(
+                            url=url, direction=direction,
+                            opcode=frame.get("opcode_name", "TEXT"),
+                            payload=raw_payload, project=project, agent=agent,
+                        )
+                        decision = await wait_ws_intercept_decision(fid)
+                        if decision.get("action") == "drop":
+                            continue
+                        if decision.get("payload") is not None:
+                            new_payload = str(decision.get("payload")).encode("utf-8")
+                            frame["payload_bytes"] = new_payload
+                            frame["raw"] = _encode_ws_frame(
+                                frame.get("opcode", 1), new_payload,
+                                masked=(direction == "CLIENT_TO_SERVER"),
+                            )
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        pass
                 try:
                     dst_writer.write(frame["raw"])
                     await dst_writer.drain()
@@ -965,6 +1192,20 @@ async def _proxy_sse_and_log(
 
 async def _dispatch_log(log_payload: Dict[str, Any]):
     """Dispatches log to running backend API or commits directly to SQLite database."""
+    try:
+        meta = protocol_metadata(
+            log_payload.get("request_headers") or log_payload.get("response_headers"),
+            method=str(log_payload.get("method") or ""),
+            url=str(log_payload.get("url") or ""),
+        )
+        if (log_payload.get("response_headers") and _is_grpc_headers(log_payload.get("response_headers"))):
+            meta["grpc_detected"] = True
+        for k, v in meta.items():
+            log_payload.setdefault(k, v)
+    except Exception:
+        log_payload.setdefault("http_version", "HTTP/1.1")
+        log_payload.setdefault("grpc_detected", False)
+        log_payload.setdefault("h2_upgrade_requested", False)
     backend_url = os.getenv("PROXSYNTH_BACKEND_URL", "http://127.0.0.1:8000").rstrip("/")
     try:
         async with httpx.AsyncClient(timeout=0.4, proxy=None, trust_env=False) as client:
@@ -1012,6 +1253,9 @@ async def _dispatch_log(log_payload: Dict[str, Any]):
             response_headers=json.dumps(log_payload.get("response_headers", {})),
             response_body=(log_payload.get("response_body") or "")[:5242880],
             reasoning=log_payload.get("reasoning", ""),
+            http_version=log_payload.get("http_version", "HTTP/1.1") or "HTTP/1.1",
+            grpc_detected=bool(log_payload.get("grpc_detected", False)),
+            h2_upgrade_requested=bool(log_payload.get("h2_upgrade_requested", False)),
             flag_status="CLEAN"
         )
         flag, findings = analyze_traffic(entry)

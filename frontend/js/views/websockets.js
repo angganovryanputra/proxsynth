@@ -11,6 +11,7 @@
     error: "",
     lastSignature: "",
     searchDebounce: null,
+    wsIntercept: { enabled: false, pending: [], loading: false, error: "" },
   };
   var refreshTimer = null;
 
@@ -95,6 +96,7 @@
       state.loading = false;
       state.error = "";
       render();
+      refreshWsIntercept();
     }).catch(function (err) {
       state.loading = false;
       state.error = "Failed to load WebSocket frames: " + (err && err.message ? err.message : err);
@@ -108,6 +110,87 @@
       refreshTimer = null;
       if (document.getElementById("websocketFramesMount")) refresh();
     }, delay || 250);
+  }
+
+  /* WS Intercept: OFF / ON toggle + pending-frame editor (safe DOM APIs only). */
+  function refreshWsIntercept() {
+    if (!document.getElementById("websocketFramesMount")) return Promise.resolve();
+    return Promise.all([
+      api("/api/ws-intercept/status").then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }),
+      api("/api/ws-intercept/pending").then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }),
+    ]).then(function (results) {
+      if (results[0]) state.wsIntercept.enabled = !!results[0].enabled;
+      if (results[1]) state.wsIntercept.pending = Array.isArray(results[1].frames) ? results[1].frames : [];
+      if (document.getElementById("websocketFramesMount")) render();
+    }).catch(function () { });
+  }
+
+  function toggleWsIntercept() {
+    var next = !state.wsIntercept.enabled;
+    api("/api/ws-intercept/toggle", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: next }),
+    }).then(function (res) {
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      return res.json();
+    }).then(function (data) {
+      state.wsIntercept.enabled = !!(data && (data.enabled || (data.ws_intercept && data.ws_intercept.enabled)));
+      toast("WS Intercept " + (state.wsIntercept.enabled ? "ON" : "OFF"),
+        state.wsIntercept.enabled ? "Incoming WebSocket frames will pause for operator review (30s auto-forward)." : "WebSocket frames flow normally with zero latency.",
+        state.wsIntercept.enabled ? "warning" : "info");
+      refreshWsIntercept();
+    }).catch(function (err) {
+      toast("WS Intercept toggle failed", err && err.message ? err.message : String(err), "error");
+    });
+  }
+
+  function resolveWsInterceptFrame(frameId, action, payload) {
+    var body = { action: action };
+    if (action === "forward" && payload !== null && payload !== undefined) body.payload = String(payload);
+    api("/api/ws-intercept/" + encodeURIComponent(frameId) + "/resolve", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }).then(function (res) {
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      return res.json();
+    }).then(function () {
+      toast("WS Frame " + (action === "drop" ? "Dropped" : "Forwarded"), "Frame " + String(frameId).slice(0, 8) + " resolved.", "success");
+      refreshWsIntercept();
+    }).catch(function (err) {
+      toast("WS Frame resolve failed", err && err.message ? err.message : String(err), "error");
+    });
+  }
+
+  function renderWsInterceptPanel() {
+    if (!state.wsIntercept.enabled && (!state.wsIntercept.pending || !state.wsIntercept.pending.length)) return null;
+    var panel = el("div", {
+      id: "wsInterceptPanel",
+      class: "ds-banner ds-banner--warn",
+      style: { margin: "8px 12px 0", padding: "8px 10px", fontFamily: "var(--ds-sans)", fontSize: "11px" },
+    });
+    var phead = el("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", marginBottom: "6px" } });
+    phead.appendChild(el("span", { style: { fontWeight: "700", color: "var(--ds-potential)" }, text: "WS Intercept pending (" + (state.wsIntercept.pending || []).length + ")" }));
+    phead.appendChild(el("span", { style: { fontSize: "10px", color: "var(--ds-ink-mute)" }, text: "Auto-forwards after 30s if left unresolved" }));
+    panel.appendChild(phead);
+    if (!state.wsIntercept.pending || !state.wsIntercept.pending.length) {
+      panel.appendChild(el("div", { style: { color: "var(--ds-ink-dim)" }, text: "Listening for WebSocket frames... capture ws:// or wss:// traffic through the proxy." }));
+      return panel;
+    }
+    state.wsIntercept.pending.forEach(function (fr) {
+      var card = el("div", { style: { padding: "7px 8px", marginBottom: "6px", borderRadius: "7px", border: "1px solid var(--ds-line)", background: "var(--ds-raised)" } });
+      card.appendChild(el("div", { style: { fontFamily: "var(--ds-mono)", fontSize: "10px", color: "var(--ds-ink-dim)", marginBottom: "4px" }, text: (fr.direction || "") + " | " + (fr.opcode || "TEXT") + " | " + (fr.url || "-") + " | " + String(fr.frame_id || fr.id || "") }));
+      var ta = el("textarea", { id: "wsInterceptEdit_" + String(fr.frame_id || fr.id), class: "ds-input", "aria-label": "Edit WebSocket frame payload", style: { width: "100%", minHeight: "48px", boxSizing: "border-box", marginBottom: "5px" } });
+      ta.value = String(fr.payload === null || fr.payload === undefined ? (fr.payload_preview || "") : fr.payload);
+      card.appendChild(ta);
+      var row = el("div", { style: { display: "flex", gap: "6px" } });
+      row.appendChild(el("button", { type: "button", class: "ds-btn ds-btn--primary", text: "Forward", style: { fontSize: "10px", padding: "4px 9px" }, onclick: function () { resolveWsInterceptFrame(fr.frame_id || fr.id, "forward", ta.value); } }));
+      row.appendChild(el("button", { type: "button", class: "ds-btn ds-btn--danger", text: "Drop", style: { fontSize: "10px", padding: "4px 9px" }, onclick: function () { resolveWsInterceptFrame(fr.frame_id || fr.id, "drop", null); } }));
+      card.appendChild(row);
+      panel.appendChild(card);
+    });
+    return panel;
   }
 
   function promoteFrame(fr) {
@@ -180,7 +263,17 @@
     head.appendChild(opSel);
 
     head.appendChild(el("button", { class: "ds-btn", text: "Refresh", onclick: refresh }));
+    head.appendChild(el("button", {
+      type: "button",
+      id: "wsInterceptToggle",
+      class: "ds-btn" + (state.wsIntercept.enabled ? " ds-btn--primary" : ""),
+      text: state.wsIntercept.enabled ? "WS Intercept: ON" : "WS Intercept: OFF",
+      title: "Toggle visual WebSocket frame intercept queue (default OFF)",
+      onclick: toggleWsIntercept,
+    }));
     wrap.appendChild(head);
+    var wsInterceptPanel = renderWsInterceptPanel();
+    if (wsInterceptPanel) wrap.appendChild(wsInterceptPanel);
 
     if (state.error) {
       wrap.appendChild(el("div", { class: "ds-banner ds-banner--error", style: { margin: "8px 12px", padding: "7px 9px", borderRadius: "6px", fontSize: "11px" }, text: state.error }));
@@ -243,6 +336,8 @@
 
   window.proxsynthWebSockets = {
     refresh: refresh,
+    refreshIntercept: refreshWsIntercept,
+    toggleIntercept: toggleWsIntercept,
     state: state,
     open: function () { var a = getApp(); if (a) a.currentAppTab = "websocket_frames"; setTimeout(refresh, 120); },
   };
@@ -252,6 +347,7 @@
     if (msg.type === "WS_FRAME") {
       var mount = document.getElementById("websocketFramesMount");
       if (mount && mount.offsetParent !== null) scheduleRefresh(200);
+      if (mount) refreshWsIntercept();
     }
   });
   window.addEventListener("proxsynth-project-changed", function () {

@@ -9,6 +9,7 @@ from backend.routers.hitl_routes import router as hitl_router
 from backend.routers.tools_routes import router as tools_router
 from backend.routers.domains_routes import router as domains_router
 from backend.routers.audit_bundle_routes import router as audit_bundle_router
+from backend.routers.proxy_routes import router as proxy_router
 
 ALL_ROUTERS = [
     mcp_router,
@@ -16,6 +17,7 @@ ALL_ROUTERS = [
     tools_router,
     domains_router,
     audit_bundle_router,
+    proxy_router,
 ]
 
 

@@ -68,8 +68,49 @@ def verify_finding(
         category = (getattr(finding, "category", None) or "*").upper()
         evidence_id = getattr(finding, "evidence_id", None) or ""
 
-        # HTTP findings without evidence are delegated to the legacy HTTP gate.
+        # WEB findings backed by a same-project HttpLog are verified deterministically
+        # through the registered WEB oracles (unified OracleResult contract).
         if platform == "WEB" and not evidence_id:
+            log_id = getattr(finding, "log_id", None)
+            if log_id:
+                log = db.query(HttpLog).filter(HttpLog.id == int(log_id)).first()
+                if not log:
+                    res = OracleResult(
+                        verdict="INCONCLUSIVE", oracle_name="WEB_HTTP_DEFAULT_ORACLE",
+                        evidence_id="", meta={"reason": "LOG_NOT_FOUND", "log_id": log_id},
+                    ).to_dict()
+                    _set_finding_verification(db, finding, res)
+                    return {"finding_id": finding.id, **res}
+                # Enforce same-project log binding when a concrete project is known.
+                expected_project = ""
+                if project and str(project).strip().lower() not in ("all", "*", "any", "global"):
+                    expected_project = str(project).strip().lower()
+                elif getattr(finding, "project", None):
+                    expected_project = str(finding.project).strip().lower()
+                log_project = (getattr(log, "project", "") or "default").strip().lower()
+                if expected_project and log_project != expected_project:
+                    res = OracleResult(
+                        verdict="INCONCLUSIVE", oracle_name="WEB_HTTP_DEFAULT_ORACLE",
+                        evidence_id="",
+                        meta={"reason": "LOG_PROJECT_MISMATCH",
+                              "expected_project": expected_project,
+                              "log_project": log_project, "log_id": log_id},
+                    ).to_dict()
+                    _set_finding_verification(db, finding, res)
+                    return {"finding_id": finding.id, **res}
+                try:
+                    from backend.oracles import http_oracle as _http_oracle
+                    raw = _http_oracle.verify_http_log_finding(finding, log, db=db)
+                    res = normalize_oracle_result(raw, default_name="WEB_HTTP_DEFAULT_ORACLE")
+                except Exception as ex:
+                    res = OracleResult(
+                        verdict="INCONCLUSIVE", oracle_name="WEB_HTTP_DEFAULT_ORACLE",
+                        evidence_id="", meta={"reason": f"ORACLE_ERROR: {ex}", "log_id": log_id},
+                    ).to_dict()
+                res["evidence_id"] = res.get("evidence_id") or evidence_id
+                _set_finding_verification(db, finding, res)
+                return {"finding_id": finding.id, **res}
+            # No evidence and no same-project log: preserve legacy delegation response.
             return {
                 "verdict": "DELEGATED_TO_HTTP_GATE",
                 "oracle_name": "HTTP_ORACLE",
