@@ -61,10 +61,8 @@ def _norm_project(project: Optional[str]) -> str:
 
 
 def _live_enabled() -> bool:
-    return any(
-        os.getenv(key, "0").strip().lower() in ("1", "true", "yes", "on")
-        for key in ("PROXSYNTH_OT_LIVE", "PROXSYNTH_LIVE")
-    )
+    from backend.worker_exec import is_live_mode
+    return is_live_mode(domain="ot")
 
 
 DEFAULT_CREDS_TABLE: List[Tuple[str, str]] = [

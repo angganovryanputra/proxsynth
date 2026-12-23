@@ -26,6 +26,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from pydantic import BaseModel
 import ipaddress
 import re
+from contextlib import asynccontextmanager
 import urllib.parse
 from sqlalchemy.orm import Session, defer
 from sqlalchemy import desc, func, or_
@@ -195,8 +196,25 @@ async def startup_event():
     except Exception as ex:
         print(f"[!] Notice: Proxsynth Script Snooper startup error: {ex}")
 
+    # Start the Streamable HTTP MCP session manager task (mounted at /mcp).
+    global _mcp_session_task
+    try:
+        if _MCP_MOUNTED and _mcp_session_task is None:
+            _mcp_session_task = asyncio.create_task(_run_mcp_session_manager())
+    except Exception:
+        _mcp_session_task = None
+
+
 @app.on_event("shutdown")
 async def shutdown_event():
+    global _mcp_session_task
+    if _mcp_session_task is not None:
+        try:
+            _mcp_session_task.cancel()
+            await asyncio.wait_for(_mcp_session_task, timeout=3.0)
+        except Exception:
+            pass
+        _mcp_session_task = None
     stop_session_keeper()
     try:
         from backend.update_manager import stop_background_updater
@@ -234,6 +252,79 @@ async def shutdown_event():
             await asyncio.gather(*pending_tasks, return_exceptions=True)
     except Exception:
         pass
+
+# ==============================================================================
+# Dual MCP transports mounted inside FastAPI (Streamable HTTP /mcp + SSE /mcp/sse)
+# ==============================================================================
+_MCP_HTTP_ENDPOINT = None
+_MCP_MOUNTED = False
+_mcp_session_task = None
+
+try:
+    from starlette.routing import Route as _StarletteRoute
+    from mcp_core.server import get_mcp_http_endpoint, get_mcp_sse_app
+
+    _MCP_HTTP_ENDPOINT = get_mcp_http_endpoint()
+    # Exact /mcp route (no trailing-slash redirect) for Streamable HTTP.
+    app.router.routes.append(_StarletteRoute("/mcp", endpoint=_MCP_HTTP_ENDPOINT, methods=["GET", "POST", "DELETE"]))
+    app.router.routes.append(_StarletteRoute("/mcp/", endpoint=_MCP_HTTP_ENDPOINT, methods=["GET", "POST", "DELETE"]))
+    # Legacy SSE fallback under /mcp/sse + /mcp/messages/
+    _mcp_sse_app = get_mcp_sse_app(sse_path="/mcp/sse", message_path="/mcp/messages/")
+    for _r in _mcp_sse_app.routes:
+        app.router.routes.append(_r)
+    _MCP_MOUNTED = True
+except Exception as _mcp_mount_ex:
+    print(f"[!] Notice: Proxsynth MCP HTTP/SSE mount error: {_mcp_mount_ex}")
+
+
+def _mcp_port() -> int:
+    try:
+        return int(os.getenv("PROXSYNTH_DASHBOARD_PORT", "") or 8000)
+    except Exception:
+        return 8000
+
+
+@app.get("/api/mcp/info")
+def get_mcp_info_endpoint():
+    """Lightweight MCP discovery + health endpoint; never exposes the API key."""
+    tool_mode = (os.getenv("PROXSYNTH_TOOL_MODE", "hexagon") or "hexagon").strip().lower()
+    tool_count = 0
+    try:
+        from mcp_core.server import build_mcp
+        mgr = getattr(build_mcp(), "_tool_manager", None)
+        tool_count = len(getattr(mgr, "_tools", {}) or {})
+    except Exception:
+        pass
+    worker_live = False
+    try:
+        from backend.worker_exec import is_live_mode
+        worker_live = bool(is_live_mode())
+    except Exception:
+        worker_live = False
+    port = _mcp_port()
+    return {
+        "status": "success",
+        "tool_mode": tool_mode,
+        "tool_count": tool_count,
+        "transports": ["http", "sse", "stdio"],
+        "http_url": f"http://127.0.0.1:{port}/mcp",
+        "sse_url": f"http://127.0.0.1:{port}/mcp/sse",
+        "auth_required": bool(PROXSYNTH_API_KEY),
+        "worker_live": worker_live,
+    }
+
+
+async def _run_mcp_session_manager():
+    try:
+        from mcp_core.server import mcp_http_session_lifespan
+        async with mcp_http_session_lifespan():
+            await asyncio.Event().wait()
+    except asyncio.CancelledError:
+        pass
+    except Exception:
+        pass
+
+
 
 # Security Configuration from Environment
 ALLOWED_ORIGINS_ENV = os.getenv(
@@ -289,8 +380,9 @@ async def host_and_auth_security_middleware(request: Request, call_next):
     # 2. API Key enforcement (if PROXSYNTH_API_KEY is configured in env)
     effective_api_key = PROXSYNTH_API_KEY
     clean_path = request.url.path.rstrip("/")
-    is_health_check = clean_path in ["/api/health", "/health", "/healthz", "/api/healthz", "/api/info", "/favicon.ico"]
-    if effective_api_key and request.url.path.startswith("/api/") and not is_health_check:
+    is_health_check = clean_path in ["/api/health", "/health", "/healthz", "/api/healthz", "/api/info", "/api/mcp/info", "/favicon.ico"]
+    is_mcp_path = request.url.path == "/mcp" or request.url.path.startswith("/mcp/")
+    if effective_api_key and (request.url.path.startswith("/api/") or is_mcp_path) and not is_health_check:
         provided_key = (
             request.headers.get("X-Proxsynth-Key") or
             request.headers.get("X-Proxynth-Key") or
@@ -309,7 +401,14 @@ async def host_and_auth_security_middleware(request: Request, call_next):
 
     return await call_next(request)
 
-FRONTEND_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "frontend")
+try:
+    from backend.paths import get_frontend_dir as _resolve_frontend_dir
+    _frontend_path = _resolve_frontend_dir()
+except Exception:
+    _frontend_path = None
+FRONTEND_DIR = str(_frontend_path) if _frontend_path else os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "frontend"
+)
 if os.path.isdir(FRONTEND_DIR):
     app.mount("/static", StaticFiles(directory=FRONTEND_DIR), name="static")
 
@@ -4905,6 +5004,38 @@ def get_tools_capabilities(project: str = Query("default"), platform: str = Quer
     except Exception:
         pass
     return out
+
+
+class CustomToolInstallRequest(BaseModel):
+    project: str = "default"
+    package_name: Optional[str] = None
+    package: Optional[str] = None
+    source: str = "apt"
+    reason: str = ""
+    approval_id: Optional[str] = None
+
+
+@app.post("/api/tools/custom-install")
+async def custom_tool_install_endpoint(req: CustomToolInstallRequest):
+    """Tier-2 HITL-gated custom package installation inside the Kali worker.
+
+    Returns 400 on invalid package/source, 202 when awaiting operator approval
+    (PENDING_HITL), and 200 for installed/executed results.
+    """
+    from backend.tool_provisioner import request_or_execute_custom_install
+    pkg = req.package_name if req.package_name is not None else (req.package or "")
+    res = request_or_execute_custom_install(
+        project=req.project,
+        package_name=pkg,
+        source=req.source,
+        reason=req.reason,
+        approval_id=req.approval_id,
+    )
+    if res.get("status") == "error":
+        raise HTTPException(status_code=400, detail=res.get("message") or res.get("error") or "invalid install request")
+    if res.get("status") == "PENDING_HITL":
+        return JSONResponse(status_code=202, content=res)
+    return res
 
 
 @app.get("/api/engagements/{campaign_id}/report/sarif")

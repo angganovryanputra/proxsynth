@@ -258,7 +258,8 @@ def run_dynamic(
 
     live_used = False
     if fixture is None:
-        if os.getenv("PROXSYNTH_LIVE") != "1":
+        from backend.worker_exec import is_live_mode
+        if not is_live_mode(domain="mobile"):
             return {"status": "SKIPPED_OFFLINE", "package": package}
         collected = _live_collect(proj, package, deeplink, serial)
         if collected.get("_skipped"):

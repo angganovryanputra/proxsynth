@@ -8,6 +8,28 @@ set -eo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
+resolve_cli_python() {
+    for cand in "$SCRIPT_DIR/.venv-wsl/bin/python3" "$SCRIPT_DIR/venv/bin/python3"; do
+        if [ -x "$cand" ]; then
+            echo "$cand"
+            return 0
+        fi
+    done
+    if command -v python3 >/dev/null 2>&1; then
+        command -v python3
+    else
+        echo "python3"
+    fi
+}
+
+# Unified cross-OS CLI dispatch (up | doctor | connect) before venv auto-install
+if [ "${1:-}" = "up" ] || [ "${1:-}" = "doctor" ] || [ "${1:-}" = "connect" ]; then
+    CLI_CMD="$1"
+    shift
+    PYTHON_BIN="$(resolve_cli_python)"
+    exec "$PYTHON_BIN" "$SCRIPT_DIR/proxsynth_cli.py" "$CLI_CMD" "$@"
+fi
+
 # Resolve virtual environment directory (avoid colliding with Windows venv/ on shared /mnt/d/ workspaces)
 if [ -f "venv/Scripts/python.exe" ] || [ -d "venv/Scripts" ] || { [ -d "venv" ] && [ ! -f "venv/bin/activate" ]; }; then
     VENV_DIR=".venv-wsl"
@@ -27,6 +49,7 @@ RELOAD_FLAG=""
 if [ "${PROXSYNTH_RELOAD:-0}" = "1" ]; then
     RELOAD_FLAG="--reload"
 fi
+
 
 perform_update() {
     echo "========================================================================"
@@ -160,7 +183,7 @@ case "$MODE" in
     *)
         echo "[!] Unknown mode: $MODE"
         echo "Usage:"
-        echo "  ./run.sh [dashboard | mcp | all | config | test | install] [port] [proxy_port]"
+        echo "  ./run.sh [up | doctor | connect <harness> | dashboard | mcp | all | config | test | install] [port] [proxy_port]"
         echo "  ./run.sh --port 9000 --proxy-port 9088"
         exit 1
         ;;

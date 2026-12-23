@@ -1,0 +1,63 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "proxsynth"
+version = "0.1.0-beta"
+description = "Proxsynth - interception proxy and security-testing gateway for autonomous AI pentesting agents"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Proxsynth Contributors" }]
+keywords = ["security", "pentest", "proxy", "mcp", "fastmcp"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Information Technology",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Security",
+]
+dependencies = [
+    "mcp>=1.0.0",
+    "fastapi>=0.110.0",
+    "uvicorn[standard]>=0.28.0",
+    "sqlalchemy>=2.0.0",
+    "httpx>=0.27.0",
+    "playwright>=1.42.0",
+    "pydantic>=2.6.0",
+    "aiofiles>=23.2.0",
+    "websockets>=12.0",
+    "cryptography>=42.0.0",
+    "requests>=2.31.0",
+    "socksio>=1.0.0",
+    "pyyaml>=6.0",
+    "watchdog>=4.0.0",
+]
+
+[project.scripts]
+proxsynth = "proxsynth_cli:main"
+proxsynth-mcp = "mcp_server:main"
+
+[tool.setuptools]
+include-package-data = true
+py-modules = ["proxsynth_cli", "mcp_server", "sitecustomize"]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["backend*", "mcp_core*"]
+exclude = ["tests*", "frontend*", "docker*", "venv*", ".venv-wsl*", "scripts*"]
+
+[tool.setuptools.package-data]
+backend = ["*.json", "*.yaml", "*.txt"]
+mcp_core = ["*.json"]
+
+# Ship the web console and Docker worker assets with wheels / editable installs.
+[tool.setuptools.data-files]
+"frontend" = ["frontend/*", "frontend/js/*", "frontend/js/core/*", "frontend/js/views/*", "frontend/js/modals/*", "frontend/vendor/*", "frontend/css/*"]
+"frontend/js" = ["frontend/js/*"]
+"docker" = ["docker/*"]
+"share/proxsynth" = ["requirements.txt", "README.md", "AGENT_INSTRUCTIONS.md"]

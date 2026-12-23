@@ -77,5 +77,10 @@ class _ProxynthMcpModule(types.ModuleType):
 sys.modules[__name__].__class__ = _ProxynthMcpModule
 
 
+def main(argv=None):
+    """CLI entrypoint; no flags preserves stdio transport compatibility."""
+    build_and_run(argv)
+
+
 if __name__ == "__main__":
-    build_and_run()
+    main(sys.argv[1:])

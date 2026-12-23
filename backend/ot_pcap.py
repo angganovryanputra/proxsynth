@@ -655,8 +655,8 @@ def analyze_pcap(
     is_ot_uri = path.lower().startswith("ot://")
     if path and not is_ot_uri and os.path.isfile(path):
         packets = pcap_parse_fallback(path)
-        if os.getenv("PROXSYNTH_LIVE", "0").strip().lower() in ("1", "true", "yes", "on") or \
-                os.getenv("PROXSYNTH_OT_LIVE", "0").strip().lower() in ("1", "true", "yes", "on"):
+        from backend.worker_exec import is_live_mode
+        if is_live_mode(domain="ot"):
             try:
                 tshark_pkts = _tshark_packets(path, proj)
                 if tshark_pkts:

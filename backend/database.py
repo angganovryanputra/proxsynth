@@ -26,15 +26,12 @@ from backend.security_utils import encrypt_secret, decrypt_secret
 
 
 def _resolve_db_path() -> str:
-    env_path = os.getenv("PROXSYNTH_DB_PATH") or os.getenv("PROX" + "YNTH_DB_PATH")
-    if env_path:
-        return env_path
-    base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    proxsynth_candidate = os.path.join(base_dir, "proxsynth.db")
-    proxynth_candidate = os.path.join(base_dir, "proxynth.db")
+    from backend.paths import get_db_path
+    proxsynth_candidate = str(get_db_path())
+    proxynth_candidate = os.path.join(os.path.dirname(proxsynth_candidate), "proxynth.db")
     if os.path.exists(proxsynth_candidate):
         return proxsynth_candidate
-    if os.path.exists(proxynth_candidate):
+    if os.path.exists(proxynth_candidate) and not os.path.exists(proxsynth_candidate):
         try:
             os.rename(proxynth_candidate, proxsynth_candidate)
             return proxsynth_candidate

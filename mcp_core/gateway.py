@@ -29,7 +29,11 @@ from backend.analyzer import analyze_traffic
 
 
 def get_backend_url() -> str:
-    return os.getenv("PROXSYNTH_BACKEND_URL", "http://127.0.0.1:8000").rstrip("/")
+    explicit = os.getenv("PROXSYNTH_BACKEND_URL", "").strip()
+    if explicit:
+        return explicit.rstrip("/")
+    port = (os.getenv("PROXSYNTH_DASHBOARD_PORT", "") or "8000").strip()
+    return f"http://127.0.0.1:{port}"
 
 
 BACKEND_URL = get_backend_url()

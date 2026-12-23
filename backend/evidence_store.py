@@ -21,7 +21,8 @@ from typing import Any, Dict, Optional
 
 from backend.database import SessionLocal, EvidenceRecord, ProtocolExchange
 
-EVIDENCE_ROOT = Path(os.getenv("PROXSYNTH_EVIDENCE_DIR", "") or Path(__file__).resolve().parent.parent) / "evidence"
+from backend.paths import get_evidence_root as _get_evidence_root
+EVIDENCE_ROOT = Path(_get_evidence_root())
 
 _DEFAULT_MAX_MB = float(os.getenv("PROXSYNTH_EVIDENCE_MAX_MB", "500") or 500)
 

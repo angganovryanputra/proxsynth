@@ -4,14 +4,68 @@
 
 [CmdletBinding()]
 param(
-    [ValidateSet("dashboard", "mcp", "all", "config", "test", "install", "update")]
+    [Parameter(Position = 0)]
+    [ValidateSet("dashboard", "mcp", "all", "config", "test", "install", "update", "up", "doctor", "connect")]
     [string]$Mode = "dashboard",
     [int]$Port = 0,
     [int]$ProxyPort = 0,
-    [switch]$Update
+    [switch]$Update,
+    [switch]$NoWorker,
+    [switch]$Reload,
+    [string]$Transport = "",
+    [string]$ToolMode = "",
+    [string]$Project = "",
+    [string]$Output = "",
+    [string]$HostAddr = "",
+    [switch]$Install,
+    [switch]$Print,
+    [Parameter(Position = 1, ValueFromRemainingArguments = $true)]
+    [string[]]$ExtraArgs = @()
 )
 
 $VenvPython = Join-Path $PSScriptRoot "venv\Scripts\python.exe"
+$CliPython = $VenvPython
+
+# Unified cross-OS CLI dispatch (up | doctor | connect)
+if ($Mode.ToLower() -in @("up", "doctor", "connect")) {
+    $modeL = $Mode.ToLower()
+    if ($modeL -eq "doctor" -and -not (Test-Path $CliPython)) {
+        $pyCmd = Get-Command python -ErrorAction SilentlyContinue
+        if ($pyCmd) { $CliPython = $pyCmd.Source }
+    }
+    if (-not (Test-Path $CliPython)) {
+        Write-Host "[*] Proxsynth virtual environment not detected. Running installer..." -ForegroundColor Cyan
+        & (Join-Path $PSScriptRoot "install.ps1")
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "[!] Installation failed. Aborting." -ForegroundColor Red
+            exit 1
+        }
+        $CliPython = $VenvPython
+    }
+    $cliArgs = @($modeL)
+    if ($modeL -eq "doctor") {
+        foreach ($a in $ExtraArgs) { $cliArgs += $a }
+    } elseif ($modeL -eq "up") {
+        if ($Port -gt 0) { $cliArgs += @("--port", [string]$Port) }
+        if ($ProxyPort -gt 0) { $cliArgs += @("--proxy-port", [string]$ProxyPort) }
+        if ($NoWorker) { $cliArgs += "--no-worker" }
+        if ($Reload) { $cliArgs += "--reload" }
+        foreach ($a in $ExtraArgs) { $cliArgs += $a }
+    } else {
+        # connect: pass harness + any extra flags through unchanged, plus typed options
+        foreach ($a in $ExtraArgs) { $cliArgs += $a }
+        if ($Transport -ne "") { $cliArgs += @("--transport", $Transport) }
+        if ($ToolMode -ne "") { $cliArgs += @("--mode", $ToolMode) }
+        if ($Project -ne "") { $cliArgs += @("--project", $Project) }
+        if ($Output -ne "") { $cliArgs += @("--output", $Output) }
+        if ($HostAddr -ne "") { $cliArgs += @("--host", $HostAddr) }
+        if ($Port -gt 0) { $cliArgs += @("--port", [string]$Port) }
+        if ($Install) { $cliArgs += "--install" }
+        elseif ($Print) { $cliArgs += "--print" }
+    }
+    & $CliPython (Join-Path $PSScriptRoot "proxsynth_cli.py") @cliArgs
+    exit $LASTEXITCODE
+}
 
 # If venv not found, auto-trigger installer
 if (-not (Test-Path $VenvPython)) {

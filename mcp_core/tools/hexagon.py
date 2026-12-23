@@ -311,7 +311,8 @@ async def proxsynth_autonomous_step(
         "auto", "step", "campaign", "autonomous_audit", "autopilot", "swarm",
         "status", "campaigns", "guidance", "engage", "engagement_status",
         "engagements", "agents", "resume", "cancel", "complete_task", "delegate",
-        "capabilities", "provision"
+        "capabilities", "provision", "recommend_capabilities", "catalog",
+        "custom_install", "install_tool"
     ] = "auto",
     targets: Optional[List[str]] = None,
     campaign_id: Optional[str] = None,
@@ -321,23 +322,79 @@ async def proxsynth_autonomous_step(
     concurrency: int = 4,
     max_pages: int = 25,
     max_depth: int = 2,
-    platform: Literal["auto", "web", "network", "ad", "mobile", "firmware", "ot"] = "auto"
+    platform: Literal["auto", "web", "api", "all", "network", "ad", "mobile", "firmware", "ot"] = "auto",
+    package_name: str = "",
+    source: str = "apt",
+    reason: str = "",
+    approval_id: Optional[str] = None,
 ) -> str:
     """Cognitive overseer: step, campaign, engage (sub-agent harness), swarm, status, agents, capabilities, resume/cancel; platform selects a domain pack."""
     try:
         clean_action = (action or "auto").strip().lower()
+        if clean_action in ("recommend_capabilities", "catalog"):
+            from backend.tool_catalog import recommend_capabilities
+            from backend.tool_provisioner import probe, get_capability_status
+            cards = recommend_capabilities(platform or "all")
+            merged_cards = []
+            for card in cards:
+                cid = card.get("capability_id") or ""
+                try:
+                    pr = probe(cid, project=project or "default")
+                except Exception as ex:
+                    pr = {"status": "missing", "binary": card.get("binary", ""), "version": "",
+                          "source": "", "reason": str(ex)}
+                item = dict(card)
+                item["status"] = pr.get("status", "missing")
+                item["binary"] = pr.get("binary", card.get("binary", ""))
+                item["version"] = pr.get("version", "")
+                item["source"] = pr.get("source", "")
+                if pr.get("reason"):
+                    item["reason"] = pr.get("reason")
+                merged_cards.append(item)
+            return _emit({
+                "status": "success",
+                "platform": platform or "auto",
+                "total": len(merged_cards),
+                "capabilities": merged_cards,
+                "cards": merged_cards,
+                "recorded": get_capability_status(project or "default")[-20:],
+            })
+        if clean_action in ("custom_install", "install_tool"):
+            from backend.tool_provisioner import request_or_execute_custom_install
+            payload = result if isinstance(result, dict) else {}
+            pkg = package_name or payload.get("package_name") or payload.get("package") or ""
+            src = payload.get("source") or source or "apt"
+            rsn = payload.get("reason") or reason or ""
+            appr = payload.get("approval_id") if payload.get("approval_id") is not None else approval_id
+            res = request_or_execute_custom_install(
+                project=project or "default",
+                package_name=pkg,
+                source=src,
+                reason=rsn,
+                approval_id=appr,
+            )
+            return _emit(res)
         if clean_action in ("capabilities", "provision"):
             from backend.tool_provisioner import ensure_capabilities, get_capability_status
             if clean_action == "provision":
                 res = ensure_capabilities(platform or "all", project=project or "default", campaign_id=campaign_id or "")
                 return _emit(res)
             from backend.tool_provisioner import probe
-            from backend.tool_catalog import capabilities_for_platform
+            from backend.tool_catalog import capabilities_for_platform, get_capability
             ids = capabilities_for_platform(platform or "all")
             statuses = {}
             for cid in ids:
                 r = probe(cid, project=project or "default")
-                statuses[cid] = {"status": r.get("status"), "binary": r.get("binary"), "version": r.get("version"), "source": r.get("source")}
+                spec = get_capability(cid) or {}
+                statuses[cid] = {
+                    "status": r.get("status"), "binary": r.get("binary"),
+                    "version": r.get("version"), "source": r.get("source"),
+                    "scope_types": list(spec.get("scope_types") or []),
+                    "noise_level": spec.get("noise_level", "low"),
+                    "requires_hitl": bool(spec.get("requires_hitl", False)),
+                    "proxy_aware": bool(spec.get("proxy_aware", False)),
+                    "use_when": spec.get("use_when", ""),
+                }
             return _emit({"platform": platform or "auto", "total": len(ids), "capabilities": statuses,
                           "recorded": get_capability_status(project or "default")[-20:]})
         if clean_action in ("engage", "engagement", "harness"):

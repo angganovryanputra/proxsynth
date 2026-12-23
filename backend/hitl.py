@@ -10,7 +10,7 @@ Approval matching is bound to a deterministic SHA-256 action fingerprint
 action (e.g. OT write to register 100) can never approve a different action
 (e.g. OT write to register 999). Approvals also expire after a short TTL
 (`PROXSYNTH_HITL_TTL_SECONDS`, default 600s) and sensitive state-changing
-actions (ot_write, modbus_write, ad_acl_write) are single-use: consuming an
+actions (ot_write, modbus_write, ad_acl_write, tool_install) are single-use: consuming an
 approval marks it CONSUMED so the next call requires fresh operator approval.
 """
 
@@ -26,7 +26,7 @@ from typing import Any, Dict, List, Optional
 from backend.database import SessionLocal, HitlApproval
 
 # Actions that change external state and must never reuse an approval.
-_SINGLE_USE_ACTIONS = {"ot_write", "modbus_write", "ad_acl_write"}
+_SINGLE_USE_ACTIONS = {"ot_write", "modbus_write", "ad_acl_write", "tool_install"}
 _DEFAULT_TTL_SECONDS = 600
 
 

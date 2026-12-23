@@ -1043,17 +1043,8 @@ async def run_pentest_command(
                             first_tok = os.path.basename(parts[1].strip("'\"")) if len(parts) > 1 else first_tok
                         if first_tok in ("nxc", "netexec"):
                             first_tok = "nxc"
-                        from backend.tool_catalog import CAPABILITIES
-                        known = {str(s.get("binary") or "").lower() for s in CAPABILITIES.values() if s.get("binary")}
-                        known |= {
-                            "smbclient", "smbmap", "enum4linux-ng", "showmount", "dig", "testssl.sh",
-                            "masscan", "ffuf", "gobuster", "nuclei", "sqlmap", "curl", "wget",
-                            "impacket-getnpusers", "impacket-getuserspns", "impacket-finddelegation",
-                            "impacket-secretsdump", "impacket-psexec", "certipy", "bloodhound-python",
-                            "apktool", "jadx", "aapt", "aapt2", "adb", "frida", "unsquashfs",
-                            "ubireader_extract_files", "binwalk", "checksec", "cve-bin-tool", "tshark",
-                            "tcpdump", "ldapsearch", "ldapmodify", "openssl",
-                        }
+                        from backend.tool_catalog import known_worker_binaries
+                        known = {b.lower() for b in known_worker_binaries()}
                         known.discard("python3")
                         use_worker = first_tok in known
                     if use_worker:
@@ -1075,16 +1066,23 @@ async def run_pentest_command(
                         break
             except Exception:
                 diag.exc("report#worker-provision")
-            wenv = {
-                "HTTP_PROXY": f"http://host.docker.internal:{proxy_port}",
-                "HTTPS_PROXY": f"http://host.docker.internal:{proxy_port}",
-                "http_proxy": f"http://host.docker.internal:{proxy_port}",
-                "https_proxy": f"http://host.docker.internal:{proxy_port}",
+            try:
+                wenv = worker_exec.build_web_proxy_env(proxy_port)
+            except Exception:
+                wenv = {
+                    "HTTP_PROXY": f"http://host.docker.internal:{proxy_port}",
+                    "HTTPS_PROXY": f"http://host.docker.internal:{proxy_port}",
+                    "http_proxy": f"http://host.docker.internal:{proxy_port}",
+                    "https_proxy": f"http://host.docker.internal:{proxy_port}",
+                    "NO_PROXY": "localhost,127.0.0.1,host.docker.internal",
+                    "no_proxy": "localhost,127.0.0.1,host.docker.internal",
+                }
+            wenv.update({
                 "PROXSYNTH_PROJECT": target_project,
                 "PROXSYNTH_AGENT_ID": target_agent,
                 "PROXSYNTH_PROXY_PORT": str(proxy_port),
                 "PATH": "/root/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-            }
+            })
             doc_cmd = ["docker", "exec", "-i", "-w", "/work"]
             for k, v in wenv.items():
                 doc_cmd += ["-e", f"{k}={v}"]

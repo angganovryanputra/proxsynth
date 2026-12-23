@@ -903,7 +903,8 @@ def analyze_apk(
     )
     tool = "mobile_static_offline"
     decompiled_files: Dict[str, str] = {}
-    if os.getenv("PROXSYNTH_LIVE") == "1":
+    from backend.worker_exec import is_live_mode
+    if is_live_mode(domain="mobile"):
         try:
             from backend.tool_provisioner import ensure
             from backend import worker_exec
@@ -1361,7 +1362,8 @@ def analyze_ipa(
         json.dumps(fixture or {}, sort_keys=True, default=str).encode("utf-8")
     )
     tool = "ios_plist_offline"
-    if os.getenv("PROXSYNTH_LIVE") == "1":
+    from backend.worker_exec import is_live_mode
+    if is_live_mode(domain="mobile"):
         try:
             from backend.tool_provisioner import ensure
             res = ensure("mob.ios_plist", project=proj)

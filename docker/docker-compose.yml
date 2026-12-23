@@ -23,9 +23,11 @@ services:
     command: ["sleep", "infinity"]
     volumes:
       # Host evidence dir (contains uploads, extracted firmware, worker staging)
-      - ../evidence:/work/evidence
+      - ${PROXSYNTH_EVIDENCE_HOST:-../evidence}:/work/evidence
       # Persist pipx venvs across container re-creation (apt packages are re-provisioned on demand)
-      - ./state/pipx:/root/.local
+      - ${PROXSYNTH_PIPX_STATE_HOST:-./state/pipx}:/root/.local
+      # Host Root CA (read-only) for proxy-aware containerized Web tools
+      - ${PROXSYNTH_CA_HOST:-../.proxsynth_ca}:/work/ca:ro
     environment:
       PROXSYNTH_TOOL_AUTOPROVISION: "1"
       PROXSYNTH_TOOL_OFFLINE: "0"

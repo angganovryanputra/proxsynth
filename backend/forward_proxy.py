@@ -58,9 +58,10 @@ def is_proxy_running() -> bool:
     return _is_proxy_running
 
 def get_ca_dir() -> str:
-    base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    ca_dir = os.path.join(base_dir, ".proxsynth_ca")
-    old_ca = os.path.join(base_dir, ".proxynth_ca")
+    from backend.paths import get_proxsynth_home
+    home = str(get_proxsynth_home(create=True))
+    ca_dir = os.path.join(home, ".proxsynth_ca")
+    old_ca = os.path.join(home, ".proxynth_ca")
     if not os.path.exists(ca_dir) and os.path.exists(old_ca):
         try:
             os.rename(old_ca, ca_dir)

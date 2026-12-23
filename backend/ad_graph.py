@@ -3000,7 +3000,8 @@ _AD_FIXTURE_DATA_KEYS = {
 
 
 def _ad_live_enabled() -> bool:
-    return os.getenv("PROXSYNTH_LIVE", "0").strip().lower() in ("1", "true", "yes", "on")
+    from backend.worker_exec import is_live_mode
+    return is_live_mode(domain="ad")
 
 
 # ---------------------------------------------------------------------------

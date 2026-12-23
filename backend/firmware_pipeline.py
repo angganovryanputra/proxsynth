@@ -69,7 +69,8 @@ def _clean_path(raw: Any) -> str:
 
 
 def _live_enabled() -> bool:
-    return os.getenv("PROXSYNTH_LIVE", "0").strip().lower() in ("1", "true", "yes", "on")
+    from backend.worker_exec import is_live_mode
+    return is_live_mode(domain="firmware")
 
 
 def _sha256_bytes(data: bytes) -> str:

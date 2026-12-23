@@ -12,13 +12,20 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from backend.database import SessionLocal, ToolCapability, AgentArtifact
-from backend.tool_catalog import CAPABILITIES, capabilities_for_platform, get_capability, list_capabilities
+from backend.tool_catalog import (
+    CAPABILITIES,
+    capabilities_for_platform,
+    get_capability,
+    list_capabilities,
+    known_worker_binaries,
+)
 
 _DEFAULT_CONTAINER = os.getenv("PROXSYNTH_KALI_CONTAINER", "proxsynth-kali-worker")
 _INSTALL_TIMEOUT = int(os.getenv("PROXSYNTH_TOOL_INSTALL_TIMEOUT", "300") or 300)
@@ -268,6 +275,278 @@ def _install_pipx(container: str, pipx_pkg: str) -> Dict[str, Any]:
         f"'export PATH=/root/.local/bin:$PATH; PIP_NO_INPUT=1 pipx install --force {pipx_pkg}'"
     )
     return _docker_exec(container, ["sh", "-lc", lock_cmd], timeout=_INSTALL_TIMEOUT)
+
+
+_PACKAGE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9.+\-]{0,63}$")
+_CUSTOM_INSTALL_SOURCES = ("apt", "pipx")
+
+
+def validate_package_name(package_name: Any) -> Tuple[bool, str]:
+    """Validates a custom package name against the strict allowlist-safe regex."""
+    if not isinstance(package_name, str) or not package_name:
+        return False, "package_name is required"
+    if package_name != package_name.strip():
+        return False, "package_name must not contain leading or trailing whitespace"
+    if not _PACKAGE_NAME_RE.fullmatch(package_name):
+        return False, (r"invalid package name: must match ^[a-z0-9][a-z0-9.+\-]{0,63}$ "
+                       "(no spaces, flags, URLs, path separators, or shell metacharacters)")
+    return True, ""
+
+
+def _catalog_capability_for_package(package_name: str, source: str) -> Optional[str]:
+    if get_capability(package_name):
+        return package_name
+    for cid, spec in CAPABILITIES.items():
+        if source == "apt" and str(spec.get("apt_pkg") or "") == package_name:
+            return cid
+        if source == "pipx" and str(spec.get("pipx_pkg") or "") == package_name:
+            return cid
+    for cid, spec in CAPABILITIES.items():
+        if package_name and package_name in (str(spec.get("apt_pkg") or ""), str(spec.get("pipx_pkg") or "")):
+            return cid
+    return None
+
+
+def _custom_install_details(source: str, package_name: str, container: str) -> Dict[str, str]:
+    return {"source": source, "package": package_name, "container": container}
+
+
+def _find_custom_install_approval(
+    project: str,
+    package_name: str,
+    source: str,
+    container: str,
+    approval_id: Optional[str] = None,
+    consume: bool = True,
+) -> Dict[str, Any]:
+    """Finds an operator-approved tool_install approval and optionally consumes it atomically."""
+    from backend import hitl
+    from backend.database import HitlApproval
+
+    details = _custom_install_details(source, package_name, container)
+    fp = hitl.action_fingerprint(project, "tool_install", package_name, details)
+    now = hitl._utcnow()
+    db = SessionLocal()
+    try:
+        q = db.query(HitlApproval).filter(
+            HitlApproval.project == project,
+            HitlApproval.action_type == "tool_install",
+            HitlApproval.target == package_name,
+        )
+        if approval_id:
+            row = q.filter(HitlApproval.request_id == approval_id).first()
+            rows = [row] if row else []
+        else:
+            rows = q.filter(HitlApproval.status.in_(["APPROVED", "DENIED"])).order_by(HitlApproval.id.desc()).all()
+        for row in rows:
+            if hitl._row_fingerprint(row) != fp:
+                continue
+            if hitl._is_expired(row, now):
+                if row.status == "APPROVED":
+                    row.status = "EXPIRED"
+                    db.commit()
+                continue
+            if row.status == "APPROVED":
+                consumed = False
+                if consume:
+                    row.status = "CONSUMED"
+                    row.consumed_at = now
+                    consumed = True
+                    try:
+                        from backend.audit_log import append_entry
+                        append_entry(
+                            project=project,
+                            actor_type="SYSTEM",
+                            actor_id="tool_provisioner",
+                            action="HITL_CONSUMED",
+                            resource_type="hitl_approval",
+                            resource_id=row.request_id,
+                            details={
+                                "action_type": "tool_install",
+                                "target": package_name,
+                                "action_fingerprint": fp,
+                                "package": package_name,
+                                "source": source,
+                                "container": container,
+                            },
+                            db=db,
+                        )
+                    except Exception:
+                        pass
+                    db.commit()
+                    db.refresh(row)
+                else:
+                    db.commit()
+                return {"approved": True, "request_id": row.request_id, "consumed": consumed,
+                        "single_use": True, "action_fingerprint": fp, "status": row.status}
+            if row.status == "DENIED":
+                db.commit()
+                return {"approved": False, "denied": True, "request_id": row.request_id,
+                        "action_fingerprint": fp}
+        db.commit()
+        return {"approved": False, "action_fingerprint": fp}
+    except Exception:
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        raise
+    finally:
+        db.close()
+
+
+def _record_custom_install_artifact(project: str, approval_id: str, package_name: str,
+                                    source: str, container: str, exit_code: int,
+                                    output: str, status: str) -> None:
+    try:
+        from backend.agent_runtime import add_artifact
+        add_artifact(
+            campaign_id=f"tool_install:{project}",
+            kind="tool_install",
+            project=project,
+            payload={
+                "approval_id": approval_id,
+                "package_name": package_name,
+                "package": package_name,
+                "source": source,
+                "container": container,
+                "exit_code": exit_code,
+                "status": status,
+                "output": (output or "")[:2000],
+            },
+        )
+    except Exception:
+        pass
+
+
+def _execute_custom_install(container: str, package_name: str, source: str) -> Dict[str, Any]:
+    """Executes a custom package install with argument-array docker exec (never sh -c)."""
+    env_flags = ["-e", "DEBIAN_FRONTEND=noninteractive"]
+    if source == "apt":
+        # Refresh package indexes under the shared apt lock, then install from an argv array.
+        update_cmd = ["docker", "exec"] + env_flags + [
+            container, "flock", "/tmp/proxsynth-apt.lock", "apt-get", "update", "-qq",
+        ]
+        upd = _run(update_cmd, timeout=_INSTALL_TIMEOUT)
+        install_cmd = ["docker", "exec"] + env_flags + [
+            container, "flock", "/tmp/proxsynth-apt.lock", "apt-get", "install",
+            "-y", "--no-install-recommends", "--", package_name,
+        ]
+        res = _run(install_cmd, timeout=_INSTALL_TIMEOUT)
+        res["update_returncode"] = upd.get("returncode")
+        return res
+    # pipx: ensure a fresh stock Kali container has python3/pipx before installing.
+    _bootstrap_container(container)
+    pipx_cmd = ["docker", "exec", "-e",
+                "PATH=/root/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+                container, "pipx", "install", "--", package_name]
+    return _run(pipx_cmd, timeout=_INSTALL_TIMEOUT)
+
+
+def request_or_execute_custom_install(
+    project: str = "default",
+    package_name: str = "",
+    source: str = "apt",
+    reason: str = "",
+    approval_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Tier-2 custom package install: allowlisted capabilities auto-provision (Tier 1);
+    any non-catalog package fails closed behind single-use human HITL approval.
+    """
+    def _invalid(code: str, message: str) -> Dict[str, Any]:
+        return {"status": "error", "error": code, "reason": code, "message": message}
+
+    ok, msg = validate_package_name(package_name)
+    if not ok:
+        return _invalid("INVALID_PACKAGE_NAME", msg)
+    src = (source or "apt").strip().lower()
+    if src not in _CUSTOM_INSTALL_SOURCES:
+        return _invalid("INVALID_SOURCE", f"source must be one of {list(_CUSTOM_INSTALL_SOURCES)}")
+    proj = _norm_project(project)
+
+    # Tier 1: package already maps to an allowlisted CAPABILITIES entry.
+    catalog_cid = _catalog_capability_for_package(package_name, src)
+    if catalog_cid:
+        res = dict(ensure(catalog_cid, project=proj) or {})
+        res["tier"] = "catalog"
+        res["capability_id"] = catalog_cid
+        res["package"] = package_name
+        res["source"] = src
+        return res
+
+    # Tier 2: custom package requires serialized, fingerprint-bound human approval.
+    cname = _container()
+    details = _custom_install_details(src, package_name, cname)
+    from backend import hitl
+    prov = _provider()
+    consume = (prov != "mock")
+    approval = _find_custom_install_approval(
+        proj, package_name, src, cname, approval_id=approval_id, consume=consume,
+    )
+    fp = approval.get("action_fingerprint") or hitl.action_fingerprint(
+        proj, "tool_install", package_name, details,
+    )
+    if not approval.get("approved"):
+        if approval.get("denied"):
+            return {
+                "status": "DENIED",
+                "reason": "OPERATOR_DENIED",
+                "approval_id": approval.get("request_id", ""),
+                "package": package_name,
+                "source": src,
+                "action_fingerprint": fp,
+                "message": "Prior operator decision was DENIED; a fresh approval is required.",
+            }
+        pend = hitl.request_approval(
+            proj, "tool_install", package_name, details,
+            risk_level="HIGH", requested_by="agent",
+        )
+        return {
+            "status": "PENDING_HITL",
+            "approval_id": pend.get("request_id", ""),
+            "package": package_name,
+            "source": src,
+            "container": cname,
+            "action_fingerprint": fp,
+            "reason": reason or "",
+            "message": (f"Custom package install '{package_name}' ({src}) requires explicit "
+                        "operator approval before execution."),
+            "approval": pend,
+        }
+
+    approval_request_id = approval.get("request_id", "")
+    if prov == "mock":
+        return {
+            "status": "APPROVED",
+            "provider": "mock",
+            "tier": "custom_hitl",
+            "approval_id": approval_request_id,
+            "package": package_name,
+            "source": src,
+            "container": cname,
+            "message": "Mock provider: custom install approved (simulated, not executed).",
+        }
+
+    if not approval_request_id:
+        return _invalid("APPROVAL_MISSING", "Approved tool_install request id missing")
+
+    exec_res = _execute_custom_install(cname, package_name, src)
+    exit_code = int(exec_res.get("returncode", 1) or 0)
+    output = ((exec_res.get("stdout") or "") + "\n" + (exec_res.get("stderr") or "")).strip()
+    status = "INSTALLED" if exit_code == 0 else "FAILED"
+    _record_custom_install_artifact(proj, approval_request_id, package_name, src, cname,
+                                    exit_code, output, status)
+    return {
+        "status": status,
+        "tier": "custom_hitl",
+        "approval_id": approval_request_id,
+        "package": package_name,
+        "source": src,
+        "container": cname,
+        "exit_code": exit_code,
+        "output": output[:4000],
+        "installed": exit_code == 0,
+    }
 
 
 def ensure(

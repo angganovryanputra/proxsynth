@@ -890,7 +890,8 @@ def _env_flag(name: str) -> bool:
 
 
 def _network_live_enabled() -> bool:
-    return _env_flag("PROXSYNTH_LIVE") or _env_flag("PROXSYNTH_NETWORK_LIVE")
+    from backend.worker_exec import is_live_mode
+    return is_live_mode(domain="network")
 
 
 def _ensure_tool_capability(capability_id: str, project: str) -> Optional[Dict[str, Any]]:
@@ -1794,7 +1795,7 @@ async def execute_role(
         if not xml_text and isinstance(inputs.get("fixture"), str):
             xml_text = inputs.get("fixture")
         entries = parse_nmap_xml(xml_text or "")
-        if not xml_text and not entries and os.getenv("PROXSYNTH_LIVE", "0").strip().lower() in ("1", "true", "yes", "on"):
+        if not xml_text and not entries and _network_live_enabled():
             # Live tool-first discovery: run nmap inside the Kali worker (or locally if provider=local).
             target = str(inputs.get("host") or inputs.get("target") or (inputs.get("fixture") or {}).get("host") or "").strip()
             if target:
