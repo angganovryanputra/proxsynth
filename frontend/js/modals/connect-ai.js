@@ -46,6 +46,7 @@
   function normalizeInfo(info) {
     info = info || {};
     var httpUrl = String(info.http_url || defaultMcpUrl());
+    var workerMode = info.worker_mode ? String(info.worker_mode) : (info.worker_live ? "docker" : "web_only");
     return {
       tool_mode: String(info.tool_mode || "hexagon"),
       tool_count: Number(info.tool_count || 0),
@@ -53,9 +54,41 @@
       http_url: httpUrl,
       sse_url: String(info.sse_url || defaultSseUrl()),
       auth_required: !!info.auth_required,
-      worker_live: !!info.worker_live,
+      worker_live: !!info.worker_live || workerMode === "docker" || workerMode === "native_local",
+      worker_mode: workerMode,
+      native_os_id: String(info.native_os_id || ""),
+      native_pentest_os: !!info.native_pentest_os || workerMode === "native_local",
       raw: info,
     };
+  }
+
+  function capitalizeWord(value) {
+    var s = String(value || "");
+    if (!s) return "";
+    return s.charAt(0).toUpperCase() + s.slice(1);
+  }
+
+  function workerModeLabel(data) {
+    if (data && data.worker_mode === "native_local") {
+      var localLabel = data.native_os_id ? capitalizeWord(data.native_os_id) : "Kali";
+      return "Native " + localLabel; /* e.g. Native Kali (Zero-Docker) */
+    }
+    if (data && (data.worker_mode === "docker" || data.worker_live)) return "Worker Online";
+    return "Web-Only";
+  }
+
+  function workerModeDescription(data) {
+    if (data && data.worker_mode === "native_local") {
+      return "Native Kali host mode: local security tools active (Docker not required)";
+    }
+    if (data && data.worker_mode === "docker") {
+      return "Kali worker container is running (auto-live mode enabled)";
+    }
+    return "Web-only mode: Kali worker offline (in-process fallback available)";
+  }
+
+  function workerModeIsOnline(data) {
+    return !!(data && (data.worker_mode === "native_local" || data.worker_mode === "docker" || data.worker_live));
   }
 
   function buildConfig(harnessId, info) {
@@ -148,7 +181,7 @@
     grid.appendChild(infoCard("MCP SSE URL", data.sse_url));
     grid.appendChild(infoCard("Tool Mode", data.tool_mode, false));
     grid.appendChild(infoCard("Tool Count", String(data.tool_count), false));
-    grid.appendChild(infoCard("Kali Worker", data.worker_live ? "Online" : "Web-Only", false));
+    grid.appendChild(infoCard("Kali Worker", workerModeLabel(data), false));
     grid.appendChild(infoCard("Auth Required", data.auth_required ? "Yes (API key header)" : "No", false));
     body.appendChild(grid);
 
@@ -205,13 +238,15 @@
     var pill = document.getElementById("workerStatusPill");
     if (!pill) return;
     var data = normalizeInfo(info || state.info);
-    pill.classList.toggle("is-online", !!data.worker_live);
+    var online = workerModeIsOnline(data);
+    var label = workerModeLabel(data);
+    var description = workerModeDescription(data);
+    pill.classList.toggle("is-online", online);
     var txt = document.getElementById("workerStatusText");
-    if (txt) txt.textContent = data.worker_live ? "Worker Online" : "Web-Only";
-    pill.title = data.worker_live
-      ? "Kali worker container is running (auto-live mode enabled)"
-      : "Web-only mode: Kali worker offline (in-process fallback available)";
-    pill.setAttribute("aria-label", "Kali Worker status: " + (data.worker_live ? "Online" : "Web-Only mode"));
+    if (txt) txt.textContent = label;
+    pill.title = description;
+    pill.setAttribute("title", description);
+    pill.setAttribute("aria-label", "Kali Worker status: " + label + " - " + description);
   }
 
   function fetchInfo(showLoading) {
@@ -298,5 +333,7 @@
     cliTemplate: CLI_COMMAND_TEMPLATE,
     wslTip: wslTip,
     normalizeInfo: normalizeInfo,
+    workerModeLabel: workerModeLabel,
+    workerModeDescription: workerModeDescription,
   };
 })();

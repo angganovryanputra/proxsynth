@@ -88,7 +88,18 @@ def _container_running_direct() -> bool:
 
 
 def _ensure_worker(no_worker: bool = False) -> dict:
-    info = {"status": "OFFLINE", "note": "", "docker_cli": _docker_cli_available(), "daemon": False}
+    info = {"status": "OFFLINE", "note": "", "docker_cli": _docker_cli_available(), "daemon": False,
+            "worker_mode": "web_only", "native_os_id": ""}
+    native, native_id = _native_pentest_info()
+    explicit_provider = (os.getenv("PROXSYNTH_TOOL_PROVIDER", "") or "").strip().lower()
+    if native and explicit_provider != "docker":
+        label = native_id.capitalize() if native_id else "Kali"
+        info["status"] = "NATIVE_LOCAL"
+        info["worker_mode"] = "native_local"
+        info["native_os_id"] = native_id
+        info["note"] = (f"Native {label} (Zero-Docker) live mode - local host tools active; "
+                        "set PROXSYNTH_TOOL_PROVIDER=docker to use Docker isolation.")
+        return info
     if no_worker:
         info["note"] = "skipped via --no-worker (web-only mode)"
         return info
@@ -190,6 +201,17 @@ def _extract_version() -> str:
         return "unknown"
 
 
+def _native_pentest_info():
+    try:
+        from backend.worker_exec import is_native_pentest_os, detect_native_pentest_os
+        native = bool(is_native_pentest_os())
+        info = detect_native_pentest_os() or {}
+        native_id = str(info.get("native_os_id") or "")
+        return native, native_id
+    except Exception:
+        return False, ""
+
+
 def run_up(args) -> int:
     port = int(args.port or 8000)
     proxy_port = int(args.proxy_port or 8088)
@@ -244,6 +266,10 @@ def _check(status: str, message: str, hint: str = "") -> dict:
 
 def collect_doctor_report() -> dict:
     checks = {}
+    native_pentest, native_os_id = _native_pentest_info()
+    explicit_provider = (os.getenv("PROXSYNTH_TOOL_PROVIDER", "") or "").strip().lower()
+    native_local_mode = bool(native_pentest and explicit_provider != "mock" and explicit_provider != "docker")
+    worker_mode = "native_local" if native_local_mode else ("mock" if explicit_provider == "mock" else "web_only")
 
     # Python & venv
     pyver = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
@@ -313,57 +339,75 @@ def collect_doctor_report() -> dict:
         checks["ports"] = _check("WARN", f"Ports free (:{dash_port}, :{proxy_port}) - Proxsynth is not running",
                                  "Start with `proxsynth up`")
 
-    # Docker CLI / daemon
-    docker_cli = _docker_cli_available()
-    checks["docker_cli"] = _check("PASS" if docker_cli else "WARN",
-                                  "Docker CLI found" if docker_cli else "Docker CLI not found in PATH",
-                                  "" if docker_cli else "Install Docker Desktop (Windows/macOS) or Docker Engine + compose plugin (Linux/WSL)")
-    docker_daemon = _docker_daemon_ok() if docker_cli else False
-    if docker_cli and docker_daemon:
-        checks["docker_daemon"] = _check("PASS", "Docker daemon reachable")
-    else:
-        checks["docker_daemon"] = _check("WARN", "Docker daemon not reachable" if docker_cli else "Docker daemon unavailable (CLI missing)",
-                                         "Start Docker Desktop / `sudo systemctl start docker`")
-
-    # Worker container + /work/evidence mount
-    worker_running = _container_running_direct() if docker_daemon else False
+    # Docker CLI / daemon and Worker container (native Kali Zero-Docker aware)
     cname = os.getenv("PROXSYNTH_KALI_CONTAINER", "proxsynth-kali-worker") or "proxsynth-kali-worker"
-    if worker_running:
-        checks["worker"] = _check("PASS", f"Kali worker container '{cname}' is RUNNING")
-        mount_ok = False
-        mount_msg = "Unable to inspect worker mounts"
-        try:
-            res = subprocess.run(
-                ["docker", "inspect", "-f", "{{range .Mounts}}{{.Source}}:{{.Destination}} {{end}}", cname],
-                capture_output=True, text=True, timeout=5, cwd=REPO_DIR,
-            )
-            mounts = (res.stdout or "").strip()
-            if res.returncode == 0 and "/work/evidence" in mounts:
-                mount_ok = True
-                mount_msg = "Worker /work/evidence mount verified"
-            elif res.returncode == 0:
-                mount_msg = f"Worker running but /work/evidence mount not found (mounts: {mounts or 'none'})"
-        except Exception as ex:
-            mount_msg = f"Worker mount inspection failed: {ex}"
-        checks["worker_mount"] = _check("PASS" if mount_ok else "WARN", mount_msg,
-                                        "" if mount_ok else "Recreate worker with `docker compose -f docker/docker-compose.yml up -d`")
+    if native_local_mode:
+        native_label = native_os_id.capitalize() if native_os_id else "Kali"
+        checks["docker_cli"] = _check("PASS", "Docker not required (Native %s host mode)" % native_label)
+        checks["docker_daemon"] = _check("PASS", "Docker daemon not required (Native %s host mode)" % native_label)
+        checks["worker"] = _check(
+            "PASS",
+            f"Native {native_label} host detected \u2014 local tools active (Docker not required)",
+        )
+        checks["worker_mount"] = _check("PASS", "Native host mode: /work/evidence container mount not required")
+        checks["live_mode"] = _check(
+            "PASS",
+            "is_live_mode() = ENABLED (Native %s local tools active; Docker not required)" % native_label,
+        )
+        worker_mode = "native_local"
+        docker_cli = False
+        docker_daemon = False
     else:
-        checks["worker"] = _check("WARN", f"Kali worker container '{cname}' not running",
-                                  "Run `proxsynth up` (auto-starts worker when Docker is available)")
-        checks["worker_mount"] = _check("WARN", "Worker not running; /work/evidence mount unverified",
-                                        "Start worker with docker compose -f docker/docker-compose.yml up -d")
+        docker_cli = _docker_cli_available()
+        checks["docker_cli"] = _check("PASS" if docker_cli else "WARN",
+                                      "Docker CLI found" if docker_cli else "Docker CLI not found in PATH",
+                                      "" if docker_cli else "Install Docker Desktop (Windows/macOS) or Docker Engine + compose plugin (Linux/WSL)")
+        docker_daemon = _docker_daemon_ok() if docker_cli else False
+        if docker_cli and docker_daemon:
+            checks["docker_daemon"] = _check("PASS", "Docker daemon reachable")
+        else:
+            checks["docker_daemon"] = _check("WARN", "Docker daemon not reachable" if docker_cli else "Docker daemon unavailable (CLI missing)",
+                                             "Start Docker Desktop / `sudo systemctl start docker`")
 
-    # Effective live mode
-    try:
-        from backend.worker_exec import is_live_mode
-        live = bool(is_live_mode())
-    except Exception:
-        live = False
-    checks["live_mode"] = _check(
-        "PASS" if live else "WARN",
-        f"is_live_mode() = {'ENABLED' if live else 'DISABLED'} (auto-live activates when worker runs; disabled under unit tests/mock)",
-        "" if live else "Start the Kali worker or set PROXSYNTH_LIVE=1 for explicit live mode",
-    )
+        worker_running = _container_running_direct() if docker_daemon else False
+        if worker_running:
+            checks["worker"] = _check("PASS", f"Kali worker container '{cname}' is RUNNING")
+            mount_ok = False
+            mount_msg = "Unable to inspect worker mounts"
+            try:
+                res = subprocess.run(
+                    ["docker", "inspect", "-f", "{{range .Mounts}}{{.Source}}:{{.Destination}} {{end}}", cname],
+                    capture_output=True, text=True, timeout=5, cwd=REPO_DIR,
+                )
+                mounts = (res.stdout or "").strip()
+                if res.returncode == 0 and "/work/evidence" in mounts:
+                    mount_ok = True
+                    mount_msg = "Worker /work/evidence mount verified"
+                elif res.returncode == 0:
+                    mount_msg = f"Worker running but /work/evidence mount not found (mounts: {mounts or 'none'})"
+            except Exception as ex:
+                mount_msg = f"Worker mount inspection failed: {ex}"
+            checks["worker_mount"] = _check("PASS" if mount_ok else "WARN", mount_msg,
+                                            "" if mount_ok else "Recreate worker with `docker compose -f docker/docker-compose.yml up -d`")
+            worker_mode = "mock" if explicit_provider == "mock" else "docker"
+        else:
+            checks["worker"] = _check("WARN", f"Kali worker container '{cname}' not running",
+                                      "Run `proxsynth up` (auto-starts worker when Docker is available)")
+            checks["worker_mount"] = _check("WARN", "Worker not running; /work/evidence mount unverified",
+                                            "Start worker with docker compose -f docker/docker-compose.yml up -d")
+            worker_mode = "mock" if explicit_provider == "mock" else "web_only"
+
+        # Effective live mode
+        try:
+            from backend.worker_exec import is_live_mode
+            live = bool(is_live_mode())
+        except Exception:
+            live = False
+        checks["live_mode"] = _check(
+            "PASS" if live else "WARN",
+            f"is_live_mode() = {'ENABLED' if live else 'DISABLED'} (auto-live activates when worker runs; disabled under unit tests/mock)",
+            "" if live else "Start the Kali worker or set PROXSYNTH_LIVE=1 for explicit live mode",
+        )
 
     # Optional ADB server reachability
     adb_env = os.getenv("ADB_SERVER_SOCKET", "").strip()
@@ -404,10 +448,14 @@ def collect_doctor_report() -> dict:
     # Aliases for ergonomic consumption
     checks["database"] = checks["sqlite"]
     checks["ca"] = checks["root_ca"]
-    docker_combined = "PASS" if (docker_cli and docker_daemon) else "WARN"
-    checks["docker"] = _check(docker_combined,
-                              "Docker CLI + daemon ready" if docker_combined == "PASS" else "Docker unavailable (web-only mode possible)",
-                              "" if docker_combined == "PASS" else "Install/start Docker for Kali worker domains")
+    if native_local_mode:
+        docker_combined = "PASS"
+        checks["docker"] = _check("PASS", "Docker not required (Native %s Zero-Docker live mode)" % (native_os_id.capitalize() if native_os_id else "Kali"))
+    else:
+        docker_combined = "PASS" if (docker_cli and docker_daemon) else "WARN"
+        checks["docker"] = _check(docker_combined,
+                                  "Docker CLI + daemon ready" if docker_combined == "PASS" else "Docker unavailable (web-only mode possible)",
+                                  "" if docker_combined == "PASS" else "Install/start Docker for Kali worker domains")
 
     core_names = ["python", "venv", "sqlite", "root_ca", "ports", "docker_cli", "docker_daemon",
                   "worker", "worker_mount", "live_mode", "adb", "mcp_info"]
@@ -421,6 +469,9 @@ def collect_doctor_report() -> dict:
         "home": runtime_paths["home"],
         "paths": runtime_paths,
         "python": {"version": pyver, "executable": sys.executable, "venv_python": detected_py},
+        "native_pentest_os": bool(native_pentest),
+        "native_os_id": str(native_os_id or ""),
+        "worker_mode": worker_mode,
         "ok": counts["FAIL"] == 0,
         "summary": counts,
         "checks": checks,

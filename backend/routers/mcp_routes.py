@@ -34,11 +34,22 @@ def get_mcp_info_endpoint():
     except Exception:
         pass
     worker_live = False
+    worker_mode = "web_only"
+    native_os_id = ""
+    native_pentest_os = False
     try:
-        from backend.worker_exec import is_live_mode
-        worker_live = bool(is_live_mode())
+        from backend.worker_exec import status as _worker_status
+        wst = _worker_status() or {}
+        worker_mode = str(wst.get("worker_mode") or "web_only")
+        native_os_id = str(wst.get("native_os_id") or "")
+        native_pentest_os = bool(wst.get("native_pentest_os"))
+        worker_live = worker_mode in ("docker", "native_local")
     except Exception:
-        worker_live = False
+        try:
+            from backend.worker_exec import is_live_mode
+            worker_live = bool(is_live_mode())
+        except Exception:
+            worker_live = False
     port = mcp_port()
     return {
         "status": "success",
@@ -49,6 +60,9 @@ def get_mcp_info_endpoint():
         "sse_url": f"http://127.0.0.1:{port}/mcp/sse",
         "auth_required": auth_required,
         "worker_live": worker_live,
+        "worker_mode": worker_mode,
+        "native_os_id": native_os_id,
+        "native_pentest_os": native_pentest_os,
     }
 
 

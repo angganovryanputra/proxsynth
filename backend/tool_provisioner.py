@@ -110,6 +110,14 @@ def _run(cmd: List[str], timeout: int = 30) -> Dict[str, Any]:
         return {"returncode": 127, "stdout": "", "stderr": str(ex)}
 
 
+def _native_pentest_host() -> bool:
+    try:
+        from backend.worker_exec import is_native_pentest_os
+        return bool(is_native_pentest_os())
+    except Exception:
+        return False
+
+
 def _docker_exec(container: str, argv: List[str], timeout: int = 30) -> Dict[str, Any]:
     return _run(["docker", "exec", container] + argv, timeout=timeout)
 
@@ -419,8 +427,41 @@ def _record_custom_install_artifact(project: str, approval_id: str, package_name
         pass
 
 
-def _execute_custom_install(container: str, package_name: str, source: str) -> Dict[str, Any]:
-    """Executes a custom package install with argument-array docker exec (never sh -c)."""
+def _execute_custom_install(container: str, package_name: str, source: str,
+                            provider: Optional[str] = None) -> Dict[str, Any]:
+    """Executes a custom install with argument-array execution (never raw sh -c).
+
+    Docker mode runs inside the worker via ``docker exec``. Native local mode
+    never invokes sudo: non-root apt installs are refused with an actionable
+    hint; pipx runs in user space via the host binary.
+    """
+    prov = (provider or "docker").strip().lower()
+    if prov == "local":
+        if source == "apt":
+            geteuid = getattr(os, "geteuid", None)
+            is_root = bool(callable(geteuid) and geteuid() == 0)
+            if not is_root:
+                hint = f"sudo apt update && sudo apt install -y {package_name}"
+                return {
+                    "returncode": 126, "stdout": "",
+                    "stderr": "Refusing to run apt-get/sudo as non-root on native host",
+                    "refused": "REFUSED_NON_ROOT", "hint": hint,
+                }
+            upd = _run(["flock", "/tmp/proxsynth-apt.lock", "apt-get", "update", "-qq"],
+                       timeout=_INSTALL_TIMEOUT)
+            res = _run(["flock", "/tmp/proxsynth-apt.lock", "apt-get", "install",
+                        "-y", "--no-install-recommends", "--", package_name],
+                       timeout=_INSTALL_TIMEOUT)
+            res["update_returncode"] = upd.get("returncode")
+            return res
+        pipx_path = shutil.which("pipx")
+        if not pipx_path:
+            return {
+                "returncode": 127, "stdout": "", "stderr": "pipx not found on native host",
+                "refused": "PIPX_MISSING",
+                "hint": "Install pipx in user space, then run: pipx install " + package_name,
+            }
+        return _run([pipx_path, "install", "--", package_name], timeout=_INSTALL_TIMEOUT)
     env_flags = ["-e", "DEBIAN_FRONTEND=noninteractive"]
     if source == "apt":
         # Refresh package indexes under the shared apt lock, then install from an argv array.
@@ -441,7 +482,6 @@ def _execute_custom_install(container: str, package_name: str, source: str) -> D
                 "PATH=/root/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
                 container, "pipx", "install", "--", package_name]
     return _run(pipx_cmd, timeout=_INSTALL_TIMEOUT)
-
 
 def request_or_execute_custom_install(
     project: str = "default",
@@ -530,13 +570,12 @@ def request_or_execute_custom_install(
     if not approval_request_id:
         return _invalid("APPROVAL_MISSING", "Approved tool_install request id missing")
 
-    exec_res = _execute_custom_install(cname, package_name, src)
+    exec_res = _execute_custom_install(cname, package_name, src, provider=prov)
     exit_code = int(exec_res.get("returncode", 1) or 0)
     output = ((exec_res.get("stdout") or "") + "\n" + (exec_res.get("stderr") or "")).strip()
-    status = "INSTALLED" if exit_code == 0 else "FAILED"
-    _record_custom_install_artifact(proj, approval_request_id, package_name, src, cname,
-                                    exit_code, output, status)
-    return {
+    refused = exec_res.get("refused")
+    status = "INSTALLED" if exit_code == 0 else ("FAILED")
+    result = {
         "status": status,
         "tier": "custom_hitl",
         "approval_id": approval_request_id,
@@ -547,6 +586,19 @@ def request_or_execute_custom_install(
         "output": output[:4000],
         "installed": exit_code == 0,
     }
+    if refused:
+        hint = exec_res.get("hint", "")
+        result.update({
+            "status": refused,
+            "reason": refused,
+            "error": refused,
+            "hint": hint,
+            "message": (f"Custom install '{package_name}' ({src}) was refused in native local mode. "
+                        + (hint or "Run it manually with appropriate privileges.")),
+        })
+    _record_custom_install_artifact(proj, approval_request_id, package_name, src, cname,
+                                    exit_code, output, result["status"])
+    return result
 
 
 def ensure(
@@ -606,6 +658,48 @@ def ensure(
                 _persist_cap(proj, capability_id, spec, "installed", source, res2.get("version", ""), res2.get("path", ""))
                 res2["status"] = "installed"
                 return res2
+
+    if prov == "local" and _native_pentest_host():
+        # Least-privilege native host mode: never invoke sudo/apt-get silently.
+        pipx_path = shutil.which("pipx")
+        auto_enabled = (allow_install and (os.getenv("PROXSYNTH_TOOL_AUTOPROVISION", "").strip().lower() in ("1", "true", "yes", "on")))
+        if spec.get("pipx_pkg") and auto_enabled and not offline and pipx_path:
+            ires = _run([pipx_path, "install", "--", spec["pipx_pkg"]], timeout=_INSTALL_TIMEOUT)
+            if ires.get("returncode") == 0:
+                _PROBE_CACHE.pop(capability_id, None)
+                res2 = probe(capability_id, project=proj, provider="local")
+                if res2.get("status") == "ready":
+                    res2["source"] = "pipx"
+                    _persist_cap(proj, capability_id, spec, "installed", "pipx",
+                                 res2.get("version", ""), res2.get("path", ""))
+                    res2["status"] = "installed"
+                    return res2
+        apt_pkg = str(spec.get("apt_pkg") or "").strip()
+        if apt_pkg:
+            hint = f"sudo apt update && sudo apt install -y {apt_pkg}"
+            _persist_cap(proj, capability_id, spec, "missing", "")
+            return {
+                "capability_id": capability_id,
+                "status": "missing",
+                "binary": spec.get("binary", ""),
+                "version": "", "path": "", "source": "native_local",
+                "reason": "MISSING_HOST_PKG",
+                "hint": hint,
+                "message": f"Missing native package '{apt_pkg}'. Install manually: {hint}",
+            }
+        if spec.get("pipx_pkg"):
+            pkg = str(spec.get("pipx_pkg") or "")
+            hint = f"pipx install {pkg}"
+            _persist_cap(proj, capability_id, spec, "missing", "")
+            return {
+                "capability_id": capability_id,
+                "status": "missing",
+                "binary": spec.get("binary", ""),
+                "version": "", "path": "", "source": "native_local",
+                "reason": "MISSING_HOST_PKG",
+                "hint": hint,
+                "message": f"Missing native pipx tool '{pkg}'. Install manually: {hint}",
+            }
 
     if spec.get("fallback_py"):
         _persist_cap(proj, capability_id, spec, "fallback", "fallback")

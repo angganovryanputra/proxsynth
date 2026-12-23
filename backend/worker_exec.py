@@ -78,6 +78,107 @@ def container_running(name: Optional[str] = None) -> bool:
 _TRUTHY_ENV = {"1", "true", "yes", "on"}
 _FALSY_ENV = {"0", "false", "no", "off"}
 
+_NATIVE_PENTEST_IDS = {"kali", "parrot", "blackarch"}
+_native_os_cache: Optional[Dict[str, Any]] = None
+
+
+def clear_native_os_cache() -> None:
+    """Clears cached native-OS detection (for deterministic tests / host changes)."""
+    global _native_os_cache
+    _native_os_cache = None
+
+
+def _read_os_release_text() -> str:
+    for candidate in ("/etc/os-release", "/usr/lib/os-release"):
+        try:
+            with open(candidate, "r", encoding="utf-8", errors="replace") as fh:
+                return fh.read()
+        except Exception:
+            continue
+    return ""
+
+
+def _parse_os_release(text: str) -> Dict[str, Any]:
+    fields: Dict[str, str] = {}
+    for raw_line in (text or "").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        key = key.strip().upper()
+        val = val.strip().strip('"').strip("'")
+        fields[key] = val
+    os_id = (fields.get("ID") or "").strip().lower()
+    id_like_tokens = [t.strip().lower() for t in (fields.get("ID_LIKE") or "").split() if t.strip()]
+    pretty = fields.get("PRETTY_NAME") or ""
+    return {"id": os_id, "id_like": id_like_tokens, "pretty_name": pretty}
+
+
+def _native_result(is_native: bool, os_id: str, id_like: Optional[List[str]] = None,
+                   pretty_name: str = "", source: str = "os-release") -> Dict[str, Any]:
+    matched_id = ""
+    if is_native:
+        if os_id in _NATIVE_PENTEST_IDS:
+            matched_id = os_id
+        else:
+            for tok in (id_like or []):
+                if tok in _NATIVE_PENTEST_IDS:
+                    matched_id = tok
+                    break
+        if not matched_id:
+            matched_id = os_id or "kali"
+    return {
+        "is_native_pentest_os": bool(is_native),
+        "native_pentest_os": bool(is_native),
+        "id": os_id or "",
+        "os_id": os_id or "",
+        "native_os_id": matched_id,
+        "id_like": list(id_like or []),
+        "pretty_name": pretty_name or "",
+        "source": source,
+    }
+
+
+def detect_native_pentest_os() -> Dict[str, Any]:
+    """Detects WSL Kali / Kali VM / Bare-Metal Kali, Parrot or BlackArch hosts.
+
+    Returns a structured, JSON-safe dict. Explicit override for tests/force:
+    ``PROXSYNTH_NATIVE_OS_OVERRIDE=kali|parrot|blackarch|0|false``.
+    """
+    global _native_os_cache
+    override = (os.getenv("PROXSYNTH_NATIVE_OS_OVERRIDE", "") or "").strip().lower()
+    if override:
+        if override in _FALSY_ENV:
+            return _native_result(False, "", [], "native override disabled", source="env")
+        if override in _TRUTHY_ENV:
+            return _native_result(True, "kali", [], "Kali Linux (override)", source="env")
+        tokens = [t for t in override.replace(",", " ").split() if t]
+        matched = next((t for t in tokens if t in _NATIVE_PENTEST_IDS), "")
+        if matched:
+            return _native_result(True, matched, [matched], f"{matched} (override)", source="env")
+        return _native_result(False, override, tokens, "", source="env")
+    if _native_os_cache is not None:
+        return dict(_native_os_cache)
+    if not sys.platform.startswith("linux"):
+        res = _native_result(False, "", [], "", source="non-linux")
+        _native_os_cache = res
+        return dict(res)
+    parsed = _parse_os_release(_read_os_release_text())
+    os_id = parsed.get("id", "")
+    id_like = parsed.get("id_like", [])
+    pretty = parsed.get("pretty_name", "")
+    is_native = (os_id in _NATIVE_PENTEST_IDS) or any(tok in _NATIVE_PENTEST_IDS for tok in id_like)
+    res = _native_result(is_native, os_id, id_like, pretty)
+    _native_os_cache = res
+    return dict(res)
+
+
+def is_native_pentest_os() -> bool:
+    try:
+        return bool(detect_native_pentest_os().get("is_native_pentest_os"))
+    except Exception:
+        return False
+
 
 def is_live_mode(domain: Optional[str] = None) -> bool:
     """Centralized live-execution decision with deterministic test guards.
@@ -109,15 +210,28 @@ def is_live_mode(domain: Optional[str] = None) -> bool:
             or "pytest" in sys.modules
             or os.getenv("PROXSYNTH_TESTING", "").strip() == "1"):
         return False
-    return bool(container_running())
+    if container_running():
+        return True
+    try:
+        return bool(resolve_provider() == "local" and is_native_pentest_os())
+    except Exception:
+        return False
 
 
 def resolve_provider(provider: Optional[str] = None) -> str:
-    p = (provider or os.getenv("PROXSYNTH_TOOL_PROVIDER", "auto") or "auto").strip().lower()
+    raw = provider if provider is not None else os.getenv("PROXSYNTH_TOOL_PROVIDER", "auto")
+    p = (raw or "auto").strip().lower()
     if p in ("docker", "local", "mock"):
         return p
     if p == "auto":
-        return "docker" if container_running() else "local"
+        try:
+            if container_running():
+                return "docker"
+        except Exception:
+            pass
+        if is_native_pentest_os():
+            return "local"
+        return "local"
     return "local"
 
 
@@ -231,6 +345,32 @@ def build_web_proxy_env(
     return env
 
 
+def build_local_web_proxy_env(proxy_port: Optional[int] = None) -> Dict[str, str]:
+    """Proxy + Root CA env for native-host WEB tool execution (no Docker)."""
+    raw_port = proxy_port
+    if raw_port is None:
+        raw_port = os.getenv("PROXSYNTH_PROXY_PORT", "8088")
+    try:
+        port = int(raw_port)
+    except Exception:
+        port = 8088
+    proxy_url = f"http://127.0.0.1:{port}"
+    env: Dict[str, str] = {
+        "HTTP_PROXY": proxy_url,
+        "http_proxy": proxy_url,
+        "HTTPS_PROXY": proxy_url,
+        "https_proxy": proxy_url,
+        "NO_PROXY": "127.0.0.1,localhost",
+        "no_proxy": "127.0.0.1,localhost",
+    }
+    host_ca = _host_ca_file()
+    if host_ca and os.path.isfile(host_ca):
+        env["SSL_CERT_FILE"] = host_ca
+        env["REQUESTS_CA_BUNDLE"] = host_ca
+        env["CURL_CA_BUNDLE"] = host_ca
+    return env
+
+
 def _worker_cwd(cwd: Optional[str]) -> str:
     if not cwd:
         return workdir()
@@ -301,9 +441,14 @@ def run(
             proc_env.update(eff_env)
     else:
         cmd = list(argv)
+        local_env: Dict[str, str] = {}
+        if prov == "local" and should_inject_proxy:
+            local_env.update(build_local_web_proxy_env())
         if env:
+            local_env.update({str(k): str(v) for k, v in env.items() if v is not None})
+        if local_env:
             proc_env = os.environ.copy()
-            proc_env.update({str(k): str(v) for k, v in env.items() if v is not None})
+            proc_env.update(local_env)
 
     try:
         res = subprocess.run(
@@ -333,14 +478,36 @@ def run(
 
 
 def status() -> Dict[str, Any]:
-    """Reports provider/container reachability for diagnostics and dashboards."""
+    """Reports provider/container/native-OS mode for diagnostics and dashboards."""
     cname = container_name()
+    prov = resolve_provider()
     running = container_running(cname)
+    native_info = {}
+    try:
+        native_info = detect_native_pentest_os() or {}
+    except Exception:
+        native_info = {}
+    try:
+        native = bool(is_native_pentest_os())
+    except Exception:
+        native = bool(native_info.get("is_native_pentest_os"))
+    native_os_id = str(native_info.get("native_os_id") or ("kali" if native else ""))
+    if prov == "mock":
+        worker_mode = "mock"
+    elif running:
+        worker_mode = "docker"
+    elif prov == "local" and native:
+        worker_mode = "native_local"
+    else:
+        worker_mode = "web_only"
     return {
-        "provider": resolve_provider(),
+        "provider": prov,
         "docker_cli": docker_available(),
         "container": cname,
         "container_running": running,
+        "native_pentest_os": native,
+        "native_os_id": native_os_id,
+        "worker_mode": worker_mode,
         "worker_evidence_root": worker_evidence_root(),
         "host_evidence_root": str(EVIDENCE_ROOT),
         "workdir": workdir(),
