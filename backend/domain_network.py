@@ -145,12 +145,25 @@ def parse_nmap_xml(xml_text: str) -> List[Dict[str, Any]]:
             if atype in ("ipv4", "ipv6") and not ip:
                 ip = addr.get("addr") or ""
         hostname = ""
+        hostnames: List[str] = []
         for hn in host_el.findall("hostnames/hostname"):
             name = hn.get("name") or ""
             if name:
-                hostname = name
-                break
+                if not hostname:
+                    hostname = name
+                if name.lower() not in [h.lower() for h in hostnames]:
+                    hostnames.append(name)
         host = hostname or ip
+        trace_hops: List[Dict[str, Any]] = []
+        for hop in host_el.findall("trace/hop"):
+            hip = (hop.get("ipaddr") or "").strip()
+            if hip:
+                trace_hops.append({
+                    "ipaddr": hip,
+                    "ttl": hop.get("ttl") or "",
+                    "rtt": hop.get("rtt") or "",
+                    "host": hop.get("host") or "",
+                })
 
         for port_el in host_el.findall("ports/port"):
             state_el = port_el.find("state")
@@ -181,6 +194,9 @@ def parse_nmap_xml(xml_text: str) -> List[Dict[str, Any]]:
             out.append({
                 "host": host,
                 "ip": ip,
+                "hostname": hostname,
+                "hostnames": hostnames,
+                "trace": trace_hops,
                 "port": port,
                 "protocol": proto,
                 "transport": proto,
@@ -1772,6 +1788,393 @@ def audit_service(
 
 
 # ---------------------------------------------------------------------------
+# SMB relation + neighbor collectors (read-only, scope-guarded)
+# ---------------------------------------------------------------------------
+
+def parse_smb_sessions(text: str) -> List[Dict[str, str]]:
+    """Parses SMB session output (nxc --sessions / smbclient) into user/host dicts."""
+    out: List[Dict[str, str]] = []
+    seen = set()
+    for line in (text or "").splitlines():
+        # Matches \\HOST\user or HOST\domain\user style tokens
+        for m in re.finditer(r"\\\\?([A-Za-z0-9._-]+)\\([A-Za-z0-9._$-]+)(?:\\([A-Za-z0-9._$-]+))?", line):
+            host = (m.group(1) or "").strip().lower()
+            user_a = (m.group(2) or "").strip()
+            user_b = (m.group(3) or "").strip()
+            if host.lower() in ("smb", "smbv1", "http", "ldap", "winrm", "mssql", "rdp", "ssh", "ftp", "vnc"):
+                continue
+            if user_b:
+                user = f"{user_a}\\{user_b}"
+            else:
+                user = user_a
+            if not host or not user:
+                continue
+            key = (host, user.lower())
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append({"host": host, "user": user})
+    return out
+
+
+def parse_smb_shares(text: str) -> List[str]:
+    """Extracts share names from smbclient/nxc output."""
+    _anon, shares = _parse_smbclient_list(text)
+    found = list(shares)
+    for line in (text or "").splitlines():
+        m = re.match(r"^\s*([A-Za-z0-9$._-]+)\s+(Disk|IPC|Printer|Special|SHARE)\b", line, re.IGNORECASE)
+        if m:
+            name = m.group(1)
+            if name.lower() not in ("sharename", "server", "workgroup", "share") and name not in found:
+                found.append(name)
+    return found
+
+
+def parse_snmp_neighbors(text: str) -> List[Dict[str, str]]:
+    """Extracts neighbor IPs/hostnames from SNMP ARP table or LLDP walk output."""
+    out: List[Dict[str, str]] = []
+    seen = set()
+    for ip in re.findall(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", text or ""):
+        if ip in ("0.0.0.0", "255.255.255.255") or ip.startswith("127."):
+            continue
+        if ip not in seen:
+            seen.add(ip)
+            out.append({"host": ip, "kind": "ip"})
+    for m in re.finditer(r'(?:STRING|Hex-STRING):\s*"?([A-Za-z][A-Za-z0-9._-]{2,62})"?', text or ""):
+        name = m.group(1).strip().lower()
+        if name in ("snmpv2-mib", "linux", "windows", "unknown", "public"):
+            continue
+        if "." not in name and len(name) < 4:
+            continue
+        if name not in seen:
+            seen.add(name)
+            out.append({"host": name, "kind": "hostname"})
+    return out
+
+
+def audit_smb_relations(
+    project: str = "default",
+    host: str = "",
+    port: int = 445,
+    campaign_id: str = "",
+    fixture: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Read-only SMB share/session enumeration mapped into unified GraphEdge rows."""
+    proj = _project(project)
+    clean_host, parsed_port = _split_host_port(host, port)
+    p = int(parsed_port or port or 445)
+    role = "net:smb_relations"
+    if not clean_host:
+        return {"status": "ERROR", "role": role, "reason": "MISSING_HOST", "edges_added": 0}
+    scope_res = scope_policy.check(proj, clean_host, "network_smb_relations", port=p)
+    if not scope_res.get("allowed"):
+        return {
+            "status": "SKIPPED_OUT_OF_SCOPE", "role": role, "host": clean_host,
+            "reason": scope_res.get("reason", "OUT_OF_SCOPE"), "edges_added": 0,
+            "shares": [], "sessions": [], "evidence_id": "",
+        }
+
+    shares: List[Dict[str, Any]] = []
+    sessions: List[Dict[str, str]] = []
+    raw_text = ""
+    source_tool = "fixture"
+
+    if fixture is not None:
+        fx = fixture if isinstance(fixture, dict) else {"raw": str(fixture)}
+        raw_shares = fx.get("shares") or []
+        if isinstance(raw_shares, str):
+            raw_shares = [s.strip() for s in raw_shares.split(",") if s.strip()]
+        for item in raw_shares:
+            if isinstance(item, dict):
+                name = str(item.get("name") or item.get("share") or "").strip()
+                access = str(item.get("access") or item.get("perms") or item.get("permission") or "").strip()
+            else:
+                name = str(item or "").strip()
+                access = ""
+            if name:
+                shares.append({"name": name, "access": access})
+        raw_sessions = fx.get("sessions") or []
+        if isinstance(raw_sessions, str):
+            parsed_sess = parse_smb_sessions(raw_sessions)
+            sessions.extend(parsed_sess)
+            if not parsed_sess and raw_sessions.strip():
+                sessions.append({"host": clean_host, "user": raw_sessions.strip()})
+        elif isinstance(raw_sessions, list):
+            for item in raw_sessions:
+                if isinstance(item, dict):
+                    user = str(item.get("user") or item.get("username") or item.get("account") or "").strip()
+                    shost = str(item.get("host") or item.get("machine") or clean_host).strip().lower() or clean_host
+                    if user:
+                        sessions.append({"host": shost, "user": user})
+                elif isinstance(item, str):
+                    parsed = parse_smb_sessions(item)
+                    if parsed:
+                        sessions.extend(parsed)
+                    else:
+                        sessions.append({"host": clean_host, "user": item.strip()})
+        raw_text = json.dumps({"shares": shares, "sessions": sessions}, default=str)
+    elif _network_live_enabled():
+        cap = _ensure_tool_capability("net.smb", project=proj)
+        if cap is None:
+            return {
+                "status": "SKIPPED_OFFLINE", "role": role, "host": clean_host,
+                "reason": "TOOL_UNAVAILABLE:net.smb", "edges_added": 0,
+                "shares": [], "sessions": [], "evidence_id": "",
+            }
+        source_tool = "smbclient/nxc"
+        argv = ["smbclient", "-N", "-L", f"//{clean_host}"]
+        if p and p != 445:
+            argv += ["-p", str(p)]
+        res = _worker_run(argv, timeout=20)
+        if res is not None:
+            raw_text = (res.get("stdout", "") or "") + "\n" + (res.get("stderr", "") or "")
+            for name in parse_smb_shares(raw_text):
+                shares.append({"name": name, "access": ""})
+        nxc = _worker_run(["nxc", "smb", f"{clean_host}:{p}" if p != 445 else clean_host, "--sessions"], timeout=25)
+        if nxc is not None:
+            nxc_text = (nxc.get("stdout", "") or "") + "\n" + (nxc.get("stderr", "") or "")
+            raw_text += "\n" + nxc_text
+            sessions.extend(parse_smb_sessions(nxc_text))
+        if not raw_text.strip():
+            return {
+                "status": "SKIPPED_OFFLINE", "role": role, "host": clean_host,
+                "reason": "NO_TOOL_OUTPUT", "edges_added": 0,
+                "shares": [], "sessions": [], "evidence_id": "",
+            }
+    else:
+        return {
+            "status": "SKIPPED_OFFLINE", "role": role, "host": clean_host,
+            "reason": "NO_FIXTURE_OFFLINE", "edges_added": 0,
+            "shares": [], "sessions": [], "evidence_id": "",
+        }
+
+    # Persist hash-verified evidence for the relation enumeration.
+    ev_id = ""
+    try:
+        summary = {
+            "host": clean_host, "port": p,
+            "shares": [s["name"] for s in shares],
+            "sessions": len(sessions),
+            "verified": bool(shares or sessions),
+            "category": "SMB_RELATIONS",
+        }
+        ev = store_blob(
+            proj, kind="TOOL_OUTPUT", content=raw_text or json.dumps(summary, default=str),
+            filename=f"smb_relations_{re.sub(r'[^A-Za-z0-9._-]+', '_', clean_host)}.json",
+            campaign_id=campaign_id or "", platform="NETWORK", target_ref=clean_host,
+            summary=summary, raw_excerpt=(raw_text or "")[:4000],
+            tool="smb_relations", tool_version="1.0", created_by="domain_network",
+        )
+        ev_id = (ev or {}).get("evidence_id", "")
+    except Exception:
+        ev_id = ""
+
+    from backend import graph_store
+    added = 0
+    host_key = graph_store.host_key(clean_host)
+    for sh in shares:
+        name = sh["name"]
+        skey = graph_store.share_key(clean_host, name)
+        if not skey:
+            continue
+        row = graph_store.upsert_edge(
+            proj, host_key, skey, graph_store.REL_HAS_SHARE,
+            src_type="host", dst_type="share", confidence=0.9,
+            source_tool="smb_relations", evidence_id=ev_id, campaign_id=campaign_id or "",
+            metadata={"share": name, "access": sh.get("access") or "", "source": source_tool},
+        )
+        if row:
+            added += 1
+    for sess in sessions:
+        user = str(sess.get("user") or "").strip()
+        shost = str(sess.get("host") or clean_host).strip().lower() or clean_host
+        if not user:
+            continue
+        ukey = graph_store.identity_key(user)
+        dkey = graph_store.host_key(shost)
+        if not ukey or not dkey:
+            continue
+        row = graph_store.upsert_edge(
+            proj, ukey, dkey, graph_store.REL_HAS_SESSION,
+            src_type="identity", dst_type="host", confidence=0.75,
+            source_tool="smb_relations", evidence_id=ev_id, campaign_id=campaign_id or "",
+            metadata={"user": user, "source": source_tool, "host": shost},
+        )
+        if row:
+            added += 1
+
+    return {
+        "status": "DONE",
+        "role": role,
+        "host": clean_host,
+        "port": p,
+        "shares": [s["name"] for s in shares],
+        "sessions": sessions,
+        "edges_added": added,
+        "evidence_id": ev_id,
+    }
+
+
+def discover_neighbors(
+    project: str = "default",
+    host: str = "",
+    campaign_id: str = "",
+    community: str = "public",
+    fixture: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Discovers adjacent hosts (SNMP ARP/LLDP) and records ADJACENT_TO edges.
+
+    Out-of-scope neighbors are recorded as shadow edges (metadata in_scope=False)
+    but never probed further.
+    """
+    proj = _project(project)
+    clean_host, _p = _split_host_port(host, None)
+    role = "net:neighbors"
+    if not clean_host:
+        return {"status": "ERROR", "role": role, "reason": "MISSING_HOST", "edges_added": 0, "neighbors": []}
+    scope_res = scope_policy.check(proj, clean_host, "network_neighbors")
+    if not scope_res.get("allowed"):
+        return {
+            "status": "SKIPPED_OUT_OF_SCOPE", "role": role, "host": clean_host,
+            "reason": scope_res.get("reason", "OUT_OF_SCOPE"), "edges_added": 0,
+            "neighbors": [], "evidence_id": "",
+        }
+
+    candidates: List[Dict[str, Any]] = []
+    source_tool = "fixture"
+    raw_text = ""
+    if fixture is not None:
+        fx = fixture if isinstance(fixture, dict) else {"neighbors": [fixture]}
+        raw_neighbors = fx.get("neighbors") or []
+        if isinstance(raw_neighbors, str):
+            raw_neighbors = [x.strip() for x in raw_neighbors.split(",") if x.strip()]
+        for item in raw_neighbors:
+            if isinstance(item, dict):
+                nb = str(item.get("host") or item.get("ip") or item.get("name") or "").strip()
+                if nb:
+                    candidates.append({
+                        "host": nb,
+                        "relation": str(item.get("relation") or "ADJACENT_TO").upper(),
+                        "protocol": str(item.get("protocol") or "fixture"),
+                        "confidence": float(item.get("confidence") or 0.6),
+                        "metadata": item.get("metadata") if isinstance(item.get("metadata"), dict) else {},
+                    })
+            elif isinstance(item, str) and item.strip():
+                candidates.append({
+                    "host": item.strip(), "relation": "ADJACENT_TO",
+                    "protocol": "fixture", "confidence": 0.6, "metadata": {},
+                })
+        raw_text = json.dumps(candidates, default=str)
+    elif _network_live_enabled():
+        cap = _ensure_tool_capability("net.snmp", project=proj)
+        if cap is None:
+            return {
+                "status": "SKIPPED_OFFLINE", "role": role, "host": clean_host,
+                "reason": "TOOL_UNAVAILABLE:net.snmp", "edges_added": 0,
+                "neighbors": [], "evidence_id": "",
+            }
+        source_tool = "snmpwalk"
+        got_output = False
+        oid_cmds = [
+            ("snmp_arp", ["snmpwalk", "-v2c", "-c", community, "-t", "3", "-On", clean_host, "1.3.6.1.2.1.4.22.1.3"]),
+            ("snmp_lldp", ["snmpwalk", "-v2c", "-c", community, "-t", "3", "-On", clean_host, "1.0.8802.1.1.2.1.4.1.1.9"]),
+        ]
+        for proto_src, argv in oid_cmds:
+            r = _worker_run(argv, timeout=20)
+            if r is None:
+                continue
+            text = (r.get("stdout", "") or "") + "\n" + (r.get("stderr", "") or "")
+            raw_text += "\n" + text
+            got_output = True
+            for item in parse_snmp_neighbors(text):
+                candidates.append({
+                    "host": item["host"], "relation": "ADJACENT_TO",
+                    "protocol": proto_src, "confidence": 0.55 if proto_src == "snmp_arp" else 0.6,
+                    "metadata": {},
+                })
+        if not got_output:
+            return {
+                "status": "SKIPPED_OFFLINE", "role": role, "host": clean_host,
+                "reason": "NO_TOOL_OUTPUT", "edges_added": 0,
+                "neighbors": [], "evidence_id": "",
+            }
+    else:
+        return {
+            "status": "SKIPPED_OFFLINE", "role": role, "host": clean_host,
+            "reason": "NO_FIXTURE_OFFLINE", "edges_added": 0,
+            "neighbors": [], "evidence_id": "",
+        }
+
+    # Resolve/scope-check neighbors and emit edges.
+    neighbors_out: List[Dict[str, Any]] = []
+    accepted: List[Dict[str, Any]] = []
+    seen = set()
+    for cand in candidates[:100]:
+        nb = str(cand.get("host") or "").strip().lower()
+        if not nb or nb == clean_host or nb in seen:
+            continue
+        if len(nb) > 253 or any(ch in nb for ch in (" ", "\t", "\n", '"', "'")):
+            continue
+        seen.add(nb)
+        sc = scope_policy.check(proj, nb, "network_neighbor")
+        in_scope = bool(sc.get("allowed"))
+        md = dict(cand.get("metadata") or {})
+        md.update({
+            "source": cand.get("protocol") or source_tool,
+            "in_scope": in_scope,
+            "scope_reason": sc.get("reason", ""),
+            "relation": cand.get("relation") or "ADJACENT_TO",
+        })
+        accepted.append({
+            "host": nb, "relation": (cand.get("relation") or "ADJACENT_TO").upper(),
+            "confidence": max(0.3, min(0.95, float(cand.get("confidence") or 0.55))),
+            "metadata": md, "in_scope": in_scope,
+        })
+        neighbors_out.append({"host": nb, "in_scope": in_scope})
+
+    ev_id = ""
+    try:
+        summary = {
+            "host": clean_host, "neighbors": neighbors_out,
+            "in_scope_count": sum(1 for n in neighbors_out if n["in_scope"]),
+            "verified": bool(neighbors_out), "category": "NEIGHBORS",
+        }
+        ev = store_blob(
+            proj, kind="TOOL_OUTPUT", content=raw_text or json.dumps(summary, default=str),
+            filename=f"neighbors_{re.sub(r'[^A-Za-z0-9._-]+', '_', clean_host)}.json",
+            campaign_id=campaign_id or "", platform="NETWORK", target_ref=clean_host,
+            summary=summary, raw_excerpt=(raw_text or "")[:4000],
+            tool="net_neighbors", tool_version="1.0", created_by="domain_network",
+        )
+        ev_id = (ev or {}).get("evidence_id", "")
+    except Exception:
+        ev_id = ""
+
+    from backend import graph_store
+    host_key = graph_store.host_key(clean_host)
+    added = 0
+    for acc in accepted:
+        nb_key = graph_store.host_key(acc["host"])
+        row = graph_store.upsert_edge(
+            proj, host_key, nb_key, acc["relation"],
+            src_type="host", dst_type="host", confidence=acc["confidence"],
+            source_tool="net_neighbors", evidence_id=ev_id, campaign_id=campaign_id or "",
+            metadata=acc["metadata"],
+        )
+        if row:
+            added += 1
+
+    return {
+        "status": "DONE",
+        "role": role,
+        "host": clean_host,
+        "neighbors": neighbors_out,
+        "edges_added": added,
+        "evidence_id": ev_id,
+    }
+
+
+# ---------------------------------------------------------------------------
 # Async role execution (orchestrator integration)
 # ---------------------------------------------------------------------------
 
@@ -1797,7 +2200,11 @@ async def execute_role(
         entries = parse_nmap_xml(xml_text or "")
         if not xml_text and not entries and _network_live_enabled():
             # Live tool-first discovery: run nmap inside the Kali worker (or locally if provider=local).
-            target = str(inputs.get("host") or inputs.get("target") or (inputs.get("fixture") or {}).get("host") or "").strip()
+            raw_target_in = str(inputs.get("target") or inputs.get("host") or (inputs.get("fixture") or {}).get("host") or "").strip()
+            if "/" in raw_target_in and "://" not in raw_target_in:
+                target = raw_target_in.strip()
+            else:
+                target = str(inputs.get("host") or inputs.get("target") or (inputs.get("fixture") or {}).get("host") or "").strip()
             if target:
                 try:
                     scope_res = scope_policy.check(proj, target, "network_discover")
@@ -1811,7 +2218,7 @@ async def execute_role(
                                 if target not in nmap_args:
                                     nmap_args.append(target)
                             else:
-                                nmap_args = ["-oX", "-", "-Pn", "-sV", "--top-ports", "100", target]
+                                nmap_args = ["-oX", "-", "-Pn", "-sV", "--top-ports", "100", "--traceroute", target]
                             nres = worker_exec.run(["nmap"] + [str(a) for a in nmap_args], timeout=int(inputs.get("timeout", 120)))
                             if nres.get("ok") and (nres.get("stdout") or "").strip():
                                 xml_text = nres.get("stdout")
@@ -1845,6 +2252,7 @@ async def execute_role(
         cells_updated = 0
         evidence_ids: List[str] = []
         skipped_hosts: List[str] = []
+        edges_added = 0
 
         for host, host_entries in by_host.items():
             ip = ""
@@ -1968,6 +2376,36 @@ async def execute_role(
             except Exception:
                 ev_id = ""
 
+            # Record traceroute hop relationships (ROUTES_VIA) for multi-host topology.
+            trace_hops: List[Dict[str, Any]] = []
+            for e in host_entries:
+                if e.get("trace"):
+                    trace_hops = list(e.get("trace") or [])
+                    break
+            if trace_hops:
+                try:
+                    from backend import graph_store as _gs
+                    canonical = str((asset or {}).get("host") or host).strip().lower()
+                    canonical_key = _gs.host_key(canonical)
+                    for idx, hop in enumerate(trace_hops[:16]):
+                        hop_ip = _gs.normalize_host(hop.get("ipaddr") or "")
+                        if not hop_ip or hop_ip == canonical or hop_ip == str(host).lower():
+                            continue
+                        row = _gs.upsert_edge(
+                            proj, canonical_key, _gs.host_key(hop_ip),
+                            _gs.REL_ROUTES_VIA, src_type="host", dst_type="host",
+                            confidence=0.4, source_tool="nmap_trace",
+                            evidence_id=ev_id, campaign_id=campaign_id or "",
+                            metadata={
+                                "source": "nmap_trace", "hop_index": idx,
+                                "ttl": hop.get("ttl") or "", "rtt": hop.get("rtt") or "",
+                            },
+                        )
+                        if row:
+                            edges_added += 1
+                except Exception:
+                    pass
+
             ensure_cells(proj, campaign_id or "", "NETWORK", host, target_kind="host",
                          categories=["SERVICE_EXPOSURE", "UDP_EXPOSURE"])
             cells_updated += _claim_and_update_cell(
@@ -1992,9 +2430,34 @@ async def execute_role(
             "services": total_services,
             "count": total_services,
             "cells_updated": cells_updated,
+            "edges_added": edges_added,
             "evidence_id": evidence_ids[-1] if evidence_ids else "",
             "evidence_ids": evidence_ids,
         }
+
+    if role == "net:smb_relations":
+        res = audit_smb_relations(
+            project=proj,
+            host=str(inputs.get("host") or inputs.get("target") or ""),
+            port=int(inputs.get("port") or 445),
+            campaign_id=campaign_id or "",
+            fixture=inputs.get("fixture"),
+        )
+        res = dict(res)
+        res["role"] = role
+        return res
+
+    if role == "net:neighbors":
+        res = discover_neighbors(
+            project=proj,
+            host=str(inputs.get("host") or inputs.get("target") or ""),
+            campaign_id=campaign_id or "",
+            community=str(inputs.get("community") or "public"),
+            fixture=inputs.get("fixture"),
+        )
+        res = dict(res)
+        res["role"] = role
+        return res
 
     if role == "net:service_audit":
         host = inputs.get("host") or inputs.get("target") or ""
@@ -2084,6 +2547,21 @@ def _parse_target(target: str) -> Tuple[str, Optional[int], str]:
 def build_plan(project: str, campaign_id: str, target: str) -> List[Dict[str, Any]]:
     """Builds deterministic NETWORK domain tasks and seeds coverage cells."""
     proj = _project(project)
+    raw_input = str(target or "").strip()
+    # CIDR targets: only discover task; per-host fan-out happens in plan_discovered_targets().
+    if "/" in raw_input and "://" not in raw_input:
+        try:
+            import ipaddress as _ipaddress
+            _ipaddress.ip_network(raw_input, strict=False)
+            return [{
+                "role": "net:discover",
+                "objective": f"Discover live hosts and exposed services in {raw_input}.",
+                "dedupe_key": f"net:discover:{proj}:{raw_input}",
+                "priority": 1,
+                "inputs": {"host": raw_input, "target": raw_input, "cidr": True},
+            }]
+        except Exception:
+            pass
     host, target_port, raw_target = _parse_target(target)
     if not host:
         host = raw_target.strip().lower() or "unknown"
@@ -2184,6 +2662,21 @@ def build_plan(project: str, campaign_id: str, target: str) -> List[Dict[str, An
             },
         })
 
+    specs.append({
+        "role": "net:smb_relations",
+        "objective": f"Enumerate SMB shares and sessions on {host} (read-only).",
+        "dedupe_key": f"net:smb_relations:{proj}:{host}",
+        "priority": 2,
+        "inputs": {"host": host, "port": target_port or 445, "target": raw_target},
+    })
+    specs.append({
+        "role": "net:neighbors",
+        "objective": f"Discover adjacent hosts of {host} via SNMP ARP/LLDP (scope-guarded).",
+        "dedupe_key": f"net:neighbors:{proj}:{host}",
+        "priority": 4,
+        "inputs": {"host": host, "target": raw_target},
+    })
+
     return specs
 
 
@@ -2199,6 +2692,11 @@ __all__ = [
     "tls_handshake_fallback",
     "dns_axfr_fallback",
     "audit_service",
+    "parse_smb_sessions",
+    "parse_smb_shares",
+    "parse_snmp_neighbors",
+    "audit_smb_relations",
+    "discover_neighbors",
     "execute_role",
     "build_plan",
 ]

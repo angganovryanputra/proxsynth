@@ -1017,12 +1017,17 @@ async def delete_project(name: str, db: Session = Depends(get_db)):
     db.query(AgentCommandLog).filter(AgentCommandLog.project == clean_name).delete(synchronize_session=False)
     db.query(OastEvent).filter(OastEvent.project == clean_name).delete(synchronize_session=False)
 
-    # Clean up target graph assets
+    # Clean up target graph assets and unified graph edges
     asset_ids = [a.id for a in db.query(TargetAsset.id).filter(TargetAsset.project == clean_name).all()]
     if asset_ids:
         db.query(TargetService).filter(TargetService.asset_id.in_(asset_ids)).delete(synchronize_session=False)
         db.query(TargetEndpoint).filter(TargetEndpoint.asset_id.in_(asset_ids)).delete(synchronize_session=False)
         db.query(TargetAsset).filter(TargetAsset.project == clean_name).delete(synchronize_session=False)
+    try:
+        from backend.database import GraphEdge
+        db.query(GraphEdge).filter(GraphEdge.project == clean_name).delete(synchronize_session=False)
+    except Exception:
+        pass
 
     db.delete(proj)
     db.commit()
@@ -2601,10 +2606,74 @@ class UpdateEndpointStatusRequest(BaseModel):
 
 
 @app.get("/api/targets/graph")
-def get_targets_graph_endpoint(project: str = "default", host: Optional[str] = None):
-    """Returns the attack surface graph topology for a project."""
+def get_targets_graph_endpoint(
+    project: str = "default",
+    host: Optional[str] = None,
+    include_graph: bool = True,
+):
+    """Returns the attack surface graph topology for a project (assets + unified graph edges)."""
     from backend.target_manager import get_attack_surface_graph
-    return get_attack_surface_graph(project=project, host=host)
+    data = get_attack_surface_graph(project=project, host=host)
+    if include_graph:
+        try:
+            from backend.graph_builder import get_topology
+            topo = get_topology(project=project, host=host)
+            data["edges"] = topo.get("edges", [])
+            data["nodes"] = topo.get("nodes", [])
+            data["graph_summary"] = topo.get("summary", {})
+            data["node_count"] = topo.get("node_count", 0)
+            data["edge_count"] = topo.get("edge_count", 0)
+        except Exception as ex:
+            data.setdefault("edges", [])
+            data["graph_error"] = str(ex)
+    return data
+
+
+@app.get("/api/graph/topology")
+def graph_topology_endpoint(
+    project: str = "default",
+    relation: Optional[str] = None,
+    asset_id: Optional[int] = None,
+    node_key: Optional[str] = None,
+    depth: int = 1,
+    min_confidence: float = 0.0,
+    host: Optional[str] = None,
+    node_types: Optional[str] = None,
+):
+    """Returns the unified multi-target topology graph (nodes + edges with provenance)."""
+    from backend.graph_builder import get_topology
+    return get_topology(
+        project=project,
+        relation=relation,
+        asset_id=asset_id,
+        node_key=node_key,
+        depth=depth,
+        min_confidence=min_confidence,
+        host=host,
+        node_types=node_types,
+    )
+
+
+@app.get("/api/graph/neighbors")
+def graph_neighbors_endpoint(project: str = "default", node_key: str = "", depth: int = 1):
+    """Returns the neighborhood subgraph around a node key (e.g. host:10.0.0.5)."""
+    from backend.graph_builder import neighbors
+    if not (node_key or "").strip():
+        raise HTTPException(status_code=400, detail="node_key is required")
+    return neighbors(project=project, node_key=node_key.strip(), depth=depth)
+
+
+@app.get("/api/graph/export")
+def graph_export_endpoint(project: str = "default", format: str = "json"):
+    """Exports the unified topology graph as JSON, GraphML or DOT."""
+    from backend.graph_builder import export_graph
+    fmt = (format or "json").strip().lower()
+    res = export_graph(project=project, fmt=fmt)
+    if fmt in ("graphml", "xml"):
+        return PlainTextResponse(str(res), media_type="application/graphml+xml")
+    if fmt in ("dot", "gv"):
+        return PlainTextResponse(str(res), media_type="text/vnd.graphviz")
+    return res
 
 
 @app.post("/api/targets/assets")
@@ -2698,16 +2767,9 @@ def delete_target_service_route(service_id: int, project: Optional[str] = None):
 
 @app.delete("/api/targets/graph")
 def clear_target_graph_endpoint(project: str = "default", db: Session = Depends(get_db)):
-    """Clears target assets, services, and endpoints for a project."""
-    target_project = (project or "default").strip().lower()
-    q = db.query(TargetAsset)
-    if target_project != "all":
-        q = q.filter(TargetAsset.project == target_project)
-    assets = q.all()
-    count = len(assets)
-    for a in assets:
-        db.delete(a)
-    db.commit()
+    """Clears target assets, services, endpoints, and graph edges for a project."""
+    from backend.target_manager import clear_target_graph
+    count = clear_target_graph(project)
     return {"status": "cleared", "deleted_assets": count}
 
 
@@ -3054,9 +3116,130 @@ class WorkflowInferRequest(BaseModel):
 
 @app.post("/api/workflows/infer")
 def workflow_infer_endpoint(req: WorkflowInferRequest):
-    """Infers multi-step business workflows and logic-flaw test candidates."""
-    from backend.workflow_inferer import infer_workflow_state_machine
-    return infer_workflow_state_machine(project=req.project)
+    """Infers multi-step business workflows, persists WorkflowRecord rows, and returns logic-flaw test candidates."""
+    proj = (req.project or "default").strip().lower() or "default"
+    try:
+        from backend.workflow_inferer import sync_workflows
+        res = sync_workflows(project=proj) or {}
+        workflows = res.get("workflows") or []
+        test_candidates = []
+        for wf in workflows:
+            if not isinstance(wf, dict):
+                continue
+            for cand in wf.get("candidates") or []:
+                if isinstance(cand, dict):
+                    test_candidates.append(cand)
+        status = res.get("status") or "success"
+        out = {
+            "status": status,
+            "project": res.get("project", proj),
+            "workflow_count": int(res.get("workflow_count") or len(workflows)),
+            "workflows": workflows,
+            "test_candidates": test_candidates,
+            "persisted": status == "success",
+        }
+        if status != "success" and res.get("error"):
+            out["error"] = res.get("error")
+        return out
+    except Exception as ex:
+        return {
+            "status": "error",
+            "project": proj,
+            "error": str(ex),
+            "workflow_count": 0,
+            "workflows": [],
+            "test_candidates": [],
+            "persisted": False,
+        }
+
+
+@app.get("/api/workflows")
+def workflow_list_endpoint(project: str = "default", rebuild: bool = False):
+    """Lists business workflows as persisted records, or read-only inferred workflows if none exist.
+
+    ``rebuild=true`` persists via ``sync_workflows``; the default read path never mutates the DB.
+    """
+    proj = (project or "default").strip().lower() or "default"
+    try:
+        from backend.workflow_inferer import sync_workflows, list_workflows
+        from backend.business_logic_context import load_workflows_read_only
+        if rebuild:
+            sync_res = sync_workflows(project=proj) or {}
+            if isinstance(sync_res, dict) and str(sync_res.get("status") or "").lower() == "error":
+                return {
+                    "status": "error",
+                    "project": proj,
+                    "error": str(sync_res.get("error") or "WORKFLOW_SYNC_FAILED"),
+                    "persisted": False,
+                    "source": "error",
+                    "workflow_count": 0,
+                    "workflows": [],
+                }
+            workflows = list_workflows(project=proj)
+            if workflows:
+                persisted = True
+                source = "persisted"
+            else:
+                workflows = load_workflows_read_only(proj)
+                persisted = False
+                source = "inferred_read_only" if workflows else "none"
+        else:
+            workflows = list_workflows(project=proj)
+            if workflows:
+                persisted = True
+                source = "persisted"
+            else:
+                workflows = load_workflows_read_only(proj)
+                persisted = False
+                source = "inferred_read_only" if workflows else "none"
+        return {
+            "status": "success",
+            "project": proj,
+            "persisted": persisted,
+            "source": source,
+            "workflow_count": len(workflows),
+            "workflows": workflows,
+        }
+    except Exception as ex:
+        return {
+            "status": "error",
+            "project": proj,
+            "error": str(ex),
+            "persisted": False,
+            "source": "error",
+            "workflow_count": 0,
+            "workflows": [],
+        }
+
+
+@app.get("/api/workflows/{workflow_id}")
+def workflow_detail_endpoint(workflow_id: str, project: str = "default"):
+    """Returns a single business workflow by workflow_id (persisted or read-only inferred)."""
+    proj = (project or "default").strip().lower() or "default"
+    from backend.business_logic_context import get_workflow_read_only
+    wf = get_workflow_read_only(proj, workflow_id)
+    if not wf:
+        raise HTTPException(status_code=404, detail=f"Workflow '{workflow_id}' not found")
+    return {"status": "success", **wf}
+
+
+@app.get("/api/business-logic/context")
+def business_logic_context_endpoint(
+    project: str = "default",
+    workflow_id: Optional[str] = None,
+    feature_key: Optional[str] = None,
+    url: Optional[str] = None,
+    budget_tokens: int = 1500,
+):
+    """Returns compact budget-aware business-logic testing context for a project."""
+    from backend.business_logic_context import build_business_logic_context
+    return build_business_logic_context(
+        project=project,
+        workflow_id=workflow_id,
+        feature_key=feature_key,
+        url=url,
+        budget_tokens=budget_tokens,
+    )
 
 
 class BusinessLogicRunRequest(BaseModel):

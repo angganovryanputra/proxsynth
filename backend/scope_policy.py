@@ -163,7 +163,15 @@ def check(
     """Returns {"allowed": bool, "reason": str, "project": str}."""
     proj = _norm(project)
     scope = load_scope(proj)
-    host = (domain or _host_of(target or "") or "").lower()
+    raw_target = str(target or "").strip()
+    # Detect CIDR targets before _host_of strips the prefix length.
+    cidr_net = None
+    if "/" in raw_target and "://" not in raw_target:
+        try:
+            cidr_net = ipaddress.ip_network(raw_target.split()[0], strict=False)
+        except Exception:
+            cidr_net = None
+    host = (domain or _host_of(raw_target) or "").lower()
     act = (action or "").lower()
 
     # 1. Denied CIDRs always win
@@ -240,6 +248,28 @@ def check(
         prefixes = [str(p).upper() for p in (scope.get("allowed_sid_prefixes") or [])]
         if prefixes and not any(str(sid).upper().startswith(p) for p in prefixes):
             return {"allowed": False, "reason": "OUT_OF_SCOPE: sid_prefix_not_allowlisted", "project": proj}
+
+    # 5b. CIDR range checks (e.g. network sweep targets like 10.10.0.0/24)
+    if cidr_net is not None:
+        for d in (scope.get("denied_cidrs") or []):
+            try:
+                dnet = ipaddress.ip_network(str(d), strict=False)
+                if cidr_net.subnet_of(dnet) or dnet.subnet_of(cidr_net) or cidr_net.overlaps(dnet):
+                    return {"allowed": False, "reason": "OUT_OF_SCOPE: denied_cidr", "project": proj}
+            except Exception:
+                continue
+        allowed_nets = []
+        for c in (scope.get("allowed_cidrs") or []):
+            try:
+                allowed_nets.append(ipaddress.ip_network(str(c), strict=False))
+            except Exception:
+                continue
+        if allowed_nets and not any(cidr_net.subnet_of(n) for n in allowed_nets):
+            return {"allowed": False, "reason": "OUT_OF_SCOPE: cidr_not_allowlisted", "project": proj}
+        cidr_allowed_ports = [int(p) for p in (scope.get("allowed_ports") or []) if str(p).isdigit()]
+        if cidr_allowed_ports and port is not None and int(port) not in cidr_allowed_ports:
+            return {"allowed": False, "reason": "OUT_OF_SCOPE: port_not_allowlisted", "project": proj}
+        return {"allowed": True, "reason": "OK", "project": proj}
 
     # 6. Host-based checks (network/AD/web)
     allowed_cidrs = scope.get("allowed_cidrs") or []

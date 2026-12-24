@@ -249,8 +249,23 @@ def auto_ingest_scope_targets(
                     project=clean_proj,
                     host=sub,
                     ip=ip_addr,
-                    tags="recon,subdomain,crtsh"
+                    tags=["recon", "subdomain", "crtsh"]
                 )
+                try:
+                    cname_host = str(dns_res.get("cname") or "").strip().rstrip(".").lower()
+                    if cname_host:
+                        from backend import graph_store
+                        graph_store.upsert_edge(
+                            clean_proj,
+                            graph_store.host_key(sub),
+                            graph_store.host_key(cname_host),
+                            graph_store.REL_ALIAS_OF,
+                            src_type="host", dst_type="host",
+                            confidence=0.9, source_tool="scope_recon_cname",
+                            metadata={"source": "cname", "cname": cname_host},
+                        )
+                except Exception:
+                    pass
                 alive_assets.append({
                     "host": sub,
                     "ip": ip_addr,

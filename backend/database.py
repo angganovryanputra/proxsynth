@@ -19,7 +19,9 @@ from sqlalchemy import (
     ForeignKey,
     desc,
     event,
-    Index
+    Index,
+    Float,
+    UniqueConstraint
 )
 from sqlalchemy.orm import declarative_base, sessionmaker, relationship, Session
 from backend.security_utils import encrypt_secret, decrypt_secret
@@ -867,6 +869,126 @@ class FeatureEdge(Base):
             "evidence": self.evidence or "",
             "weight": self.weight or 1,
             "created_at": self.created_at.isoformat() if self.created_at else ""
+        }
+
+
+class WorkflowRecord(Base):
+    """Persisted inferred multi-step business workflow with enriched steps, invariants and test candidates."""
+    __tablename__ = "workflow_records"
+    __table_args__ = (
+        UniqueConstraint("project", "workflow_id", name="uq_workflow_records_project_workflow"),
+        Index("ix_workflow_records_proj_wf", "project", "workflow_id"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True, index=True)
+    project = Column(String(100), default="default", index=True)
+    workflow_id = Column(String(512), nullable=False)
+    host = Column(String(255), default="")
+    root_path = Column(String(512), default="")
+    name = Column(String(255), default="")
+    steps_json = Column(Text, default="[]")
+    roles_json = Column(Text, default="[]")
+    entities_json = Column(Text, default="[]")
+    state_fields_json = Column(Text, default="[]")
+    numeric_fields_json = Column(Text, default="[]")
+    owner_fields_json = Column(Text, default="[]")
+    invariants_json = Column(Text, default="[]")
+    candidates_json = Column(Text, default="[]")
+    observations_json = Column(Text, default="[]")
+    confidence = Column(String(16), default="MEDIUM")
+    source = Column(String(32), default="TRAFFIC")
+    score = Column(Integer, default=0)
+    created_at = Column(DateTime, default=datetime.now)
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
+
+    def to_dict(self):
+        def _load(raw, fallback):
+            try:
+                val = json.loads(raw) if raw else fallback
+                return val if isinstance(val, list) else fallback
+            except Exception:
+                return fallback
+
+        return {
+            "id": self.id,
+            "project": self.project or "default",
+            "workflow_id": self.workflow_id,
+            "host": self.host or "",
+            "root_path": self.root_path or "",
+            "name": self.name or "",
+            "steps": _load(self.steps_json, []),
+            "roles": _load(self.roles_json, []),
+            "entities": _load(self.entities_json, []),
+            "state_fields": _load(self.state_fields_json, []),
+            "numeric_fields": _load(self.numeric_fields_json, []),
+            "owner_fields": _load(self.owner_fields_json, []),
+            "invariants": _load(self.invariants_json, []),
+            "candidates": _load(self.candidates_json, []),
+            "observations": _load(self.observations_json, []),
+            "confidence": self.confidence or "MEDIUM",
+            "source": self.source or "TRAFFIC",
+            "score": self.score or 0,
+            "created_at": self.created_at.isoformat() if self.created_at else "",
+            "updated_at": self.updated_at.isoformat() if self.updated_at else "",
+        }
+
+
+class GraphEdge(Base):
+    """Unified relationship edge for the multi-target attack surface graph.
+
+    Connects typed node keys (host:<host>, service:<host>:<port>/<proto>,
+    endpoint:<id>, ad:<object>, domain:<fqdn>, feature:<key>, finding:<id>,
+    share:<host>:<name>, identity:<name>) with provenance (tool + evidence).
+    ``derived`` marks computed projection edges that are rebuilt by
+    backend.graph_builder; collector edges persist.
+    """
+    __tablename__ = "graph_edges"
+    __table_args__ = (
+        Index("ix_graph_edges_proj_rel", "project", "relation"),
+        Index("ix_graph_edges_proj_src", "project", "src_key"),
+        Index("ix_graph_edges_proj_dst", "project", "dst_key"),
+        UniqueConstraint("project", "src_key", "dst_key", "relation", name="uq_graph_edges_project_relation"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True, index=True)
+    project = Column(String(100), default="default", index=True)
+    campaign_id = Column(String(64), default="", index=True)
+    src_type = Column(String(32), default="")
+    src_key = Column(String(512), nullable=False, index=True)
+    dst_type = Column(String(32), default="")
+    dst_key = Column(String(512), nullable=False, index=True)
+    relation = Column(String(64), nullable=False, index=True)
+    confidence = Column(Float, default=0.8)
+    source_tool = Column(String(96), default="")
+    evidence_id = Column(String(64), default="", index=True)
+    metadata_json = Column(Text, default="{}")
+    derived = Column(Boolean, default=False)
+    first_seen = Column(DateTime, default=datetime.now)
+    last_seen = Column(DateTime, default=datetime.now)
+
+    def to_dict(self):
+        try:
+            md = json.loads(self.metadata_json) if self.metadata_json else {}
+        except Exception:
+            md = {}
+        return {
+            "id": self.id,
+            "project": self.project or "default",
+            "campaign_id": self.campaign_id or "",
+            "src_type": self.src_type or "",
+            "src_key": self.src_key,
+            "dst_type": self.dst_type or "",
+            "dst_key": self.dst_key,
+            "source": self.src_key,
+            "target": self.dst_key,
+            "relation": (self.relation or "RELATED_TO").upper(),
+            "confidence": round(float(self.confidence if self.confidence is not None else 0.8), 3),
+            "source_tool": self.source_tool or "",
+            "evidence_id": self.evidence_id or "",
+            "metadata": md,
+            "derived": bool(self.derived),
+            "first_seen": self.first_seen.isoformat() if self.first_seen else "",
+            "last_seen": self.last_seen.isoformat() if self.last_seen else "",
         }
 
 

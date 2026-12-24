@@ -18,6 +18,8 @@ import uuid
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 
+from sqlalchemy import func
+
 from backend.database import SessionLocal, AgentTask, AgentArtifact
 
 _TASK_LOCK = threading.RLock()
@@ -73,6 +75,10 @@ def tool_grant_for_role(role: str) -> List[str]:
         base = r[len(DELEGABLE_ROLES_PREFIX):]
         if base.startswith("vuln"):
             return ROLE_TOOL_GRANTS["vuln"]
+        if ":" in base:
+            prefix = base.split(":", 1)[0]
+            if prefix in ROLE_TOOL_GRANTS:
+                return ROLE_TOOL_GRANTS[prefix]
         return ROLE_TOOL_GRANTS.get(base, ["proxsynth_traffic"])
     if ":" in r:
         prefix = r.split(":", 1)[0]
@@ -241,7 +247,11 @@ def claim_next_task(
     project: Optional[str] = None,
     db=None,
 ) -> Optional[Dict[str, Any]]:
-    """Atomically leases the highest-priority PENDING task for a worker."""
+    """Atomically leases the highest-priority PENDING task for a worker.
+
+    Uses a conditional UPDATE (compare-and-swap on status='PENDING') so two
+    processes racing on the same row cannot both claim it.
+    """
     close_db = False
     if db is None:
         db = SessionLocal()
@@ -249,26 +259,53 @@ def claim_next_task(
     try:
         requeue_expired(0, db=db)
         with _TASK_LOCK:
-            q = db.query(AgentTask).filter(AgentTask.status == "PENDING")
-            if campaign_id:
-                q = q.filter(AgentTask.campaign_id == campaign_id)
-            if project:
-                q = q.filter(AgentTask.project == _clean_project(project))
-            if role:
-                q = q.filter(AgentTask.role == role)
-            if roles:
-                q = q.filter(AgentTask.role.in_(list(roles)))
-            task = q.order_by(AgentTask.priority.desc(), AgentTask.id.asc()).first()
-            if not task:
-                return None
-            task.status = "RUNNING"
-            task.lease_owner = owner
-            task.lease_expires_at = _now() + timedelta(seconds=max(5, int(lease_seconds)))
-            task.attempts = int(task.attempts or 0) + 1
-            task.started_at = task.started_at or _now()
-            db.commit()
-            db.refresh(task)
-            return task.to_dict()
+            def _pending_query():
+                q = db.query(AgentTask).filter(AgentTask.status == "PENDING")
+                if campaign_id:
+                    q = q.filter(AgentTask.campaign_id == campaign_id)
+                if project:
+                    q = q.filter(AgentTask.project == _clean_project(project))
+                if role:
+                    q = q.filter(AgentTask.role == role)
+                elif roles:
+                    q = q.filter(AgentTask.role.in_(list(roles)))
+                else:
+                    # Host-delegated work stays PENDING for delegation_block(); the
+                    # in-process worker pool must not re-claim it.
+                    q = q.filter(~AgentTask.role.like(f"{DELEGABLE_ROLES_PREFIX}%"))
+                return q
+
+            tried: List[str] = []
+            for _attempt in range(8):
+                q = _pending_query()
+                if tried:
+                    q = q.filter(~AgentTask.task_id.in_(tried))
+                task = q.order_by(AgentTask.priority.desc(), AgentTask.id.asc()).first()
+                if not task:
+                    return None
+                now = _now()
+                lease_until = now + timedelta(seconds=max(5, int(lease_seconds)))
+                updated = (
+                    db.query(AgentTask)
+                    .filter(AgentTask.task_id == task.task_id, AgentTask.status == "PENDING")
+                    .update(
+                        {
+                            AgentTask.status: "RUNNING",
+                            AgentTask.lease_owner: owner,
+                            AgentTask.lease_expires_at: lease_until,
+                            AgentTask.attempts: func.coalesce(AgentTask.attempts, 0) + 1,
+                            AgentTask.started_at: func.coalesce(AgentTask.started_at, now),
+                        },
+                        synchronize_session=False,
+                    )
+                )
+                if updated == 1:
+                    db.commit()
+                    row = db.query(AgentTask).filter(AgentTask.task_id == task.task_id).first()
+                    return row.to_dict() if row else None
+                db.rollback()
+                tried.append(task.task_id)
+            return None
     except Exception:
         db.rollback()
         raise
@@ -300,6 +337,52 @@ def complete_task(
             task.lease_owner = None
             task.lease_expires_at = None
             task.completed_at = _now()
+            db.commit()
+            db.refresh(task)
+            return task.to_dict()
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        if close_db:
+            db.close()
+
+
+def defer_task(
+    task_id: str,
+    reason: str = "",
+    result: Optional[Dict[str, Any]] = None,
+    db=None,
+) -> Optional[Dict[str, Any]]:
+    """Returns a task to PENDING under the ``delegate:`` prefix for host sub-agents.
+
+    Used when an in-process worker cannot execute a role (e.g. feature audit
+    without URL or unknown role). The in-process pool skips delegate-prefixed
+    tasks; ``delegation_block`` / ``complete_delegated_task`` handle them.
+    """
+    close_db = False
+    if db is None:
+        db = SessionLocal()
+        close_db = True
+    try:
+        with _TASK_LOCK:
+            task = db.query(AgentTask).filter(AgentTask.task_id == task_id).first()
+            if not task:
+                return None
+            role = str(task.role or "recon").strip()
+            if not role.lower().startswith(DELEGABLE_ROLES_PREFIX):
+                task.role = f"{DELEGABLE_ROLES_PREFIX}{role}"
+            task.status = "PENDING"
+            task.lease_owner = None
+            task.lease_expires_at = None
+            # The claim incremented attempts; deferring is not a failed attempt.
+            task.attempts = max(0, int(task.attempts or 0) - 1)
+            payload = dict(result or {})
+            if reason:
+                payload["deferred_reason"] = reason
+            payload["deferred_for_delegation"] = True
+            task.result_json = json.dumps(payload, default=str)
+            task.completed_at = None
             db.commit()
             db.refresh(task)
             return task.to_dict()
@@ -598,6 +681,7 @@ def plan_tasks(
             "firmware": "backend.firmware_pipeline",
             "ot": "backend.domain_ot",
         }
+        plan_error = ""
         try:
             import importlib
             mod = importlib.import_module(dom_mod_map[resolved_platform])
@@ -605,7 +689,8 @@ def plan_tasks(
             if not isinstance(dspecs, list):
                 dspecs = []
             specs.extend(dspecs)
-        except Exception:
+        except Exception as ex:
+            plan_error = str(ex)
             specs = []
         specs.append({
             "role": "report",
@@ -616,7 +701,7 @@ def plan_tasks(
         })
         specs = specs[:max(1, int(max_tasks))]
         created_d = bulk_create_tasks(campaign_id, clean_proj, specs, db=db)
-        return {
+        out = {
             "platform": resolved_platform,
             "planned": len(specs),
             "created": created_d.get("created", 0),
@@ -624,6 +709,9 @@ def plan_tasks(
             "total_tasks": created_d.get("total", 0),
             "by_role": _count_specs_by_role(specs),
         }
+        if plan_error:
+            out["error"] = plan_error
+        return out
 
     # 1. Coverage cells -> vuln:<category> workers
     if goal_l in ("full_coverage", "auto", "coverage", "deep"):
@@ -673,6 +761,18 @@ def plan_tasks(
                 "confidence": feat.get("confidence"),
             },
         })
+
+    # 2b. Business-logic workflow mutation tasks (persisted WorkflowRecord candidates)
+    try:
+        from backend.workflow_inferer import sync_workflows
+        sync_workflows(clean_proj)
+    except Exception:
+        pass
+    try:
+        from backend.workflow_executor import plan_bizlogic_task_specs
+        specs.extend(plan_bizlogic_task_specs(clean_proj, max_candidates=8))
+    except Exception:
+        pass
 
     # 3. Behavior baseline per host observed in traffic
     hosts = set()
@@ -733,7 +833,15 @@ def plan_tasks(
         "inputs": {"kind": "report"},
     })
 
-    specs = specs[:max(1, int(max_tasks))]
+    # Reserve terminal chain/report specs so body tasks can never crowd them out.
+    limit = max(1, int(max_tasks))
+    terminal_keys = ("chain:terminal", "report:terminal")
+    terminal_specs = [s for s in specs if s.get("dedupe_key") in terminal_keys]
+    body_specs = [s for s in specs if s.get("dedupe_key") not in terminal_keys]
+    if terminal_specs and limit < len(terminal_specs):
+        specs = terminal_specs
+    else:
+        specs = body_specs[:max(0, limit - len(terminal_specs))] + terminal_specs
     created = bulk_create_tasks(campaign_id, clean_proj, specs, db=db)
     return {
         "planned": len(specs),
@@ -750,3 +858,273 @@ def _count_specs_by_role(specs: List[Dict[str, Any]]) -> Dict[str, int]:
         role_group = "vuln" if str(s.get("role", "")).startswith("vuln:") else s.get("role", "other")
         out[role_group] = out.get(role_group, 0) + 1
     return out
+
+
+# Service fingerprint -> NETWORK audit categories for discovery fan-out.
+def _network_categories_for_service(service_name: Any, port: Any, tls: bool = False) -> List[str]:
+    cats: List[str] = []
+
+    def add(c: str) -> None:
+        if c in DOMAIN_CATEGORIES_NETWORK and c not in cats:
+            cats.append(c)
+
+    svc = str(service_name or "").strip().lower()
+    try:
+        p = int(port or 0)
+    except Exception:
+        p = 0
+    if svc in ("smb", "microsoft-ds", "netbios-ssn") or p in (139, 445):
+        add("SMB_SIGNING")
+        add("NULL_SESSION")
+    if svc in ("snmp", "snmp-trap") or p in (161, 162):
+        add("SNMP_COMMUNITY")
+    if svc in ("nfs", "nfs_acl") or p == 2049:
+        add("NFS_EXPORT")
+    if svc in ("https", "ssl", "tls", "https-alt") or p in (443, 8443, 9443) or tls:
+        add("TLS_WEAK")
+    if svc in ("domain", "dns", "dns-tcp") or p == 53:
+        add("DNS_ZONE_TRANSFER")
+    if svc in ("ms-wbt-server", "rdp") or p == 3389:
+        add("RDP_EXPOSURE")
+    if svc in ("ms-sql-s", "mysql", "postgresql", "redis", "mongodb", "elasticsearch", "memcached") or p in (
+        1433, 3306, 5432, 6379, 27017, 9200, 11211
+    ):
+        add("DEFAULT_CREDS")
+    if svc in ("ssh", "telnet") or p in (22, 23):
+        add("MANAGEMENT_PORT")
+    if svc in ("http", "http-proxy", "http-alt", "http-mgmt") or p in (80, 8000, 8080, 8888, 8008, 8081):
+        add("UNAUTH_SERVICE")
+    return cats
+
+
+try:
+    from backend.coverage_taxonomy import DOMAIN_CATEGORIES as _DOMAIN_CATEGORIES_REF
+    DOMAIN_CATEGORIES_NETWORK = set(_DOMAIN_CATEGORIES_REF.get("NETWORK", []))
+except Exception:
+    DOMAIN_CATEGORIES_NETWORK = {
+        "SERVICE_EXPOSURE", "DEFAULT_CREDS", "UNAUTH_SERVICE", "SMB_SIGNING",
+        "NULL_SESSION", "SNMP_COMMUNITY", "NFS_EXPORT", "RDP_EXPOSURE", "TLS_WEAK",
+        "DNS_ZONE_TRANSFER", "UDP_EXPOSURE", "IPV6_RA", "MANAGEMENT_PORT",
+    }
+
+
+def plan_discovered_targets(
+    campaign_id: str,
+    project: str,
+    platform: str = "auto",
+    target: str = "",
+    max_tasks: int = 80,
+    db=None,
+) -> Dict[str, Any]:
+    """Re-plans follow-up tasks from hosts/services discovered after initial planning.
+
+    - Every newly discovered in-scope host gets a ``net:neighbors`` task.
+    - Open services map to targeted ``net:service_audit`` tasks by fingerprint.
+    - SMB hosts get ``net:smb_relations`` (sessions/shares).
+    - In-scope neighbor hosts referenced by graph edges but missing from the
+      inventory are registered and queued for ``net:discover``.
+    Idempotent via dedupe keys; respects scope_policy fail-closed rules.
+    """
+    from backend.database import TargetAsset, GraphEdge
+    from backend import graph_store
+
+    clean_proj = _clean_project(project)
+    plat = (platform or "auto").strip().lower()
+    if plat == "auto":
+        try:
+            from backend.target_classifier import classify_target
+            plat = (classify_target(target or "", platform="auto").get("platform") or "web").lower()
+        except Exception:
+            plat = "web"
+    if plat != "network":
+        return {
+            "platform": plat, "created": 0, "skipped": 0, "total_tasks": 0,
+            "hosts": [], "by_role": {},
+        }
+
+    close_db = db is None
+    if db is None:
+        db = SessionLocal()
+    try:
+        from backend import scope_policy
+        original_host = graph_store.normalize_host(target or "")
+        original_is_cidr = "/" in str(target or "")
+        if original_is_cidr:
+            original_host = ""
+
+        specs: List[Dict[str, Any]] = []
+        hosts_planned: List[str] = []
+        scope_skipped: List[str] = []
+        assets = (
+            db.query(TargetAsset)
+            .filter(TargetAsset.project == clean_proj)
+            .order_by(TargetAsset.id.asc())
+            .all()
+        )
+        known_hosts = set()
+        known_ips = set()
+        for a in assets:
+            h = str(a.host or "").strip().lower()
+            if h:
+                known_hosts.add(h)
+            if a.ip:
+                known_ips.add(str(a.ip).strip().lower())
+
+        for a in assets:
+            host = str(a.host or "").strip().lower()
+            if not host or host == "unknown" or "/" in host:
+                continue
+            # Skip the original target (its plan tasks were created up front).
+            same_as_target = bool(original_host) and (
+                host == original_host
+                or str(a.ip or "").strip().lower() == original_host
+            )
+            if not same_as_target and original_host and not original_is_cidr:
+                try:
+                    import ipaddress as _ipaddr
+                    _ipaddr.ip_address(host)
+                    _ipaddr.ip_address(original_host)
+                    host_is_ip = True
+                except Exception:
+                    host_is_ip = False
+                if not host_is_ip and "." in host and "." in original_host:
+                    same_as_target = host.split(".")[0] == original_host.split(".")[0]
+            if same_as_target:
+                continue
+            sc = scope_policy.check(clean_proj, host, "network_discover")
+            if not sc.get("allowed"):
+                scope_skipped.append(host)
+                continue
+            hosts_planned.append(host)
+            services = [s for s in (a.services or []) if str(s.state or "open").lower() != "closed"]
+            smb_present = False
+            for s in services:
+                svc_name = str(s.service_name or "").strip().lower()
+                port = int(s.port or 0)
+                if svc_name in ("smb", "microsoft-ds", "netbios-ssn") or port in (139, 445):
+                    smb_present = True
+                cats = _network_categories_for_service(svc_name, port, tls=bool(s.tls))
+                for cat in cats:
+                    if cat == "TLS_WEAK":
+                        role = "net:tls_audit"
+                    elif cat == "DNS_ZONE_TRANSFER":
+                        role = "net:zone_audit"
+                    else:
+                        role = "net:service_audit"
+                    specs.append({
+                        "role": role,
+                        "objective": f"Audit {cat} exposure on discovered {host}:{port or 'default'} ({svc_name or 'service'}).",
+                        "dedupe_key": f"net:discovered:{clean_proj}:{host}:{port}:{cat}",
+                        "priority": 2 if cat in ("DEFAULT_CREDS", "UNAUTH_SERVICE") else 3,
+                        "inputs": {
+                            "host": host, "port": port or None, "service": svc_name or cat.lower(),
+                            "category": cat, "categories": [cat], "target": host,
+                            "discovered": True,
+                        },
+                    })
+            if not services:
+                specs.append({
+                    "role": "net:discover",
+                    "objective": f"Discover exposed TCP/UDP services on newly found host {host}.",
+                    "dedupe_key": f"net:discover:graph:{clean_proj}:{host}",
+                    "priority": 5,
+                    "inputs": {"host": host, "target": host, "discovered": True},
+                })
+            if smb_present:
+                specs.append({
+                    "role": "net:smb_relations",
+                    "objective": f"Enumerate SMB shares and sessions on {host} (read-only).",
+                    "dedupe_key": f"net:smb_relations:{clean_proj}:{host}",
+                    "priority": 2,
+                    "inputs": {"host": host, "port": 445, "discovered": True},
+                })
+            specs.append({
+                "role": "net:neighbors",
+                "objective": f"Discover adjacent hosts/neighbors of {host} via SNMP ARP/LLDP (scope-guarded).",
+                "dedupe_key": f"net:neighbors:{clean_proj}:{host}",
+                "priority": 4,
+                "inputs": {"host": host, "discovered": True},
+            })
+
+        # Neighbor hosts referenced by collected graph edges (e.g. Server A -> Server B).
+        edge_rows = db.query(GraphEdge).filter(GraphEdge.project == clean_proj).all()
+        candidate_neighbors: List[str] = []
+        for e in edge_rows:
+            rel = str(e.relation or "").upper()
+            if rel not in graph_store.HOST_RELATIONS:
+                continue
+            try:
+                md = json.loads(e.metadata_json) if e.metadata_json else {}
+            except Exception:
+                md = {}
+            if isinstance(md, dict) and md.get("in_scope") is False:
+                continue
+            for key in (e.src_key, e.dst_key):
+                if not key.startswith("host:"):
+                    continue
+                nb = graph_store.normalize_host(key.split(":", 1)[1])
+                if not nb or nb == original_host or nb in (hosts_planned + scope_skipped):
+                    continue
+                if nb in known_hosts or nb in known_ips:
+                    # Known asset that was skipped as original target: skip.
+                    continue
+                if nb not in candidate_neighbors:
+                    candidate_neighbors.append(nb)
+
+        for nb in candidate_neighbors:
+            if len(specs) >= max(1, int(max_tasks)):
+                break
+            sc = scope_policy.check(clean_proj, nb, "network_discover")
+            if not sc.get("allowed"):
+                scope_skipped.append(nb)
+                continue
+            try:
+                from backend.target_manager import upsert_target_asset
+                nb_asset = upsert_target_asset(
+                    project=clean_proj, host=nb,
+                    notes="Discovered via graph edge (neighbor discovery)",
+                )
+                try:
+                    from backend.database import SessionLocal as _SL, TargetAsset as _TA
+                    _rdb = _SL()
+                    try:
+                        row = _rdb.query(_TA).filter(_TA.id == int(nb_asset["id"])).first()
+                        if row is not None:
+                            row.asset_type = "NETWORK"
+                            row.platform = "NETWORK"
+                            _rdb.commit()
+                    finally:
+                        _rdb.close()
+                except Exception:
+                    pass
+            except Exception:
+                pass
+            hosts_planned.append(nb)
+            specs.append({
+                "role": "net:discover",
+                "objective": f"Discover exposed services on graph-discovered neighbor host {nb}.",
+                "dedupe_key": f"net:discover:graph:{clean_proj}:{nb}",
+                "priority": 5,
+                "inputs": {"host": nb, "target": nb, "discovered": True, "discovered_via": "graph_edge"},
+            })
+
+        specs = specs[:max(1, int(max_tasks))]
+        if not specs:
+            return {
+                "platform": plat, "created": 0, "skipped": 0, "total_tasks": 0,
+                "hosts": hosts_planned, "hosts_skipped_out_of_scope": scope_skipped,
+                "by_role": {},
+            }
+        created = bulk_create_tasks(campaign_id, clean_proj, specs, db=db)
+        return {
+            "platform": plat,
+            "created": created.get("created", 0),
+            "skipped": created.get("skipped", 0),
+            "total_tasks": created.get("total", 0),
+            "hosts": hosts_planned,
+            "hosts_skipped_out_of_scope": scope_skipped,
+            "by_role": _count_specs_by_role(specs),
+        }
+    finally:
+        if close_db:
+            db.close()

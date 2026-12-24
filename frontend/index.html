@@ -18,8 +18,8 @@
     })();
   </script>
   <title>PROXSYNTH // Autonomous Security Testing Gateway &amp; Observability Platform</title>
-  <link rel="icon" type="image/svg+xml"
-    href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2306b6d4' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z'/></svg>">
+  <link rel="icon" type="image/png" href="/static/assets/proxsynth-icon.png">
+  <link rel="apple-touch-icon" href="/static/assets/proxsynth-icon.png">
 
   <!-- Local/offline fonts (air-gap safe: no external CDN requests) -->
   <link rel="stylesheet" href="/static/vendor/fonts/fonts.css?v=1.0.0">
@@ -72,7 +72,8 @@
   <link rel="stylesheet" href="/static/css/harness-components.css?v=1.0.0">
   <script src="/static/js/core/api.js?v=1.0.0"></script>
   <script src="/static/js/core/ui.js?v=1.0.0"></script>
-  <script src="/static/js/attack_surface.js?v=2.0.1"></script>
+  <script src="/static/js/attack_surface.js?v=2.0.2"></script>
+  <script src="/static/js/graph_view.js?v=1.0.0"></script>
   <script src="/static/js/oast.js?v=2.0.1"></script>
   <script src="/static/js/hypotheses.js?v=2.0.1"></script>
   <script src="/static/js/components/harness-token-monitor.js?v=1.0.0"></script>
@@ -159,10 +160,8 @@
 
       <!-- Brand (Expanded Mode) -->
       <div x-show="sidebarExpanded" class="flex items-center space-x-2.5 overflow-hidden">
-        <div class="w-8 h-8 rounded-lg bg-gradient-to-br from-indigo-500 via-indigo-600 to-emerald-500 p-0.5 flex items-center justify-center shadow-sm shrink-0">
-          <div class="w-full h-full ds-bg-void rounded-[7px] flex items-center justify-center">
-            <i data-lucide="shield-alert" class="w-4 h-4 ds-text-signal"></i>
-          </div>
+        <div class="w-8 h-8 rounded-lg ds-bg-void border ds-border-line p-1 flex items-center justify-center shadow-sm shrink-0">
+          <img src="/static/assets/proxsynth-icon.png" alt="Proxsynth" class="w-full h-full object-contain" />
         </div>
         <div class="truncate">
           <div class="font-mono font-bold text-xs tracking-wider ds-text-ink flex items-center space-x-1">
@@ -175,11 +174,9 @@
 
       <!-- Brand Icon (Collapsed Mode, click to expand) -->
       <button type="button" x-show="!sidebarExpanded" @click="toggleSidebar()"
-        class="w-8 h-8 rounded-lg bg-gradient-to-br from-indigo-500 via-indigo-600 to-emerald-500 p-0.5 flex items-center justify-center shadow-sm cursor-pointer"
+        class="w-8 h-8 rounded-lg ds-bg-void border ds-border-line p-1 flex items-center justify-center shadow-sm cursor-pointer"
         title="Expand Sidebar (Ctrl+B)" aria-label="Expand Sidebar (Ctrl+B)">
-        <span class="w-full h-full ds-bg-void rounded-[7px] flex items-center justify-center">
-          <i data-lucide="shield-alert" class="w-4 h-4 ds-text-signal"></i>
-        </span>
+        <img src="/static/assets/proxsynth-icon.png" alt="Proxsynth" class="w-full h-full object-contain" />
       </button>
     </div>
 
@@ -3702,6 +3699,20 @@
               x-text="attackSurfaceData && attackSurfaceData.summary ? attackSurfaceData.summary.vulnerable_endpoints : 0"></span>
           </div>
 
+          <button @click="openTopology()"
+            class="px-2.5 py-1.5 bg-cyan-950/80 hover:bg-cyan-900 border border-cyan-800 text-cyan-300 rounded font-bold text-xs flex items-center space-x-1 transition shadow"
+            title="Open interactive multi-target topology graph (hosts, services, lateral connections)">
+            <i data-lucide="network" class="w-3.5 h-3.5 text-cyan-300"></i>
+            <span>Topology Graph</span>
+          </button>
+
+          <button @click="openWorkflowMap()"
+            class="px-2.5 py-1.5 bg-amber-950/70 hover:bg-amber-900 border border-amber-800 text-amber-300 rounded font-bold text-xs flex items-center space-x-1 transition shadow"
+            title="Open workflow state-machine map (steps, transitions, roles, entities, business-logic candidates)">
+            <i data-lucide="workflow" class="w-3.5 h-3.5 text-amber-300"></i>
+            <span>Workflow Map</span>
+          </button>
+
           <button @click="inferHiddenEndpoints()" :disabled="isInferringRoutes"
             class="px-2.5 py-1.5 bg-indigo-600/80 hover:bg-indigo-500 text-white rounded font-bold text-xs flex items-center space-x-1 transition shadow"
             title="Predict hidden CRUD routes, parameters, and sensitive actuator endpoints">
@@ -6640,6 +6651,8 @@
           </button>
         </div>
         <div class="flex-1 min-h-0 overflow-y-auto p-4 grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div id="featureMapSvgMount" class="ds-bg-void border ds-border-line rounded-lg md:col-span-2" style="min-height:220px; max-height:45vh; overflow:hidden; margin-bottom:8px"></div>
+          <div id="featureMapNodeInspector" class="text-[10px] text-slate-300 p-2 rounded border ds-border-line ds-bg-raised md:col-span-2" style="min-height:28px"></div>
           <div class="space-y-2">
             <div class="text-[10px] uppercase font-bold text-slate-500 px-1">Features</div>
             <template x-for="feat in (featureMapData?.features || [])" :key="feat.feature_key">
@@ -6762,6 +6775,10 @@
                 <p class="text-xs text-slate-500 mt-1">Ingest target assets, crawl endpoints, or run vulnerability scanners to populate the attack topology.</p>
               </div>
             </template>
+
+            <!-- Rendered SVG topology (nodes + edges with provenance) -->
+            <div id="attackGraphSvgMount" class="ds-bg-void border ds-border-line rounded-xl"
+              style="min-height:240px; max-height:56vh; overflow:auto"></div>
 
             <!-- Layered Topology Container -->
             <div x-show="interactiveGraphData && interactiveGraphData.layers" class="space-y-4">

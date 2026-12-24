@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/assets/proxsynth-logo.png" alt="Proxsynth — Open-Source AI Penetration Testing MITM Proxy & MCP Security Gateway" width="220" />
+</p>
+
 # Proxsynth — Open-Source AI Penetration Testing MITM Proxy & MCP Security Gateway
 
 [![ProxSynth CI Pipeline](https://github.com/angganovryanputra/proxsynth/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/angganovryanputra/proxsynth/actions/workflows/ci.yml)

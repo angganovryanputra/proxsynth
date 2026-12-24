@@ -875,6 +875,53 @@ def import_bloodhound_zip(source: Any, project: str, campaign_id: str = "", db=N
                         },
                     )
 
+            # Sessions / local admins (host relationships: user -> computer).
+            for sess_key in ("Sessions", "PrivilegedSessions", "RegistrySessions"):
+                sess_val = item.get(sess_key)
+                if isinstance(sess_val, list):
+                    for sess in sess_val:
+                        uname = ""
+                        usid = ""
+                        if isinstance(sess, dict):
+                            usid = _bh_oid(
+                                sess.get("UserSID") or sess.get("UserSid") or sess.get("sid") or sess.get("SID")
+                            )
+                            hint = (
+                                sess.get("UserName") or sess.get("User") or sess.get("user")
+                                or sess.get("name") or ""
+                            )
+                            uname = resolve_ref(usid, hint if isinstance(hint, str) else str(hint))
+                        elif isinstance(sess, str):
+                            uname = resolve_ref("", sess)
+                        if uname and rec["name"]:
+                            add_edge(
+                                uname, rec["name"], "HAS_SESSION",
+                                {"source": "bloodhound_session", "user_sid": usid, "session_kind": sess_key},
+                            )
+            for la_key in ("LocalAdmins", "LocalAdmin"):
+                la_val = item.get(la_key)
+                if isinstance(la_val, list):
+                    for admin in la_val:
+                        asid = ""
+                        aname = ""
+                        if isinstance(admin, dict):
+                            asid = _bh_oid(
+                                admin.get("PrincipalSID") or admin.get("ObjectIdentifier")
+                                or admin.get("sid") or admin.get("SID")
+                            )
+                            hint = (
+                                admin.get("PrincipalName") or admin.get("Name")
+                                or admin.get("name") or admin.get("user") or ""
+                            )
+                            aname = resolve_ref(asid, hint if isinstance(hint, str) else str(hint))
+                        elif isinstance(admin, str):
+                            aname = resolve_ref("", admin)
+                        if aname and rec["name"]:
+                            add_edge(
+                                aname, rec["name"], "ADMIN_TO",
+                                {"source": "bloodhound_localadmin", "principal_sid": asid},
+                            )
+
         # Group GPO links (when present)
         for rec in parsed_entries:
             item = rec["item"]

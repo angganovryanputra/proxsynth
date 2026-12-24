@@ -1471,6 +1471,17 @@
       onclick: closePanel
     }, ["Close"]);
 
+    var topologyBtn = h("button", {
+      type: "button",
+      class: "pxd-btn pxd-btn-accent",
+      title: "Open unified multi-target topology graph (hosts, services, lateral connections)",
+      onclick: function () {
+        if (window.proxsynthGraph && typeof window.proxsynthGraph.openModal === "function") {
+          window.proxsynthGraph.openModal(state.project || currentProject() || "default");
+        }
+      }
+    }, ["Topology Graph"]);
+
     var header = h("div", { class: "pxd-header" }, [
       h("div", { class: "pxd-title-wrap" }, [
         h("div", { class: "pxd-title" }, ["Multi-Domain Console"]),
@@ -1479,6 +1490,7 @@
       h("div", { class: "pxd-header-controls" }, [
         h("label", { class: "pxd-project-label", for: "pxd-project-input" }, ["Project"]),
         projectInput,
+        topologyBtn,
         refreshBtn,
         closeBtn
       ])

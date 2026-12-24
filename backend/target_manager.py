@@ -14,6 +14,15 @@ from sqlalchemy.orm import Session
 from backend.database import SessionLocal, TargetAsset, TargetService, TargetEndpoint, Finding, HttpLog, Project
 
 
+def _tag_list(tags: Any) -> List[str]:
+    """Normalizes tags supplied as list or comma-separated string."""
+    if not tags:
+        return []
+    if isinstance(tags, str):
+        return [t.strip() for t in tags.split(",") if t.strip()]
+    return [str(t).strip() for t in tags if str(t).strip()]
+
+
 def upsert_target_asset(
     project: str = "default",
     host: str = "",
@@ -23,8 +32,13 @@ def upsert_target_asset(
     notes: str = "",
     port: Optional[int] = None
 ) -> Dict[str, Any]:
-    """Creates or updates a target host in the attack surface graph. Preserves port and auto-registers service."""
-    clean_host = host.strip().lower()
+    """Creates or updates a target host in the attack surface graph.
+
+    Preserves port, auto-registers the service, and canonicalizes host/IP
+    aliases: when a new host label resolves to an existing asset IP, the
+    existing asset is reused and an ``ALIAS_OF`` graph edge is recorded.
+    """
+    clean_host = (host or "").strip().lower()
     if not clean_host:
         raise ValueError("Host cannot be empty")
     
@@ -42,26 +56,46 @@ def upsert_target_asset(
             detected_port = int(parts[1])
     else:
         clean_host = clean_host.strip("/")
+    clean_ip = (ip or "").strip().lower()
 
     target_project = (project or "default").strip().lower()
-    tags_str = ",".join([t.strip() for t in tags]) if tags else ""
+    tag_items = _tag_list(tags)
+    tags_str = ",".join(tag_items)
 
     db = SessionLocal()
+    alias_of: Optional[str] = None
     try:
         asset = db.query(TargetAsset).filter(
             TargetAsset.project == target_project,
             TargetAsset.host == clean_host
         ).first()
 
+        # Canonical identity: match a host label / IP to an existing asset by IP.
+        if asset is None:
+            ip_lookup = clean_ip or clean_host
+            try:
+                import ipaddress as _ipaddr
+                _ipaddr.ip_address(ip_lookup)
+                is_ip = True
+            except Exception:
+                is_ip = False
+            if is_ip:
+                from sqlalchemy import or_ as _or
+                asset = db.query(TargetAsset).filter(
+                    TargetAsset.project == target_project,
+                    _or(TargetAsset.ip == ip_lookup, TargetAsset.host == ip_lookup),
+                ).first()
+                if asset is not None and asset.host.lower() != clean_host:
+                    alias_of = asset.host.lower()
+
         if asset:
-            if ip:
-                asset.ip = ip.strip()
+            if clean_ip:
+                asset.ip = clean_ip
             if os_info:
                 asset.os_info = os_info.strip()
-            if tags_str:
-                existing_tags = set(asset.tags.split(",")) if asset.tags else set()
-                new_tags = existing_tags.union(set([t.strip() for t in tags if t.strip()]))
-                asset.tags = ",".join(new_tags)
+            if tag_items:
+                existing_tags = set(t for t in (asset.tags or "").split(",") if t.strip())
+                asset.tags = ",".join(sorted(existing_tags.union(set(tag_items))))
             if notes:
                 asset.notes = notes.strip()
             asset.updated_at = datetime.now()
@@ -69,7 +103,7 @@ def upsert_target_asset(
             asset = TargetAsset(
                 project=target_project,
                 host=clean_host,
-                ip=ip.strip() if ip else None,
+                ip=clean_ip if clean_ip else None,
                 os_info=os_info.strip(),
                 tags=tags_str,
                 notes=notes.strip()
@@ -80,13 +114,43 @@ def upsert_target_asset(
         db.refresh(asset)
         res_dict = asset.to_dict()
 
+        # Record canonical alias edges (best effort, never breaks ingestion).
+        try:
+            from backend import graph_store
+            if clean_host and clean_host != asset.host.lower():
+                graph_store.upsert_edge(
+                    target_project,
+                    graph_store.host_key(clean_host),
+                    graph_store.host_key(asset.host),
+                    graph_store.REL_ALIAS_OF,
+                    src_type="host", dst_type="host",
+                    confidence=0.95,
+                    source_tool="asset_alias" if alias_of else "asset_inventory",
+                    metadata={
+                        "source": "ip_alias_match" if alias_of else "host_alias",
+                        "ip": clean_ip or clean_host,
+                    },
+                )
+            if asset.ip and asset.ip.lower() != asset.host.lower():
+                graph_store.upsert_edge(
+                    target_project,
+                    graph_store.host_key(asset.ip),
+                    graph_store.host_key(asset.host),
+                    graph_store.REL_ALIAS_OF,
+                    src_type="host", dst_type="host",
+                    confidence=0.95, source_tool="asset_inventory",
+                    metadata={"source": "asset_ip", "ip": asset.ip},
+                )
+        except Exception:
+            pass
+
         # Auto-register detected port into TargetService
         if detected_port:
             try:
                 svc_proto = "https" if detected_port in [443, 8443] else "http"
                 add_or_update_service(
                     project=target_project,
-                    host=clean_host,
+                    host=asset.host,
                     port=detected_port,
                     protocol="tcp",
                     service_name=svc_proto
@@ -139,7 +203,27 @@ def add_or_update_service(
 
         db.commit()
         db.refresh(service)
-        return service.to_dict()
+        result = service.to_dict()
+        try:
+            from backend import graph_store
+            graph_store.upsert_edge(
+                target_project,
+                graph_store.host_key(asset_dict.get("host")),
+                graph_store.service_key(asset_dict.get("host"), service.port, service.protocol),
+                graph_store.REL_HAS_SERVICE,
+                src_type="host", dst_type="service",
+                source_tool="asset_inventory",
+                metadata={
+                    "port": service.port, "protocol": service.protocol,
+                    "service_name": service.service_name, "banner": service.banner,
+                    "state": service.state, "transport": service.transport,
+                    "tls": bool(service.tls), "product": service.product,
+                    "version": service.version,
+                },
+            )
+        except Exception:
+            pass
+        return result
     finally:
         db.close()
 
@@ -206,7 +290,25 @@ def add_or_update_endpoint(
 
         db.commit()
         db.refresh(endpoint)
-        return endpoint.to_dict()
+        result = endpoint.to_dict()
+        try:
+            from backend import graph_store
+            graph_store.upsert_edge(
+                target_project,
+                graph_store.host_key(asset_dict.get("host")),
+                graph_store.endpoint_key(endpoint.id),
+                graph_store.REL_HAS_ENDPOINT,
+                src_type="host", dst_type="endpoint",
+                source_tool="asset_inventory",
+                metadata={
+                    "method": endpoint.method, "path": endpoint.path, "url": endpoint.url,
+                    "auth_required": bool(endpoint.auth_required),
+                    "tested_status": endpoint.tested_status,
+                },
+            )
+        except Exception:
+            pass
+        return result
     finally:
         db.close()
 
@@ -333,6 +435,15 @@ def auto_ingest_url_to_target_graph(
             return
 
         clean_project = (project or "default").strip().lower()
+        # Scope guard: observations from out-of-scope hosts must not contaminate
+        # the target knowledge graph of a restricted engagement.
+        try:
+            from backend.scope_policy import check as _scope_check
+            _sc = _scope_check(clean_project, host, "http_observe", port=port)
+            if not _sc.get("allowed"):
+                return
+        except Exception:
+            pass
         is_loopback = host in ["localhost", "127.0.0.1", "0.0.0.0", "::1"] or host.endswith(".local")
         # 2. Prevent dummy loopback targets from contaminating named target projects (e.g. lottechem)
         if is_loopback and clean_project not in ["default", "local", "lab", "test", "dev"]:
@@ -367,8 +478,26 @@ def delete_target_asset(asset_id: int, project: Optional[str] = None) -> bool:
         asset = q.first()
         if not asset:
             return False
+        clean_proj = (asset.project or project or "default").strip().lower()
+        host = (asset.host or "").lower()
+        keys = [f"host:{host}"]
+        try:
+            from backend import graph_store
+            for s in (asset.services or []):
+                keys.append(graph_store.service_key(host, s.port, s.protocol))
+            for e in (asset.endpoints or []):
+                keys.append(graph_store.endpoint_key(e.id))
+        except Exception:
+            keys = [f"host:{host}"]
         db.delete(asset)
         db.commit()
+        try:
+            from backend import graph_store
+            graph_store.delete_node_edges(clean_proj, keys)
+            if host:
+                graph_store.delete_edges_matching(clean_proj, [f"share:{host}:"])
+        except Exception:
+            pass
         return True
     except Exception:
         db.rollback()
@@ -385,12 +514,18 @@ def delete_target_endpoint(endpoint_id: int, project: Optional[str] = None) -> b
         endpoint = q.first()
         if not endpoint:
             return False
+        asset = db.query(TargetAsset).filter(TargetAsset.id == endpoint.asset_id).first()
         if project and project.strip().lower() != "all":
-            asset = db.query(TargetAsset).filter(TargetAsset.id == endpoint.asset_id).first()
             if not asset or asset.project != project.strip().lower():
                 return False
+        clean_proj = (asset.project if asset else (project or "default")).strip().lower()
         db.delete(endpoint)
         db.commit()
+        try:
+            from backend import graph_store
+            graph_store.delete_node_edges(clean_proj, [graph_store.endpoint_key(int(endpoint_id))])
+        except Exception:
+            pass
         return True
     except Exception:
         db.rollback()
@@ -407,12 +542,22 @@ def delete_target_service(service_id: int, project: Optional[str] = None) -> boo
         service = q.first()
         if not service:
             return False
+        asset = db.query(TargetAsset).filter(TargetAsset.id == service.asset_id).first()
         if project and project.strip().lower() != "all":
-            asset = db.query(TargetAsset).filter(TargetAsset.id == service.asset_id).first()
             if not asset or asset.project != project.strip().lower():
                 return False
+        clean_proj = (asset.project if asset else (project or "default")).strip().lower()
+        host = (asset.host if asset else "").lower()
+        port, proto = service.port, service.protocol
         db.delete(service)
         db.commit()
+        try:
+            from backend import graph_store
+            graph_store.delete_node_edges(
+                clean_proj, [graph_store.service_key(host, port, proto)],
+            )
+        except Exception:
+            pass
         return True
     except Exception:
         db.rollback()
@@ -422,7 +567,7 @@ def delete_target_service(service_id: int, project: Optional[str] = None) -> boo
 
 
 def clear_target_graph(project: str = "default") -> int:
-    """Clears all target assets, services, and endpoints for a specific project or all projects."""
+    """Clears all target assets, services, endpoints, and graph edges for a project or all projects."""
     target_project = (project or "default").strip().lower()
     db = SessionLocal()
     try:
@@ -434,6 +579,15 @@ def clear_target_graph(project: str = "default") -> int:
         for a in assets:
             db.delete(a)
         db.commit()
+        try:
+            from backend.database import GraphEdge
+            gq = db.query(GraphEdge)
+            if target_project != "all":
+                gq = gq.filter(GraphEdge.project == target_project)
+            gq.delete(synchronize_session=False)
+            db.commit()
+        except Exception:
+            db.rollback()
         return count
     except Exception:
         db.rollback()

@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import sys
 import time
 import uuid
@@ -33,9 +34,11 @@ from backend.agent_runtime import (
     cancel_campaign_tasks,
     claim_next_task,
     complete_task,
+    defer_task,
     delegation_block,
     fail_task,
     list_artifacts,
+    plan_discovered_targets,
     plan_tasks,
     requeue_expired,
     task_counts,
@@ -78,6 +81,90 @@ async def _broadcast(event: Dict[str, Any]) -> None:
         pass
 
 
+# Tracks operator steering notes already applied to task priorities (per campaign).
+_STEER_APPLIED: Dict[str, set] = {}
+_STEER_STOPWORDS = {
+    "focus", "focused", "please", "the", "and", "for", "with", "this", "that",
+    "from", "into", "only", "also", "then", "more", "less", "prioritize",
+    "priority", "check", "look", "audit", "scan", "target", "targets", "note",
+}
+
+
+def apply_operator_steer(campaign_id: str, project: Optional[str] = None) -> Dict[str, Any]:
+    """Consumes new operator steering notes by boosting matching PENDING task priorities.
+
+    Idempotent: each operator_note artifact is applied once per campaign.
+    """
+    cid = (campaign_id or "").strip()
+    if not cid:
+        return {"applied_notes": 0, "tasks_boosted": 0, "task_ids": []}
+    applied = _STEER_APPLIED.setdefault(cid, set())
+    try:
+        artifacts = list_artifacts(cid, kind="operator_note", limit=50)
+    except Exception:
+        return {"applied_notes": 0, "tasks_boosted": 0, "task_ids": []}
+    notes: List[tuple] = []
+    for art in reversed(artifacts):  # oldest -> newest
+        aid = art.get("id")
+        key = str(aid if aid is not None else f"{art.get('created_at')}:{art.get('payload')}")
+        if key in applied:
+            continue
+        payload = art.get("payload") or {}
+        note = str(payload.get("note") if isinstance(payload, dict) else payload or "").strip()
+        if not note:
+            applied.add(key)
+            continue
+        tokens = {
+            t for t in re.findall(r"[a-z0-9_./:-]{3,}", note.lower())
+            if t not in _STEER_STOPWORDS
+        }
+        if not tokens:
+            applied.add(key)
+            continue
+        notes.append((key, note, tokens))
+    if not notes:
+        return {"applied_notes": 0, "tasks_boosted": 0, "task_ids": [], "pending_notes": 0}
+
+    boosted_ids: List[str] = []
+    applied_notes = 0
+    db = SessionLocal()
+    try:
+        from backend.database import AgentTask
+        clean_proj = _clean_project(project) if project else ""
+        q = db.query(AgentTask).filter(AgentTask.campaign_id == cid, AgentTask.status == "PENDING")
+        if clean_proj:
+            q = q.filter(AgentTask.project == clean_proj)
+        tasks = q.all()
+        for key, note, tokens in notes:
+            hit_any = False
+            for t in tasks:
+                haystack = f"{t.objective or ''} {t.role or ''} {t.inputs_json or ''}".lower()
+                if any(tok in haystack for tok in tokens):
+                    old_prio = int(t.priority or 0)
+                    t.priority = min(99, old_prio + 25)
+                    hit_any = True
+                    if t.task_id not in boosted_ids:
+                        boosted_ids.append(t.task_id)
+            if hit_any:
+                applied.add(key)
+                applied_notes += 1
+            else:
+                # No current task matched; mark applied so we do not loop forever.
+                applied.add(key)
+        if boosted_ids:
+            db.commit()
+        return {
+            "applied_notes": applied_notes,
+            "tasks_boosted": len(boosted_ids),
+            "task_ids": boosted_ids[:25],
+        }
+    except Exception:
+        db.rollback()
+        return {"applied_notes": 0, "tasks_boosted": 0, "task_ids": []}
+    finally:
+        db.close()
+
+
 def _report_skeleton(campaign_id: str, target: str, project: str, goal: str) -> Dict[str, Any]:
     return {
         "campaign_id": campaign_id,
@@ -96,6 +183,8 @@ def _report_skeleton(campaign_id: str, target: str, project: str, goal: str) -> 
             "endpoints_mapped": 0,
             "features_mapped": 0,
             "workflows_inferred": 0,
+            "workflows_mapped": 0,
+            "bizlogic_candidates": 0,
             "tasks_planned": 0,
             "tasks_done": 0,
             "tasks_failed": 0,
@@ -270,6 +359,18 @@ async def _execute_task(task: Dict[str, Any], project: str) -> Dict[str, Any]:
         except Exception:
             pass
 
+    if role.startswith("bizlogic:"):
+        mutation = role.split(":", 1)[1].strip()
+        from backend.workflow_executor import run_workflow_audit
+        res = await run_workflow_audit(
+            clean_proj,
+            str(inputs.get("workflow_id") or ""),
+            mutation,
+            campaign_id=task.get("campaign_id", ""),
+            fixture=inputs.get("fixture"),
+        )
+        return res
+
     if role.startswith("vuln:"):
         from backend.worker_swarm import CoverageCategoryWorker
 
@@ -327,7 +428,7 @@ async def _execute_task(task: Dict[str, Any], project: str) -> Dict[str, Any]:
             vuln_focus="auto",
             project=clean_proj,
         )
-        return {
+        out: Dict[str, Any] = {
             "status": "DONE",
             "feature_key": inputs.get("feature_key"),
             "feature_kind": inputs.get("feature_kind"),
@@ -335,6 +436,18 @@ async def _execute_task(task: Dict[str, Any], project: str) -> Dict[str, Any]:
                 k: res.get(k) for k in ("status", "engine", "vulnerable", "findings", "summary") if k in res
             },
         }
+        try:
+            from backend.business_logic_context import build_business_logic_context
+            bl_hint = build_business_logic_context(
+                clean_proj,
+                feature_key=inputs.get("feature_key"),
+                budget_tokens=400,
+            )
+            if isinstance(bl_hint, dict) and bl_hint.get("status") == "success":
+                out["business_logic"] = bl_hint
+        except Exception:
+            pass
+        return out
 
     if role == "verify":
         finding_id = inputs.get("finding_id")
@@ -406,7 +519,8 @@ async def _execute_task(task: Dict[str, Any], project: str) -> Dict[str, Any]:
         )
         return {"status": "DONE", "summary": summary}
 
-    return {"status": "DONE", "note": f"No in-process executor for role '{role}'; available for host delegation."}
+    return {"status": "NEEDS_DELEGATION", "reason": f"NO_IN_PROCESS_EXECUTOR:{role}",
+            "note": f"No in-process executor for role '{role}'; available for host delegation."}
 
 
 def _count_pending_vuln_tasks(campaign_id: str) -> int:
@@ -438,6 +552,11 @@ async def _worker_loop(
     failed = 0
     while budget_counter[0] < budget_tasks:
         await _wait_if_paused(campaign_id)
+        # Consume new operator steering notes before each claim (idempotent).
+        try:
+            apply_operator_steer(campaign_id, project)
+        except Exception:
+            pass
         task = claim_next_task(
             campaign_id=campaign_id,
             owner=worker_id,
@@ -456,7 +575,24 @@ async def _worker_loop(
                 "worker": worker_id,
             })
             result = await _execute_task(task, project)
-            if str((result or {}).get("status", "")).upper() in ("FAILED", "ERROR"):
+            res_status = str((result or {}).get("status", "")).upper()
+            if res_status in ("NEEDS_DELEGATION", "NO_IN_PROCESS_EXECUTOR", "DEFERRED_FOR_DELEGATION"):
+                # Hand the task to host sub-agents: keep it PENDING under the
+                # delegate: prefix so delegation_block() surfaces it.
+                deferred = defer_task(
+                    task["task_id"],
+                    reason=str((result or {}).get("reason") or res_status),
+                    result=result or {},
+                )
+                await _broadcast({
+                    "event": "task_delegated",
+                    "campaign_id": campaign_id,
+                    "task_id": task["task_id"],
+                    "role": (deferred or {}).get("role", task["role"]),
+                    "worker": worker_id,
+                    "reason": str((result or {}).get("reason") or res_status),
+                })
+            elif res_status in ("FAILED", "ERROR"):
                 failed += 1
                 fail_task(
                     task["task_id"],
@@ -586,13 +722,63 @@ async def _finish_domain_engagement(
     add_artifact(campaign_id, "plan", plan, project=clean_proj)
     await _broadcast({"event": "phase", "campaign_id": campaign_id, "phase": "PLANNING",
                       "tasks": plan.get("total_tasks", 0)})
+    try:
+        steer_res = apply_operator_steer(campaign_id, clean_proj)
+        if steer_res.get("tasks_boosted"):
+            report["operator_steering"] = steer_res
+    except Exception:
+        pass
 
-    # ---------------- WORKER POOL ----------------
+    # ---------------- WORKER POOL (with discovery-driven replanning) ----------------
     _set_phase(report, "WORKER_POOL")
-    pool_res = await _run_worker_pool(
-        campaign_id=campaign_id, project=clean_proj,
-        concurrency=concurrency, budget_tasks=budget_tasks,
-    )
+    total_processed = 0
+    total_failed = 0
+    workers_used = 0
+    rounds_meta: List[Dict[str, Any]] = []
+    budget_remaining = max(1, int(budget_tasks or 1))
+    for _round_idx in range(3):
+        pool_res = await _run_worker_pool(
+            campaign_id=campaign_id, project=clean_proj,
+            concurrency=concurrency, budget_tasks=budget_remaining,
+        )
+        workers_used = max(workers_used, int(pool_res.get("workers", 0) or 0))
+        total_processed += int(pool_res.get("processed", 0) or 0)
+        total_failed += int(pool_res.get("failed", 0) or 0)
+        budget_remaining = max(0, budget_remaining - int(pool_res.get("processed", 0) or 0))
+        rounds_meta.append({
+            "round": _round_idx + 1,
+            "processed": pool_res.get("processed", 0),
+            "failed": pool_res.get("failed", 0),
+        })
+        if budget_remaining <= 0:
+            break
+        try:
+            disc = plan_discovered_targets(
+                campaign_id=campaign_id, project=clean_proj,
+                platform=eng_platform, target=target, max_tasks=budget_remaining,
+            )
+        except Exception as ex:
+            disc = {"created": 0, "error": str(ex)}
+        report["discovered_expansion"] = disc
+        if not disc.get("created"):
+            break
+        _record_decision(
+            report, "DISCOVERY_REPLAN",
+            f"Discovery fan-out created {disc.get('created', 0)} task(s) for "
+            f"{len(disc.get('hosts') or [])} host(s).",
+        )
+        await _broadcast({
+            "event": "phase", "campaign_id": campaign_id, "phase": "DISCOVERY_REPLAN",
+            "tasks_created": disc.get("created", 0),
+        })
+
+    pool_res = {
+        "workers": workers_used,
+        "processed": total_processed,
+        "failed": total_failed,
+        "budget_used": max(0, int(budget_tasks or 1) - budget_remaining),
+        "rounds": rounds_meta,
+    }
     report["worker_pool"] = pool_res
     _record_decision(
         report, "WORKER_POOL",
@@ -833,6 +1019,40 @@ async def _execute_engagement(
         except Exception as ex:
             surface["feature_graph"] = {"error": str(ex)}
         try:
+            from backend.workflow_inferer import sync_workflows
+            from backend.business_logic_context import build_business_logic_context
+            sync_res = sync_workflows(clean_proj) or {}
+            bl_ctx = build_business_logic_context(clean_proj, budget_tokens=800) or {}
+            bl_summary = bl_ctx.get("summary") or {}
+            workflow_count = int(bl_summary.get("workflow_count") or sync_res.get("workflow_count") or 0)
+            candidate_count = int(bl_summary.get("candidate_count") or sync_res.get("candidate_count") or 0)
+            pending_count = int(bl_summary.get("pending_count") or 0)
+            suggested_compact = []
+            for sc in (bl_ctx.get("suggested_candidates") or [])[:5]:
+                if not isinstance(sc, dict):
+                    continue
+                suggested_compact.append({
+                    "workflow_id": sc.get("workflow_id") or "",
+                    "candidate_id": sc.get("candidate_id") or "",
+                    "mutation": sc.get("mutation") or "",
+                    "title": sc.get("title") or "",
+                    "priority": int(sc.get("priority") or 0),
+                    "status": sc.get("status") or "PENDING",
+                    "invariant": sc.get("invariant") or "",
+                    "target_url": sc.get("target_url") or "",
+                    "feature_key": sc.get("feature_key") or "",
+                })
+            surface["business_logic"] = {
+                "workflow_count": workflow_count,
+                "candidate_count": candidate_count,
+                "pending_count": pending_count,
+                "suggested_candidates": suggested_compact,
+            }
+            report["metrics"]["workflows_mapped"] = workflow_count
+            report["metrics"]["bizlogic_candidates"] = candidate_count
+        except Exception as ex:
+            surface["business_logic"] = {"error": str(ex)}
+        try:
             wf = infer_workflow_state_machine(project=clean_proj)
             surface["workflows"] = {
                 "workflow_count": wf.get("workflow_count", 0),
@@ -905,6 +1125,12 @@ async def _execute_engagement(
             "event": "phase", "campaign_id": campaign_id, "phase": "PLANNING",
             "tasks": plan.get("total_tasks", 0),
         })
+        try:
+            steer_res = apply_operator_steer(campaign_id, clean_proj)
+            if steer_res.get("tasks_boosted"):
+                report["operator_steering"] = steer_res
+        except Exception:
+            pass
 
         # ---------------- Phase 5: parallel worker pool ----------------
         _set_phase(report, "WORKER_POOL")
@@ -981,14 +1207,8 @@ async def _execute_engagement(
                 .filter(TargetAsset.project == clean_proj)
                 .count()
             )
-            findings = (
-                db.query(Finding)
-                .join(HttpLog)
-                .filter(HttpLog.project == clean_proj)
-                .order_by(Finding.id.desc())
-                .limit(100)
-                .all()
-            )
+            from backend.graph_builder import project_findings
+            findings = project_findings(db, clean_proj)[:100]
             findings_list = [f.to_dict() for f in findings]
         finally:
             db.close()
@@ -1020,6 +1240,37 @@ async def _execute_engagement(
             gaps = {"open_gaps": []}
         report["coverage"] = cov
         report["residual_gaps"] = gaps.get("open_gaps", [])
+
+        try:
+            from backend.workflow_inferer import list_workflows
+            wfs = list_workflows(clean_proj) or []
+            status_counts: Dict[str, int] = {}
+            confirmed: List[Dict[str, Any]] = []
+            for wf_row in wfs:
+                if not isinstance(wf_row, dict):
+                    continue
+                wf_id_val = str(wf_row.get("workflow_id") or "")
+                for cand_row in wf_row.get("candidates") or []:
+                    if not isinstance(cand_row, dict):
+                        continue
+                    st = str(cand_row.get("status") or "PENDING").strip().upper()
+                    status_counts[st] = status_counts.get(st, 0) + 1
+                    if st == "CONFIRMED" and len(confirmed) < 20:
+                        confirmed.append({
+                            "workflow_id": cand_row.get("workflow_id") or wf_id_val,
+                            "mutation": cand_row.get("mutation") or "",
+                            "title": cand_row.get("title") or "",
+                            "verdict": cand_row.get("verdict"),
+                            "finding_id": cand_row.get("finding_id"),
+                            "evidence_id": cand_row.get("evidence_id"),
+                        })
+            report["business_logic_summary"] = {
+                "workflow_count": len(wfs),
+                "candidate_counts_by_status": status_counts,
+                "confirmed_candidates": confirmed[:20],
+            }
+        except Exception as ex:
+            report["business_logic_summary"] = {"error": str(ex)}
 
         report["report_summary"] = (
             f"Engagement on {target or clean_proj}: mapped {endpoints_mapped} endpoint(s) and "

@@ -330,6 +330,7 @@ window.AttackSurfaceModule = {
           this.showFeatureMapModal = true;
           this.$nextTick(() => {
             if (window.lucide) lucide.createIcons();
+            setTimeout(() => { try { this.renderFeatureMapSvg(); } catch (e) { } }, 60);
           });
         } else {
           alert('Failed to map application features');
@@ -360,12 +361,117 @@ window.AttackSurfaceModule = {
         this.showAttackPathsModal = true;
         this.$nextTick(() => {
           if (window.lucide) lucide.createIcons();
+          setTimeout(() => { try { this.renderAttackGraphSvg(); } catch (e) { } }, 60);
         });
       } catch (err) {
         alert('Failed to generate attack paths: ' + err);
       } finally {
         this.isGeneratingAttackPaths = false;
       }
+    },
+
+    openTopology() {
+      let proj = this.selectedProject || 'default';
+      if (proj === 'ALL') proj = 'all';
+      if (window.proxsynthGraph && typeof window.proxsynthGraph.openModal === 'function') {
+        window.proxsynthGraph.openModal(proj);
+      }
+    },
+
+    openWorkflowMap() {
+      let proj = this.selectedProject || 'default';
+      if (proj === 'ALL') proj = 'all';
+      if (window.proxsynthGraph && typeof window.proxsynthGraph.openModal === 'function') {
+        window.proxsynthGraph.openModal(proj, { mode: 'workflow' });
+      }
+    },
+
+    clearNode(node) {
+      if (!node) return;
+      while (node.firstChild) node.removeChild(node.firstChild);
+    },
+
+    updateFeatureMapInspector(node) {
+      const el = document.getElementById('featureMapNodeInspector');
+      if (!el) return;
+      this.clearNode(el);
+      if (!node) {
+        const hint = document.createElement('div');
+        hint.textContent = 'Select a feature node in the graph to inspect its attributes.';
+        el.appendChild(hint);
+        return;
+      }
+      const addLine = (text, bold) => {
+        const row = document.createElement('div');
+        if (bold) row.style.fontWeight = '700';
+        row.style.wordBreak = 'break-word';
+        row.textContent = text;
+        el.appendChild(row);
+      };
+      addLine(node.label || node.id, true);
+      addLine('id: ' + node.id);
+      addLine('type: ' + (node.type || 'unknown'));
+      const attrs = (node.attrs && typeof node.attrs === 'object') ? node.attrs : {};
+      Object.keys(attrs).forEach(function (k) {
+        let v = attrs[k];
+        if (v === '' || v === null || v === undefined) return;
+        if (typeof v === 'object') { try { v = JSON.stringify(v); } catch (e) { v = String(v); } }
+        addLine(k + ': ' + String(v));
+      });
+    },
+
+    renderFeatureMapSvg() {
+      const mount = document.getElementById('featureMapSvgMount');
+      if (!mount || !window.proxsynthGraph) return;
+      const self = this;
+      const data = this.featureMapData;
+      if (!data || !Array.isArray(data.features) || !data.features.length) {
+        this.clearNode(mount);
+        this.updateFeatureMapInspector(null);
+        return;
+      }
+      const graph = {
+        project: data.project,
+        nodes: data.features.map(f => ({
+          id: 'feature:' + f.feature_key,
+          type: 'feature',
+          label: f.name || f.feature_key,
+          attrs: f
+        })),
+        edges: (data.edges || []).map(e => ({
+          source: 'feature:' + e.src_key,
+          target: 'feature:' + e.dst_key,
+          relation: e.relation
+        }))
+      };
+      this.updateFeatureMapInspector(null);
+      window.proxsynthGraph.render(mount, graph, {
+        maxNodes: 120,
+        showEdgeLabels: true,
+        onSelect: function (node) {
+          if (self) {
+            self.selectedGraphNode = node;
+            self.updateFeatureMapInspector(node);
+          }
+        }
+      });
+    },
+
+    renderAttackGraphSvg() {
+      const mount = document.getElementById('attackGraphSvgMount');
+      if (!mount || !window.proxsynthGraph) return;
+      const data = this.interactiveGraphData;
+      if (!data || !Array.isArray(data.nodes) || !data.nodes.length) return;
+      const self = this;
+      window.proxsynthGraph.render(mount, data, {
+        maxNodes: 120,
+        showEdgeLabels: true,
+        onSelect: function (node) {
+          self.selectedGraphNode = Object.assign({}, node, {
+            detail: node.detail || node.details || (node.attrs ? JSON.stringify(node.attrs) : ''),
+          });
+        }
+      });
     },
 
     async fetchInteractiveAttackGraph() {
@@ -378,6 +484,7 @@ window.AttackSurfaceModule = {
           this.interactiveGraphData = await resp.json();
           this.$nextTick(() => {
             if (window.lucide) lucide.createIcons();
+            setTimeout(() => { try { this.renderAttackGraphSvg(); } catch (e) { } }, 30);
           });
         }
       } catch (err) {

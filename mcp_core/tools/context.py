@@ -100,7 +100,7 @@ async def proxsynth_context(
     agent_id: str = "primary_agent",
     body: Optional[str] = None,
     content_type: str = "text/html",
-    token_budget: int = 500,
+    token_budget: Optional[int] = None,
     highlight_reflection: Optional[str] = None,
     log_id: Optional[int] = None,
     harness_action: Literal["summary", "record_tested", "workflow_state"] = "summary",
@@ -111,12 +111,16 @@ async def proxsynth_context(
     host: Optional[str] = None,
     check_only: bool = True,
     force: bool = False,
-    platform: Optional[str] = None
+    platform: Optional[str] = None,
+    workflow_id: Optional[str] = None,
+    focus: Optional[str] = None,
+    feature_key: Optional[str] = None
 ) -> str:
     """
-    [HEXAGON SUPER-TOOL: WORKSPACE CONTEXT, ONBOARDING & HARNESS STATE]
-    One hub for project scope, proxy env, manifest, target onboarding, context compression,
-    coverage matrix, harness state ledger, and system updates.
+    [HEXAGON SUPER-TOOL: WORKSPACE CONTEXT & HARNESS]
+    Scope, proxy env, manifest, onboarding, compression, coverage, harness, updates.
+    features: workflow_id (unknown -> not_found), focus="business_logic"|"workflow" + feature_key/host;
+    budget default 1500 (token_budget, min 200), normal hint 500.
     """
     clean_action = (action or "get").strip().lower()
     try:
@@ -153,6 +157,9 @@ async def proxsynth_context(
                     "resource://playbooks/autonomous-pentest",
                     "resource://playbooks/finding-triage",
                     "resource://surface/features",
+                    "resource://surface/workflows",
+                    "resource://surface/business_logic",
+                    "resource://workflow/{workflow_id}",
                     "resource://agents/tasks",
                     "resource://campaigns/{campaign_id}/status",
                     "resource://surface/network",
@@ -189,7 +196,7 @@ async def proxsynth_context(
             return await proxsynth_compress_context(
                 body=body,
                 content_type=content_type,
-                token_budget=token_budget,
+                token_budget=token_budget if token_budget is not None else 500,
                 highlight_reflection=highlight_reflection,
                 log_id=log_id,
             )
@@ -222,16 +229,41 @@ async def proxsynth_context(
             })
         if clean_action == "features":
             proj = _resolve_project(project, allow_all=True)
+            all_view = str(proj or "").strip().lower() in ("all", "*", "any", "global")
+            # Persisted workflow reads always target a concrete project (never "all").
+            wf_proj = (_resolve_project(project, allow_all=False) if all_view else proj) or DEFAULT_PROJECT
             if platform and (platform or "").strip().lower() not in ("auto", "web"):
                 from backend.domain_intake import surface_for_platform
                 surf = surface_for_platform(platform, proj)
                 return _emit({"status": "success", **surf})
+            if workflow_id or (focus or "").strip().lower() in ("business_logic", "business-logic", "workflow"):
+                from backend.business_logic_context import build_business_logic_context
+                focus_budget = int(token_budget) if token_budget is not None else 1500
+                return _emit(build_business_logic_context(
+                    wf_proj,
+                    workflow_id=workflow_id,
+                    feature_key=feature_key,
+                    budget_tokens=max(200, focus_budget),
+                    host=host,
+                ))
             from backend.feature_graph_builder import get_feature_graph
-            from backend.workflow_inferer import infer_workflow_state_machine
+            from backend.workflow_inferer import infer_workflow_state_machine, list_workflows
             from backend.attack_path import build_attack_path_graph
+            from backend.business_logic_context import build_business_logic_context
             fg = get_feature_graph(project=proj, host=host)
             wf = infer_workflow_state_machine(project=proj)
             ap = build_attack_path_graph(project=proj)
+            try:
+                persisted_workflow_count = len(list_workflows(wf_proj))
+            except Exception:
+                persisted_workflow_count = 0
+            bl_budget = int(token_budget) if token_budget is not None else 500
+            try:
+                business_logic = build_business_logic_context(
+                    wf_proj, budget_tokens=max(200, bl_budget)
+                )
+            except Exception as ex:
+                business_logic = {"status": "error", "error": str(ex)}
             return _emit({
                 "status": "success",
                 "project": proj,
@@ -245,6 +277,8 @@ async def proxsynth_context(
                 "attack_path_nodes": ap.get("total_nodes", 0),
                 "attack_path_edges": ap.get("total_edges", 0),
                 "attack_path_chains": (ap.get("critical_chains") or [])[:10],
+                "business_logic": business_logic,
+                "persisted_workflow_count": persisted_workflow_count,
             })
         if clean_action == "behavior":
             proj = _resolve_project(project, allow_all=False)

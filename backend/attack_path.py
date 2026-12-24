@@ -84,21 +84,47 @@ def build_attack_path_graph(project: str = "default") -> Dict[str, Any]:
     """
     target_project = (project or "default").strip().lower()
 
+    from backend.graph_builder import project_findings
+    from backend.database import EvidenceRecord
+
     db = SessionLocal()
     try:
         if target_project in ["all", "*", "any", "global"]:
             assets = db.query(TargetAsset).all()
-            findings = db.query(Finding).join(HttpLog).all()
+            findings = project_findings(db, target_project)
             sessions = db.query(ActiveSession).all()
             hypotheses = db.query(TestingHypothesis).filter(TestingHypothesis.status.in_(["CONFIRMED", "TESTING"])).all()
+            ev_rows = db.query(EvidenceRecord).all()
         else:
             assets = db.query(TargetAsset).filter(TargetAsset.project == target_project).all()
-            findings = db.query(Finding).join(HttpLog).filter(HttpLog.project == target_project).all()
+            # Union web findings (log_id) AND evidence-only domain findings (evidence_id).
+            findings = project_findings(db, target_project)
             sessions = db.query(ActiveSession).filter(ActiveSession.project == target_project).all()
             hypotheses = db.query(TestingHypothesis).filter(
                 TestingHypothesis.project == target_project,
                 TestingHypothesis.status.in_(["CONFIRMED", "TESTING"])
             ).all()
+            ev_rows = db.query(EvidenceRecord).filter(EvidenceRecord.project == target_project).all()
+        ev_by_id = {e.evidence_id: e for e in ev_rows}
+
+        def _finding_host(finding) -> str:
+            log = getattr(finding, "log", None)
+            if log is not None and getattr(log, "host", ""):
+                return str(log.host).strip().lower()
+            ev = ev_by_id.get(str(getattr(finding, "evidence_id", "") or ""))
+            if ev is not None and getattr(ev, "target_ref", ""):
+                ref = str(ev.target_ref).strip()
+                if "://" in ref:
+                    try:
+                        import urllib.parse as _up
+                        ref = _up.urlparse(ref).hostname or ref
+                    except Exception:
+                        pass
+                ref = ref.split("/")[0]
+                if ref.count(":") == 1 and ref.split(":")[1].isdigit():
+                    ref = ref.split(":")[0]
+                return ref.strip().lower()
+            return ""
 
         nodes = []
         edges = []
@@ -110,12 +136,15 @@ def build_attack_path_graph(project: str = "default") -> Dict[str, Any]:
                 existing_node_ids.add(n_dict["id"])
                 nodes.append(n_dict)
 
-        def _add_edge(from_id, to_id, rel):
-            edges.append({
+        def _add_edge(from_id, to_id, rel, **extra):
+            e = {
                 "from": from_id,
                 "to": to_id,
                 "relationship": rel
-            })
+            }
+            if extra:
+                e.update(extra)
+            edges.append(e)
 
         # 1. Entry Point Node
         entry_node_id = "node_entry"
@@ -127,6 +156,9 @@ def build_attack_path_graph(project: str = "default") -> Dict[str, Any]:
         })
 
         asset_map = {}
+        asset_ip_map = {}
+        asset_by_node_id = {}
+        host_asset_node = {}
         endpoint_node_map = {}
         protected_endpoints = []
 
@@ -134,6 +166,11 @@ def build_attack_path_graph(project: str = "default") -> Dict[str, Any]:
         for a in assets:
             a_node_id = f"asset_{a.id}"
             asset_map[a.host.lower()] = a_node_id
+            asset_by_node_id[a_node_id] = a
+            host_asset_node[f"host:{a.host.strip().lower()}"] = a_node_id
+            if getattr(a, "ip", None):
+                asset_ip_map[str(a.ip).strip().lower()] = a_node_id
+                host_asset_node[f"host:{str(a.ip).strip().lower()}"] = a_node_id
             exposure_cat, display_ip, relationship = _evaluate_asset_exposure(a)
 
             badge = f" [{exposure_cat}]" if exposure_cat in ["Firewalled", "Internal"] else ""
@@ -205,6 +242,8 @@ def build_attack_path_graph(project: str = "default") -> Dict[str, Any]:
 
         # 4. Findings & Exploitation Nodes
         finding_nodes = []
+        finding_host_map = {}
+        asset_findings = {}
         auth_harvesting_findings = []
         high_impact_findings = []
 
@@ -213,22 +252,31 @@ def build_attack_path_graph(project: str = "default") -> Dict[str, Any]:
             f_sev = (f.severity or "MEDIUM").upper()
             cat_upper = (f.category or "").upper()
             title_upper = (f.title or "").upper()
+            f_host = _finding_host(f)
+            finding_host_map[f.id] = f_host
 
             _add_node({
                 "id": f_node_id,
                 "label": f"[{f_sev}] {f.title}",
                 "type": "VULNERABILITY",
                 "severity": f_sev,
-                "category": f.category
+                "category": f.category,
+                "host": f_host,
+                "platform": getattr(f, "platform", "WEB") or "WEB",
             })
             finding_nodes.append((f, f_node_id))
 
             # Connect Finding to originating Host / Endpoint
             host_node_id = None
-            if f.log and f.log.host:
-                host_node_id = asset_map.get(f.log.host.lower())
+            if f_host:
+                host_node_id = asset_map.get(f_host) or asset_ip_map.get(f_host)
+                if host_node_id is None:
+                    # short hostname match (e.g. FQDN vs NetBIOS)
+                    short = f_host.split(".")[0]
+                    host_node_id = asset_map.get(short) or asset_ip_map.get(short)
                 if host_node_id:
                     _add_edge(host_node_id, f_node_id, "EXPLOITS")
+                    asset_findings.setdefault(host_node_id, []).append((f, f_node_id))
                 else:
                     _add_edge(entry_node_id, f_node_id, "EXPLOITS_EXTERNAL")
             else:
@@ -307,7 +355,7 @@ def build_attack_path_graph(project: str = "default") -> Dict[str, Any]:
                                 f"Stage 6: Crown Jewel Compromise -> {h_label}"
                             ],
                             "exploit_step": hf.title,
-                            "target_host": hf.log.host if hf.log else "Target",
+                            "target_host": finding_host_map.get(hf.id, "Target"),
                             "path_nodes": chain_path
                         })
                         created_multi_hop = True
@@ -315,9 +363,75 @@ def build_attack_path_graph(project: str = "default") -> Dict[str, Any]:
                     if created_multi_hop:
                         break
 
+        # 5b. Lateral / cross-host movement edges projected from unified GraphEdge store
+        lateral_added = 0
+        try:
+            from backend.graph_builder import lateral_edges as _lateral_edges
+            _seen_lateral = set()
+            for le in _lateral_edges(target_project):
+                src_key = str(le.get("src_key") or "")
+                dst_key = str(le.get("dst_key") or "")
+                src_nid = host_asset_node.get(src_key)
+                dst_nid = host_asset_node.get(dst_key)
+                if not src_nid or not dst_nid or src_nid == dst_nid:
+                    continue
+                rel = str(le.get("relation") or "CONNECTS_TO").upper()
+                sig = (src_nid, dst_nid, rel)
+                if sig in _seen_lateral:
+                    continue
+                _seen_lateral.add(sig)
+                md = le.get("metadata") or {}
+                _add_edge(
+                    src_nid, dst_nid, rel,
+                    confidence=le.get("confidence", 0.8),
+                    source_tool=le.get("source_tool", ""),
+                    evidence_id=le.get("evidence_id", ""),
+                )
+                lateral_added += 1
+                if lateral_added <= 20 and len(chains) < 200:
+                    dst_a = asset_by_node_id.get(dst_nid)
+                    dst_findings = asset_findings.get(dst_nid) or []
+                    path_nodes = [entry_node_id, src_nid, dst_nid]
+                    extra_stage = ""
+                    if dst_findings:
+                        df, df_nid = dst_findings[0]
+                        if df_nid not in path_nodes:
+                            path_nodes.append(df_nid)
+                        extra_stage = f" -> {df.title}"
+                    detail_bits = [
+                        f"{k}={v}" for k, v in md.items()
+                        if k in ("protocol", "source", "dst_port", "anonymous")
+                        and v not in ("", None, False)
+                    ]
+                    src_host_txt = src_key.split(":", 1)[-1]
+                    dst_host_txt = dst_key.split(":", 1)[-1]
+                    stages = [
+                        "Stage 1: Initial Access / Reconnaissance",
+                        f"Stage 2: Source Host {src_host_txt}",
+                        f"Stage 3: {rel} to {dst_host_txt}" + (
+                            f" ({', '.join(detail_bits)})" if detail_bits else ""
+                        ),
+                    ]
+                    if dst_findings:
+                        stages.append(f"Stage 4: Follow-up Finding{extra_stage}")
+                    chains.append({
+                        "chain_id": f"chain_lateral_{len(chains)+1}",
+                        "type": "LATERAL_MOVEMENT",
+                        "target_impact": f"Lateral movement {src_host_txt} -> {dst_host_txt} ({rel})",
+                        "severity": "HIGH" if dst_findings else "MEDIUM",
+                        "hop_count": len(path_nodes) - 1,
+                        "stages": stages,
+                        "exploit_step": rel,
+                        "target_host": (dst_a.host if dst_a is not None else dst_host_txt),
+                        "path_nodes": path_nodes,
+                    })
+        except Exception:
+            pass
+
         # 6. Direct Exploitation Chains (for high-impact findings)
         for hf, hf_nid, hf_hnid, h_label, h_nid in high_impact_findings:
             direct_path = [entry_node_id, hf_hnid or "target", hf_nid, h_nid]
+            hf_host = finding_host_map.get(hf.id, "") or "Host"
             chains.append({
                 "chain_id": f"chain_direct_{len(chains)+1}",
                 "type": "DIRECT_EXPLOITATION",
@@ -326,12 +440,12 @@ def build_attack_path_graph(project: str = "default") -> Dict[str, Any]:
                 "hop_count": len(direct_path) - 1,
                 "stages": [
                     "Stage 1: External Entry & Reconnaissance",
-                    f"Stage 2: Target Host Exposure ({hf.log.host if hf.log else 'Host'})",
+                    f"Stage 2: Target Host Exposure ({hf_host})",
                     f"Stage 3: Vulnerability Exploitation ({hf.title})",
                     f"Stage 4: Impact Achievement ({h_label})"
                 ],
                 "exploit_step": hf.title,
-                "target_host": hf.log.host if hf.log else "Unknown",
+                "target_host": finding_host_map.get(hf.id, "Unknown"),
                 "path_nodes": direct_path
             })
 

@@ -17,7 +17,7 @@ from typing import Any, Dict, List, Optional
 from backend.oracles.base import OracleResult
 from backend.oracles.registry import register_oracle
 
-WEB_CATEGORIES: List[str] = ["XSS", "SQLI", "BOLA", "SSRF", "JWT", "CSRF"]
+WEB_CATEGORIES: List[str] = ["XSS", "SQLI", "BOLA", "SSRF", "JWT", "CSRF", "BUSINESS_LOGIC"]
 
 _CATEGORY_ALIASES = {
     "SQL_INJECTION": "SQLI",
@@ -27,6 +27,7 @@ _CATEGORY_ALIASES = {
     "IDOR": "BOLA",
     "SERVER_SIDE_REQUEST_FORGERY": "SSRF",
     "CSRF_TOKEN": "CSRF",
+    "BUSINESS_LOGIC_FLAW": "BUSINESS_LOGIC",
     "GENERIC": "*",
     "GENERAL": "*",
     "": "*",
@@ -39,6 +40,11 @@ _CATEGORY_PATTERNS: Dict[str, List[str]] = {
     "SSRF": ["ssrf", "oast", "callback", "169.254.169.254", "metadata", "internal service", "dns lookup", "out-of-band"],
     "JWT": ["jwt", "alg=none", "alg: none", "signature bypass", "tampered token", "bearer token"],
     "CSRF": ["csrf", "missing origin", "cross-site request", "state-changing", "anti-csrf", "no csrf token"],
+    "BUSINESS_LOGIC": [
+        "business logic", "bypass confirmed", "invariant violation", "negative amount",
+        "zero amount", "approval bypass", "workflow bypass", "duplicate", "replay",
+        "state transition",
+    ],
     "*": ["vulnerable", "verified", "confirmed", "exploit", "proof", "reflected", "bypass", "exfil", "leak", "unauthorized"],
 }
 

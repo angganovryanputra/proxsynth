@@ -363,6 +363,14 @@ async def get_attack_surface(
     """
     target_project = _resolve_project(project, allow_all=True)
     graph_data = get_attack_surface_graph(project=target_project, host=host.strip() or None)
+    try:
+        from backend.graph_builder import get_topology
+        topo = get_topology(project=target_project, host=host.strip() or None)
+        graph_data["edges"] = topo.get("edges", [])
+        graph_data["nodes"] = topo.get("nodes", [])
+        graph_data["graph_summary"] = topo.get("summary", {})
+    except Exception:
+        graph_data.setdefault("edges", [])
     if (output_format or "json").strip().lower() == "text":
         summary = graph_data.get("summary", {})
         assets = graph_data.get("assets", [])
@@ -377,6 +385,20 @@ async def get_attack_surface(
                 lines.append(f"    Port {s.get('port')}/{s.get('protocol')} ({s.get('service_name')}) - {s.get('state')}")
             for ep in a.get("endpoints", [])[:10]:
                 lines.append(f"    [{ep.get('tested_status')}] {ep.get('method')} {ep.get('path')} (Params: {ep.get('parameters')})")
+        edges = graph_data.get("edges") or []
+        rel_counts = {}
+        for e in edges:
+            rel_counts[e.get("relation")] = rel_counts.get(e.get("relation"), 0) + 1
+        if rel_counts:
+            lines.append("\nRelations: " + ", ".join(f"{k}={v}" for k, v in sorted(rel_counts.items())))
+        cross_edges = [
+            e for e in edges
+            if str(e.get("relation", "")).upper() in ("CONNECTS_TO", "ADJACENT_TO", "ROUTES_VIA", "TALKS_TO", "LINKS_TO", "REDIRECTS_TO", "HAS_SESSION")
+        ]
+        if cross_edges:
+            lines.append("Cross-host / identity links:")
+            for e in cross_edges[:25]:
+                lines.append(f"  {e.get('source')} -[{e.get('relation')}]-> {e.get('target')} (confidence {e.get('confidence')})")
         return "\n".join(lines)
     return json.dumps(graph_data, separators=(",", ":"))
 

@@ -140,10 +140,20 @@ def register_resources(mcp):
         finally:
             db.close()
 
-    @mcp.resource("resource://attack_surface/graph", description="Attack surface mapping graph with hosts, services, and endpoints")
+    @mcp.resource("resource://attack_surface/graph", description="Attack surface mapping graph with hosts, services, endpoints and unified topology edges")
     def get_attack_surface_graph_resource() -> str:
         proj = _resolve_project(None, allow_all=True) or "all"
         graph = get_attack_surface_graph(project=proj)
+        try:
+            from backend.graph_builder import get_topology
+            topo = get_topology(project=proj)
+            graph["edges"] = topo.get("edges", [])
+            graph["graph_summary"] = topo.get("summary", {})
+            graph["node_count"] = topo.get("node_count", 0)
+            graph["edge_count"] = topo.get("edge_count", 0)
+        except Exception as ex:
+            graph.setdefault("edges", [])
+            graph["graph_error"] = str(ex)
         return _compact_json(graph)
 
     @mcp.resource("resource://payloads/vault", description="Curated security payload vault statistics and categories (Swissky 266+ vectors)")
@@ -181,22 +191,88 @@ def register_resources(mcp):
     def get_triage_playbook_resource() -> str:
         return TRIAGE_PLAYBOOK
 
-    @mcp.resource("resource://surface/features", description="Feature graph, workflow state machine, and attack path for the active project")
+    @mcp.resource("resource://surface/features", description="Feature graph, workflow state machine, business-logic context, and attack path for the active project")
     def get_surface_features_resource() -> str:
         from backend.feature_graph_builder import get_feature_graph
-        from backend.workflow_inferer import infer_workflow_state_machine
+        from backend.workflow_inferer import infer_workflow_state_machine, list_workflows
+        from backend.business_logic_context import build_business_logic_context, summarize_for_context
         proj = _resolve_project(None, allow_all=True) or "all"
+        wf_proj = _resolve_project(None, allow_all=False) or "default"
         fg = get_feature_graph(project=proj)
         wf = infer_workflow_state_machine(project=proj)
+        # Read-only: never sync/persist workflows or rebuild the graph on resource reads.
+        try:
+            persisted = list_workflows(wf_proj)
+        except Exception:
+            persisted = []
+        try:
+            business_logic = build_business_logic_context(wf_proj, budget_tokens=500)
+        except Exception as ex:
+            business_logic = {"status": "error", "error": str(ex)}
+        def _compact_persisted(w: Dict[str, Any]) -> Dict[str, Any]:
+            summary = summarize_for_context(w, max_candidates=5, max_steps=10)
+            summary["observations"] = (summary.get("observations") or [])[-3:]
+            return summary
+
         return _compact_json({
             "project": proj,
+            "business_logic_project": wf_proj,
             "feature_count": fg.get("feature_count", 0),
             "edge_count": fg.get("edge_count", 0),
             "features": (fg.get("features") or [])[:100],
             "edges": (fg.get("edges") or [])[:100],
             "workflow_count": wf.get("workflow_count", 0),
             "workflows": (wf.get("workflows") or [])[:20],
+            "persisted_workflow_count": len(persisted),
+            "persisted_workflows": [_compact_persisted(w) for w in persisted[:10]],
+            "business_logic": business_logic,
         })
+
+    @mcp.resource("resource://surface/workflows", description="Persisted or read-only inferred business workflows with invariants, test candidates and observations")
+    def get_surface_workflows_resource() -> str:
+        from backend.workflow_inferer import list_workflows
+        from backend.business_logic_context import load_workflows_read_only, summarize_for_context
+        proj = _resolve_project(None, allow_all=False) or "default"
+        # Read-only: never trigger workflow sync/persistence on resource reads.
+        persisted_rows = list_workflows(proj)
+        if persisted_rows:
+            workflows = persisted_rows
+            persisted = True
+        else:
+            workflows = load_workflows_read_only(proj)
+            persisted = False
+        compact = []
+        for w in sorted(
+            workflows,
+            key=lambda w: (
+                -int((w or {}).get("score") or 0),
+                str((w or {}).get("workflow_id") or ""),
+            ),
+        )[:25]:
+            summary = summarize_for_context(w, max_candidates=8, max_steps=10)
+            summary["observations"] = (summary.get("observations") or [])[-3:]
+            compact.append(summary)
+        return _compact_json({
+            "project": proj,
+            "persisted": persisted,
+            "workflow_count": len(workflows),
+            "workflows": compact,
+        })
+
+    @mcp.resource("resource://surface/business_logic", description="Compact budget-aware business-logic testing context for the active project")
+    def get_surface_business_logic_resource() -> str:
+        from backend.business_logic_context import build_business_logic_context
+        proj = _resolve_project(None, allow_all=False) or "default"
+        return _compact_json(build_business_logic_context(proj, budget_tokens=1800))
+
+    @mcp.resource("resource://workflow/{workflow_id}", description="Compact persisted or read-only inferred business workflow dossier by workflow_id")
+    def get_workflow_resource(workflow_id: str) -> str:
+        from backend.business_logic_context import get_workflow_read_only, summarize_for_context
+        proj = _resolve_project(None, allow_all=False) or "default"
+        wf = get_workflow_read_only(proj, workflow_id)
+        if not wf:
+            return _compact_json({"status": "not_found", "workflow_id": workflow_id})
+        return _compact_json({"status": "success", **summarize_for_context(wf, max_candidates=8)})
 
     @mcp.resource("resource://agents/tasks", description="Latest engagement task graph (agent_tasks) with role, status, and result")
     def get_agent_tasks_resource() -> str:
