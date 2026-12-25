@@ -359,7 +359,7 @@ def redact_secret_values(project: str, text: Any) -> Any:
     return text
 
 
-def _matching_rows(project: str, url_or_host: Optional[str]) -> List[Dict[str, Any]]:
+def _matching_rows(project: str, url_or_host: Optional[str], include_global: bool = True) -> List[Dict[str, Any]]:
     proj = normalize_project(project)
     host = _extract_host(url_or_host)
     db = SessionLocal()
@@ -385,6 +385,10 @@ def _matching_rows(project: str, url_or_host: Optional[str]) -> List[Dict[str, A
             if patterns:
                 if not host or not any(_pattern_matches(host, p) for p in patterns):
                     continue
+            elif not include_global:
+                # Cross-origin redirects must only re-apply project headers explicitly scoped
+                # to the destination host; unscoped (global) project headers stay dropped.
+                continue
             try:
                 value = decrypt_secret(row.value_enc or "")
             except Exception:
@@ -456,16 +460,25 @@ def rehydrate_headers(headers: Dict[str, Any], project: str, url_or_host: Option
     return sanitize_headers(headers, project, url_or_host, rehydrate=True)
 
 
-def apply_custom_headers(headers: Dict[str, Any], project: str, url_or_host: Optional[str]) -> Dict[str, Any]:
+def apply_custom_headers(
+    headers: Dict[str, Any],
+    project: str,
+    url_or_host: Optional[str],
+    *,
+    include_global: bool = True,
+) -> Dict[str, Any]:
     """Returns a copy of headers with matching custom headers added when absent (case-insensitive).
 
     Redaction sentinel values ("***") are never sent literally: if the header name
     matches an enabled secret project header applicable to this URL it is rehydrated
     from the current decrypted value; otherwise the header is dropped.
+
+    ``include_global=False`` restricts injection to project headers with explicit
+    host patterns matching ``url_or_host`` (used for cross-origin redirect targets).
     """
     incoming = dict(headers or {})
     try:
-        rows = _matching_rows(project, url_or_host)
+        rows = _matching_rows(project, url_or_host, include_global=include_global)
     except Exception:
         rows = []
     out = _filter_sentinels(incoming, rows, rehydrate=True)
@@ -571,6 +584,7 @@ async def request_with_safe_redirects(
     max_redirects: int = 5,
     scope_checker: Optional[Callable] = None,
     check_initial_scope: bool = False,
+    timeout: Any = None,
 ):
     """Sends an HTTP request following redirects manually with origin-safe headers.
 
@@ -629,6 +643,8 @@ async def request_with_safe_redirects(
             req_kwargs["json"] = current_json
         if current_data is not None:
             req_kwargs["data"] = current_data
+        if timeout is not None:
+            req_kwargs["timeout"] = timeout
         resp = await client.request(**req_kwargs)
         status = int(getattr(resp, "status_code", 0) or 0)
         if not follow_redirects or status not in (301, 302, 303, 307, 308):
@@ -678,7 +694,9 @@ async def request_with_safe_redirects(
                 k: v for k, v in base_headers.items()
                 if str(k).lower() not in drop_names
             }
-            current_headers = apply_custom_headers(base_headers, project or "default", next_url)
+            current_headers = apply_custom_headers(
+                base_headers, project or "default", next_url, include_global=False
+            )
         else:
             current_headers = apply_custom_headers(base_headers, project or "default", next_url)
 

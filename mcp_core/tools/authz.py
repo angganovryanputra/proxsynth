@@ -270,9 +270,27 @@ async def run_two_tier_access_control_orchestrator(
       and automatically synthesizes reproducible ProjectDiscovery Nuclei YAML templates.
     """
     from backend.access_control_orchestrator import AccessControlOrchestrator
-    from backend.database import SessionLocal, ActiveSession
     proj = _resolve_project(project, allow_all=False)
     target = target_base or "http://127.0.0.1:8000"
+
+    from backend.scope_policy import check_outbound_scope
+    scope_urls = [target] + [
+        str(ep.get("url") or "") for ep in (endpoints or [])
+        if isinstance(ep, dict) and ep.get("url")
+    ]
+    for _scope_url in scope_urls:
+        if not _scope_url.startswith(("http://", "https://")):
+            continue
+        _scope_ok, _scope_reason = await check_outbound_scope(proj, _scope_url)
+        if not _scope_ok:
+            return json.dumps({
+                "status": "OUT_OF_SCOPE",
+                "blocked": True,
+                "project": proj,
+                "target_url": _scope_url,
+                "reason": _scope_reason,
+            }, separators=(",", ":"))
+
     should_export = auto_exploit if export_nuclei is None else export_nuclei
 
     sess_a = {
@@ -286,30 +304,49 @@ async def run_two_tier_access_control_orchestrator(
         "auth_headers": auth_headers_b or {}
     }
 
-    # Auto-resolve from ActiveSession if direct credentials omitted
+    def _resolve_session_record(role_name: str) -> Dict[str, Any]:
+        rec = (
+            db.query(ActiveSession)
+            .filter(ActiveSession.project == proj, ActiveSession.identity_role == role_name)
+            .order_by(ActiveSession.is_active.desc(), ActiveSession.id.desc())
+            .first()
+        )
+        out = {"token": "", "raw_cookie_str": "", "auth_headers": {}}
+        if not rec:
+            return out
+        try:
+            state = rec.get_decrypted_state() or {}
+        except Exception:
+            state = {}
+        out["token"] = str(state.get("bearer_token") or "")
+        cookie_items = state.get("cookies") or []
+        if isinstance(cookie_items, list):
+            out["raw_cookie_str"] = "; ".join(
+                f"{c.get('name')}={c.get('value')}" for c in cookie_items
+                if isinstance(c, dict) and c.get("name")
+            )
+        elif isinstance(cookie_items, str):
+            out["raw_cookie_str"] = cookie_items
+        hdrs = state.get("auth_headers") or state.get("headers") or {}
+        if isinstance(hdrs, str):
+            try:
+                hdrs = json.loads(hdrs)
+            except Exception:
+                hdrs = {}
+        out["auth_headers"] = dict(hdrs) if isinstance(hdrs, dict) else {}
+        return out
+
+    # Auto-resolve from ActiveSession vault if direct credentials omitted
     if not token_a and not cookies_a:
         db = SessionLocal()
         try:
-            rec_a = db.query(ActiveSession).filter(ActiveSession.project == proj, ActiveSession.role == user_a_role).first()
-            if rec_a:
-                sess_a["token"] = rec_a.session_token
-                sess_a["raw_cookie_str"] = rec_a.cookies
-                if rec_a.headers:
-                    try:
-                        sess_a["auth_headers"] = json.loads(rec_a.headers) if isinstance(rec_a.headers, str) else rec_a.headers
-                    except Exception:
-                        pass
-            rec_b = db.query(ActiveSession).filter(ActiveSession.project == proj, ActiveSession.role == user_b_role).first()
-            if rec_b:
-                sess_b["token"] = rec_b.session_token
-                sess_b["raw_cookie_str"] = rec_b.cookies
-                if rec_b.headers:
-                    try:
-                        sess_b["auth_headers"] = json.loads(rec_b.headers) if isinstance(rec_b.headers, str) else rec_b.headers
-                    except Exception:
-                        pass
-        except Exception:
-            pass
+            resolved_a = _resolve_session_record(user_a_role)
+            if resolved_a["token"] or resolved_a["raw_cookie_str"] or resolved_a["auth_headers"]:
+                sess_a.update(resolved_a)
+            if not token_b and not cookies_b:
+                resolved_b = _resolve_session_record(user_b_role)
+                if resolved_b["token"] or resolved_b["raw_cookie_str"] or resolved_b["auth_headers"]:
+                    sess_b.update(resolved_b)
         finally:
             db.close()
 

@@ -280,9 +280,17 @@ class WafBypassWorker(_SpecializedWorker):
         bypasses: List[Dict[str, Any]] = []
         vendor = (profile or {}).get("vendor") or "UNKNOWN"
         if not self.kwargs.get("dry_run", False) and url.startswith(("http://", "https://")):
+            from backend.scope_policy import check_outbound_scope
+            _scope_ok, _scope_reason = await check_outbound_scope(self.project, url)
+            if not _scope_ok:
+                return {
+                    "status": "OUT_OF_SCOPE",
+                    "findings_found": 0,
+                    "details": {"reason": _scope_reason, "vendor": vendor},
+                }
             import httpx
             headers = generate_evasion_headers()
-            async with httpx.AsyncClient(verify=False, follow_redirects=True, timeout=8.0) as client:
+            async with httpx.AsyncClient(verify=False, follow_redirects=False, timeout=8.0) as client:
                 for variant in variants:
                     strat = (variant.get("strategy") or variant.get("type") or "UNKNOWN").upper()
                     try:
@@ -403,7 +411,8 @@ class BusinessLogicWorker(_SpecializedWorker):
             except Exception:
                 try:
                     res = await audit_numeric_business_logic(log_id=log_id, project=self.project)
-                    findings_found += len(res.get("findings_created") or []) if isinstance(res, dict) else 0
+                    if isinstance(res, dict):
+                        findings_found += len(res.get("findings") or res.get("findings_created") or [])
                     executed += 1
                 except Exception:
                     continue
@@ -428,14 +437,15 @@ class FuzzWorker(_SpecializedWorker):
     async def _execute(self) -> Dict[str, Any]:
         from backend.fuzzer import run_fuzz_attack
         vuln_type = (self.kwargs.get("vuln_type") or "SQLI").upper()
+        payload_opt = self.kwargs.get("payload")
         res = await run_fuzz_attack(
-            url=self.target,
+            base_url=self.target,
             method=self.kwargs.get("method", "GET"),
             payload_type=vuln_type,
             project=self.project,
-            payload=self.kwargs.get("payload"),
+            payloads=[str(payload_opt)] if payload_opt else None,
         )
-        findings_found = len(res.get("findings") or []) if isinstance(res, dict) else 0
+        findings_found = len(res.get("findings") or res.get("anomalies") or []) if isinstance(res, dict) else 0
         return {"status": "SUCCESS", "findings_found": findings_found, "details": {"findings": findings_found}}
 
 

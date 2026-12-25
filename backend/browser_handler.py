@@ -13,6 +13,7 @@ from typing import Dict, Any, Optional, List
 
 from backend.database import SessionLocal, ActiveSession
 from backend.security_utils import check_ssrf_safety
+from backend.user_agents import get_random_user_agent
 
 logger = logging.getLogger("proxsynth.browser")
 
@@ -67,7 +68,15 @@ async def install_custom_header_route(context: Any, project: Optional[str]) -> N
     async def _route_handler(route):
         try:
             req = route.request
-            merged = browser_route_headers(proj, req.url, dict(req.headers or {}))
+            req_url = str(getattr(req, "url", "") or "")
+            if req_url.startswith(("http://", "https://")):
+                from backend.scope_policy import check_outbound_scope
+                allowed, reason = await check_outbound_scope(proj, req_url)
+                if not allowed:
+                    logger.debug("Blocked out-of-scope browser request %s: %s", req_url, reason)
+                    await route.abort("blockedbyclient")
+                    return
+            merged = browser_route_headers(proj, req_url, dict(req.headers or {}))
             await route.continue_(headers=merged)
         except Exception:
             try:
@@ -179,7 +188,22 @@ async def render_page(
     Supports routing traffic through upstream proxy (e.g. Burp Suite).
     """
     from playwright.async_api import async_playwright
-    from backend.user_agents import get_random_user_agent
+
+    resolved_project = _resolve_browser_project(project)
+
+    # Unified fail-closed scope gate (EngagementScope + legacy guardrails + self-loop/SSRF)
+    try:
+        from backend.scope_policy import check_outbound_scope
+        scope_allowed, scope_reason = await check_outbound_scope(resolved_project, url)
+    except Exception as ex:
+        scope_allowed, scope_reason = False, f"Scope evaluation error: {ex}"
+    if not scope_allowed:
+        return {
+            "error": f"Blocked by Scope Guard: {scope_reason}",
+            "domain": urllib.parse.urlparse(url).netloc,
+            "dom_text": "",
+            "intercepted_requests": []
+        }
 
     # Validate target URL against SSRF policy (cloud metadata is strictly blocked)
     is_safe, ssrf_reason = check_ssrf_safety(url, allow_internal=True)
@@ -196,7 +220,6 @@ async def render_page(
 
     intercepted_requests: List[Dict[str, Any]] = []
 
-    resolved_project = _resolve_browser_project(project)
     browser = await PlaywrightPoolManager.get_browser(upstream_proxy)
     context_kwargs: Dict[str, Any] = {
         "user_agent": get_random_user_agent(),
@@ -210,6 +233,7 @@ async def render_page(
     db = SessionLocal()
     try:
         sess_record = db.query(ActiveSession).filter(
+            ActiveSession.project == resolved_project,
             ActiveSession.domain == domain,
             ActiveSession.identity_role == "primary",
             ActiveSession.is_active == True

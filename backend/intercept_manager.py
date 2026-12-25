@@ -15,7 +15,11 @@ from typing import Dict, Any, Optional, Tuple
 
 from sqlalchemy.orm import Session
 from backend.database import Project
-from backend.security_utils import check_ssrf_safety, async_check_ssrf_safety
+from backend.security_utils import (
+    check_ssrf_safety,
+    async_check_ssrf_safety,
+    is_loopback_or_unspecified_host,
+)
 
 # ==============================================================================
 # Intercept Trap State
@@ -353,9 +357,12 @@ def _is_self_loop(url: str) -> Tuple[bool, Optional[str]]:
         clean_path = (parsed.path or "").rstrip("/")
         if clean_path in ["/api/health", "/health", "/healthz", "/api/healthz", "/api/info"]:
             return False, None
-        hostname = (parsed.hostname or "").strip().lower()
-        if hostname in ["localhost", "127.0.0.1", "0.0.0.0", "::1"]:
-            port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        hostname = (parsed.hostname or "").strip().strip("[]").rstrip(".").lower()
+        if is_loopback_or_unspecified_host(hostname):
+            try:
+                port = parsed.port or (443 if parsed.scheme == "https" else 80)
+            except ValueError:
+                port = 443 if parsed.scheme == "https" else 80
             current_proxy_port = int(os.getenv("PROXSYNTH_PROXY_PORT", "8088"))
             backend_url_env = os.getenv("PROXSYNTH_BACKEND_URL", "")
             current_backend_port = int(os.getenv("PROXSYNTH_PORT", "8000"))
@@ -380,7 +387,9 @@ def _evaluate_scope_rules(project_name: str, url: str, scope_data: Optional[Dict
 
     try:
         parsed = urllib.parse.urlparse(url)
-        host = (parsed.netloc or "").split(":")[0].lower()
+        host = (parsed.hostname or "").strip().strip("[]").rstrip(".").lower()
+        if not host:
+            return False, "Malformed target URL: missing hostname"
         full_path = (parsed.path or "/") + (f"?{parsed.query}" if parsed.query else "")
     except Exception as ex:
         return False, f"Malformed target URL: {str(ex)}"
@@ -392,15 +401,22 @@ def _evaluate_scope_rules(project_name: str, url: str, scope_data: Optional[Dict
             return False, f"Blocked by guardrail: {danger_reason}"
 
     # 1. Check Blocked Regex Patterns (Anti-destructive / Out-of-bounds keywords)
+    # Host+path canonical URL (no explicit port/userinfo/trailing dot) lets host/path
+    # block patterns match even when the request spells a default/explicit port.
+    canonical_url = f"{parsed.scheme}://{host}{full_path}" if parsed.scheme else f"{host}{full_path}"
     for pattern in scope_data.get("blocked_patterns", []):
         if not pattern:
             continue
         try:
             regex = re.compile(pattern, re.IGNORECASE)
-            if regex.search(full_path) or regex.search(url):
+            if (
+                regex.search(full_path)
+                or regex.search(url)
+                or (canonical_url and regex.search(canonical_url))
+            ):
                 return False, f"Blocked by guardrail: URL or path matches restricted pattern '{pattern}'"
         except Exception:
-            if pattern.lower() in url.lower():
+            if pattern.lower() in url.lower() or pattern.lower() in canonical_url.lower():
                 return False, f"Blocked by guardrail: URL contains restricted keyword '{pattern}'"
 
     # 2. Check Allowed Hosts (Domain Boundaries)

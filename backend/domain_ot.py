@@ -1044,7 +1044,17 @@ def write_register(
                 "evidence_id": "", "finding_id": None,
             }
     except Exception:
-        pass
+        return {
+            "status": "DENIED",
+            "allowed": False,
+            "reason": "HITL_UNAVAILABLE",
+            "host": host,
+            "port": int(port),
+            "address": int(address),
+            "function": function,
+            "evidence_id": "",
+            "finding_id": None,
+        }
 
     if fixture is None:
         if not _live_enabled():

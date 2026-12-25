@@ -721,7 +721,6 @@ async def manage_session_vault(
 
     elif action in ["audit_access_matrix", "audit_access_control"]:
         from backend.access_control_orchestrator import AccessControlOrchestrator
-        from backend.database import ActiveSession
         target_base = domain or "http://127.0.0.1:8000"
         if "://" not in target_base:
             target_base = f"https://{target_base}"

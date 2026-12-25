@@ -299,8 +299,12 @@ Runtime configuration is environment-driven (`.env` loaded automatically by runn
 ## Testing & CI/CD
 
 ```bash
-# Full offline regression suite (424 unit & integration tests; live/E2E tests skip by default)
+# Full offline regression suite (640+ unit & integration tests; live/E2E tests skip by default)
 .\venv\Scripts\python.exe -m unittest discover -s tests
+
+# Fast bug-catching lint gate (see docs/DEVELOPMENT.md)
+.\venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.\venv\Scripts\python.exe -m ruff check .
 
 # Focused architecture, connectivity, HITL, and UI suites
 .\venv\Scripts\python.exe -m unittest tests.test_architecture_wave2 tests.test_remediation_hardening tests.test_connectivity_architecture tests.test_catalog_hitl_proxy_packaging tests.test_ui_refresh_and_onboarding -v
@@ -319,7 +323,7 @@ PROXSYNTH_LIVE=1 PROXSYNTH_TOOL_PROVIDER=docker python -m unittest discover -s t
 Unit tests run completely offline with `PROXSYNTH_TOOL_PROVIDER=mock` and never require Docker, internet access, or external devices.
 
 GitHub Actions workflows:
-- **`ci.yml`** — Ubuntu/Windows × Python 3.10–3.13 matrix: `compileall`, Node.js frontend syntax gate, full unit suite, `scripts/self_test.py`, `test_cognitive_hexagon.py`, and secret-leak/git-hygiene gate.
+- **`ci.yml`** — Ubuntu/Windows × Python 3.10–3.13 matrix: `compileall`, Ruff bug-catching lint gate, Node.js frontend syntax gate, full unit suite, `scripts/self_test.py`, `test_cognitive_hexagon.py`, and secret-leak/git-hygiene gate.
 - **`live-worker.yml`** — manual + nightly: starts the Kali worker container and executes `tests/live/test_live_worker.py` (status, auto-provision + `nmap`, evidence mount round-trip).
 - **`kali-worker-image.yml`** — manual, weekly cron, and docker-path pushes: builds and publishes the pre-baked Kali worker image to `ghcr.io/<owner>/proxsynth-kali-worker:latest` with GHA caching, provenance, and SBOM attestation.
 - **`release.yml`** — tag `v*.*.*` or manual: runs verification gates, packages clean zip/tar archives, and publishes a GitHub Release.
@@ -332,7 +336,7 @@ GitHub Actions workflows:
 pyproject.toml, proxsynth_cli.py (unified CLI: up | doctor | connect), mcp_server.py
 backend/
   app.py, paths.py (PROXSYNTH_HOME & wheel asset resolution), cognitive_hexagon.py
-  routers/ (mcp_routes, hitl_routes, tools_routes, domains_routes, audit_bundle_routes, proxy_routes)
+  routers/ (mcp_routes, hitl_routes, tools_routes, domains_routes, audit_bundle_routes, bounty_routes, proxy_routes)
   engagement_orchestrator.py, agent_runtime.py        # sub-agent task graph harness
   evidence_store.py, finding_store.py, scope_policy.py, target_classifier.py
   domain_coverage.py, coverage_taxonomy.py, domain_intake.py, domain_report.py
@@ -353,10 +357,11 @@ frontend/
   js/core/{api.js,store.js,ui.js}, js/views/{proxy,websockets,findings,vault,repeater,fuzzer,campaigns,scope,audit,settings}.js
   js/modals/{wizard,hitl,auth,connect-ai,command-palette}.js, js/components/harness-token-monitor.js
 docs/
-  WORKFLOW.md (end-to-end architecture, Mermaid flowcharts & workspace guide), PRD_COMPLIANCE.md
+  WORKFLOW.md (end-to-end architecture, Mermaid flowcharts & workspace guide), DEVELOPMENT.md (dev setup, gates, conventions),
+  PRD_COMPLIANCE.md
 docker/
   docker-compose.yml (stock Kali or GHCR pre-baked + dynamic PROXSYNTH_HOME mounts), kali-worker.Dockerfile, versions.lock
-tests/ (424 unit/integration tests + opt-in UI E2E + live/)
+tests/ (unit/integration regression suites + opt-in UI E2E + live/)
 scripts/configure_agent.py, scripts/self_test.py, test_cognitive_hexagon.py
 ```
 

@@ -1463,18 +1463,29 @@ def import_program_scope(
     finally:
         db.close()
 
-    scope = scope_policy.upsert_scope(
-        proj,
-        allowed_domains=allowed_domains,
-        allowed_cidrs=allowed_cidrs,
-        allowed_ports=allowed_ports,
-        allowed_packages=allowed_packages,
-        allowed_firmware_hashes=allowed_firmware,
-        denied_domains=denied_domains,
-        denied_cidrs=denied_cidrs,
-        strict_mode=bool(strict_mode),
-        default_policy="deny" if strict_mode else "allow",
-    )
+    scope_kwargs: Dict[str, Any] = {
+        "allowed_domains": allowed_domains,
+        "allowed_cidrs": allowed_cidrs,
+        "allowed_ports": allowed_ports,
+        "allowed_packages": allowed_packages,
+        "allowed_firmware_hashes": allowed_firmware,
+        "denied_domains": denied_domains,
+        "denied_cidrs": denied_cidrs,
+        "strict_mode": bool(strict_mode),
+        "default_policy": "deny" if strict_mode else "allow",
+    }
+    if not merge:
+        # Replacing a program must not retain stale domain/serial/OT/SID allowlists
+        # from a previously imported program; reset them to safe defaults.
+        scope_kwargs.update({
+            "allowed_sid_prefixes": [],
+            "allowed_package_cert_hashes": [],
+            "allowed_ot_endpoints": [],
+            "ot_register_ranges": [],
+            "device_serials": [],
+            "ot_write_policy": "read_only",
+        })
+    scope = scope_policy.upsert_scope(proj, **scope_kwargs)
 
     try:
         from backend.intercept_manager import invalidate_scope_cache

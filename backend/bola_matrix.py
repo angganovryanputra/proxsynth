@@ -291,16 +291,10 @@ async def execute_bola_shadow_replay(
             ActiveSession.project == project,
             ActiveSession.identity_role != "primary"
         ).all()
+        from backend.security_utils import domain_matches
         secondary_sessions = []
         for s in all_sessions:
-            stored_dom = (s.domain or "").lower().split(":")[0].strip("/")
-            is_match = (
-                domain == stored_dom or
-                domain.endswith("." + stored_dom) or
-                stored_dom.endswith("." + domain) or
-                (stored_dom in domain and len(stored_dom) > 3)
-            )
-            if is_match:
+            if domain_matches(domain, s.domain or ""):
                 secondary_sessions.append(s)
     finally:
         db.close()
@@ -700,14 +694,11 @@ def _bac_identities(project: str, domain: str) -> List[tuple]:
             ActiveSession.project == project,
             ActiveSession.identity_role != "primary"
         ).all()
+        from backend.security_utils import domain_matches
         for s in rows:
-            stored = (s.domain or "").lower().split(":")[0].strip("/")
-            if not stored:
-                continue
-            if (domain == stored or domain.endswith("." + stored)
-                    or stored.endswith("." + domain) or (stored in domain and len(stored) > 3)):
+            if domain_matches(domain, s.domain or ""):
                 st = s.get_decrypted_state()
-                out.append((s.identity_role, st.get("cookies", []), st.get("auth_headers", {}), st.get("bearer_token", "")))
+                out.append((s.identity_role, st.get("cookies", []), st.get("auth_headers") or st.get("headers") or {}, st.get("bearer_token", "")))
     finally:
         db.close()
     out.append(("unauthenticated", [], {}, ""))
@@ -747,8 +738,11 @@ def _record_bac_finding(log_id, title, severity, category, evidence, description
             db.commit()
             d = existing.to_dict(); d["confidence"] = confidence
             return d
-        f = Finding(log_id=log_id, title=title, severity=severity, category=category,
-                    evidence=evidence, description=description, remediation=remediation)
+        f = Finding(
+            project=(getattr(log_obj, "project", "") or "").lower() or None,
+            log_id=log_id, title=title, severity=severity, category=category,
+            evidence=evidence, description=description, remediation=remediation
+        )
         db.add(f); db.commit(); db.refresh(f)
         d = f.to_dict(); d["confidence"] = confidence
         return d

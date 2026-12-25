@@ -272,6 +272,8 @@ async def _persist_and_stream_log(
             log_payload["response_headers"] = redact_headers(_proj, _raw_resp_hdrs, log_payload.get("url"))
         if isinstance(log_payload.get("response_body"), str):
             log_payload["response_body"] = redact_secret_values(_proj, log_payload["response_body"])
+        if isinstance(log_payload.get("request_body"), str):
+            log_payload["request_body"] = redact_secret_values(_proj, log_payload["request_body"])
     except Exception:
         pass
 
@@ -373,6 +375,7 @@ async def _persist_and_stream_log(
 
         for f in effective_findings:
             finding = Finding(
+                project=proj,
                 log_id=entry.id,
                 title=f["title"],
                 severity=f["severity"],
@@ -529,30 +532,25 @@ def _extract_domain_cookies(url: str, project: Optional[str] = None) -> Dict[str
     cookies = {}
     try:
         parsed = urllib.parse.urlparse(url)
-        target_host = (parsed.netloc or "").split(":")[0].strip().lower()
+        target_host = (parsed.hostname or "").strip().strip("[]").rstrip(".").lower()
+        if not target_host:
+            return cookies
+        from backend.security_utils import domain_matches
         db = SessionLocal()
         try:
-            sessions = db.query(ActiveSession).filter(ActiveSession.project == target_project).all()
-            if not sessions:
-                sessions = db.query(ActiveSession).all()
+            # Strict project isolation: never fall back to sessions from other projects.
+            sessions = (
+                db.query(ActiveSession)
+                .filter(
+                    ActiveSession.project == target_project,
+                    ActiveSession.is_active == True,
+                )
+                .all()
+            )
 
             for s in sessions:
-                stored_dom = (s.domain or "").strip().lower()
-                if "://" in stored_dom:
-                    stored_dom = urllib.parse.urlparse(stored_dom).netloc
-                stored_dom = stored_dom.split(":")[0].strip("/")
-
-                # Match only on domain boundaries, never bare substring: a stored
-                # domain "acme.io" must not inject its session cookies into
-                # "acme.io.evil.com" or "notacme.io". Cookies are scoped to the
-                # exact host or a parent domain (RFC 6265 domain-match semantics).
-                is_match = bool(stored_dom) and (
-                    target_host == stored_dom or
-                    target_host.endswith("." + stored_dom) or
-                    stored_dom.endswith("." + target_host)
-                )
-
-                if is_match:
+                # Match only on domain boundaries (RFC 6265 domain-match semantics).
+                if domain_matches(target_host, s.domain or ""):
                     try:
                         state_data = s.get_decrypted_state()
                         for c in state_data.get("cookies", []):

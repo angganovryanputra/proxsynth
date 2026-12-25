@@ -3820,7 +3820,12 @@ def verify_acl_edge_live(
             out["request_id"] = _hg.get("request_id", "")
             return out
     except Exception:
-        pass
+        out = dict(base)
+        out["status"] = "DENIED"
+        out["method"] = "hitl_gate"
+        out["reason"] = "HITL_UNAVAILABLE"
+        out["request_id"] = ""
+        return out
 
     # Live controlled LDAP add/read/restore path.
     from backend import worker_exec

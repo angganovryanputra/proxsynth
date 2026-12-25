@@ -37,6 +37,22 @@ async def probe_target_health(
     if not raw_url.startswith(("http://", "https://")):
         raw_url = "http://" + raw_url
 
+    try:
+        from backend.scope_policy import check_outbound_scope
+        _scope_ok, _scope_reason = await check_outbound_scope(project or "default", raw_url)
+    except Exception as ex:
+        _scope_ok, _scope_reason = False, f"Scope evaluation error: {ex}"
+    if not _scope_ok:
+        return {
+            "status": "OUT_OF_SCOPE",
+            "verdict": "BLOCKED",
+            "blocked": True,
+            "url": raw_url,
+            "project": project or "default",
+            "reason": _scope_reason,
+            "error": _scope_reason,
+        }
+
     parsed = urllib.parse.urlparse(raw_url)
     scheme = parsed.scheme.lower()
     hostname = parsed.hostname or ""

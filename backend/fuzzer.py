@@ -32,7 +32,7 @@ def abort_fuzzer(project: str = "default") -> bool:
     aborted = False
     proj_prefix = project.lower().strip()
     for key, event in list(_active_fuzzer_jobs.items()):
-        if proj_prefix == "all" or key.startswith(proj_prefix):
+        if proj_prefix == "all" or key.startswith(proj_prefix + "_"):
             event.set()
             aborted = True
     return aborted
@@ -923,7 +923,6 @@ async def run_fuzz_attack(
                             try:
                                 from backend.forward_proxy import _dispatch_log
                                 from backend.database import SessionLocal, CapturedPayload
-                                import urllib.parse
                                 parsed_fz = urllib.parse.urlparse(req_url)
                                 is_critical = any(a in ["SQL_ERROR_LEAK", "SSTI_EVALUATED_49", "SSTI_EVALUATED", "NOSQL_ERROR_LEAK", "CMDI_EVIDENCE"] for a in anomalies)
                                 await _dispatch_log({
@@ -995,7 +994,6 @@ async def run_fuzz_attack(
     if flagged_count == 0 and not was_aborted:
         try:
             from backend.forward_proxy import _dispatch_log
-            import urllib.parse
             parsed_base = urllib.parse.urlparse(baseline_url)
             await _dispatch_log({
                 "project": project,

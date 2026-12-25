@@ -501,10 +501,17 @@ def run_doctor(args) -> int:
 
 def run_connect(args) -> int:
     harness = args.harness
-    script = os.path.join(REPO_DIR, "scripts", "configure_agent.py")
+    candidates = [
+        os.path.join(REPO_DIR, "scripts", "configure_agent.py"),
+        os.path.join(sys.prefix, "share", "proxsynth", "configure_agent.py"),
+        os.path.join(sys.base_prefix, "share", "proxsynth", "configure_agent.py"),
+        os.path.join(getattr(sys, "prefix", ""), "scripts", "configure_agent.py"),
+    ]
+    script = next((p for p in candidates if os.path.isfile(p)), candidates[0])
     if not os.path.isfile(script):
         print(f"[!] Missing configurator: {script}", file=sys.stderr)
         return 2
+    workdir = REPO_DIR if os.path.isdir(os.path.join(REPO_DIR, "scripts")) else os.path.dirname(script)
     cmd = [sys.executable, script, "--transport", args.transport, "--mode", args.mode,
            "--project", args.project]
     if getattr(args, "host", None):
@@ -518,7 +525,7 @@ def run_connect(args) -> int:
     else:
         cmd += ["--print", harness]
     try:
-        return int(subprocess.call(cmd, cwd=REPO_DIR))
+        return int(subprocess.call(cmd, cwd=workdir))
     except KeyboardInterrupt:
         return 0
 

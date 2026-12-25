@@ -43,6 +43,30 @@ dependencies = [
 proxsynth = "proxsynth_cli:main"
 proxsynth-mcp = "mcp_server:main"
 
+[project.optional-dependencies]
+dev = ["ruff>=0.6.0"]
+
+[tool.ruff]
+target-version = "py310"
+exclude = [
+    "venv",
+    ".venv*",
+    "docker/state",
+    "evidence",
+    "frontend/vendor",
+]
+
+[tool.ruff.lint]
+# Focused bug-catching gate (undefined names, shadowed control-flow imports,
+# duplicate keys/arguments, shadowed unused imports). Formatting/unused-import
+# rules stay opt-in so large legacy modules can be cleaned incrementally.
+select = [
+    "F601", "F602", "F621", "F622",
+    "F631", "F632", "F633", "F634",
+    "F811", "F821", "F822", "F823",
+    "F901",
+]
+
 [tool.setuptools]
 include-package-data = true
 py-modules = ["proxsynth_cli", "mcp_server", "sitecustomize"]
@@ -57,8 +81,19 @@ backend = ["*.json", "*.yaml", "*.txt"]
 mcp_core = ["*.json"]
 
 # Ship the web console and Docker worker assets with wheels / editable installs.
+# Each asset subdirectory maps to its real relative destination so `/static/...`
+# URLs work in installed wheels (setuptools data_files does not preserve glob dirs).
 [tool.setuptools.data-files]
-"frontend" = ["frontend/*", "frontend/js/*", "frontend/js/core/*", "frontend/js/views/*", "frontend/js/modals/*", "frontend/vendor/*", "frontend/css/*"]
-"frontend/js" = ["frontend/js/*"]
+"frontend" = ["frontend/index.html", "frontend/harness_walkthrough_animation.html"]
+"frontend/css" = ["frontend/css/*.css"]
+"frontend/js" = ["frontend/js/*.js"]
+"frontend/js/core" = ["frontend/js/core/*.js"]
+"frontend/js/views" = ["frontend/js/views/*.js"]
+"frontend/js/modals" = ["frontend/js/modals/*.js"]
+"frontend/js/components" = ["frontend/js/components/*.js"]
+"frontend/vendor" = ["frontend/vendor/*.js", "frontend/vendor/*.css"]
+"frontend/vendor/fonts" = ["frontend/vendor/fonts/*"]
+"frontend/assets" = ["frontend/assets/*"]
+"frontend/src" = ["frontend/src/*"]
 "docker" = ["docker/*"]
-"share/proxsynth" = ["requirements.txt", "README.md", "AGENT_INSTRUCTIONS.md"]
+"share/proxsynth" = ["requirements.txt", "README.md", "AGENT_INSTRUCTIONS.md", "scripts/configure_agent.py"]

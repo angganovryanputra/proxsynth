@@ -395,11 +395,17 @@ async def proxsynth_batch_audit(
                     "method": "GET"
                 })
         else:
-            eps = db.query(TargetEndpoint).join(TargetService).join(TargetAsset).filter(TargetAsset.project == proj).limit(25).all()
+            eps = (
+                db.query(TargetEndpoint)
+                .join(TargetAsset, TargetEndpoint.asset_id == TargetAsset.id)
+                .filter(TargetAsset.project == proj)
+                .limit(25)
+                .all()
+            )
             for ep in eps:
                 target_list.append({
                     "id": ep.id,
-                    "url": ep.url or f"http://{ep.service.asset.target if ep.service and ep.service.asset else 'localhost'}{ep.path}",
+                    "url": ep.url or f"http://{ep.asset.host if ep.asset else 'localhost'}{ep.path}",
                     "method": ep.method or "GET"
                 })
     finally:
@@ -525,6 +531,22 @@ async def proxsynth_init_target(
         if port:
             allowed_hosts.extend([f"localhost:{port}", f"127.0.0.1:{port}"])
     allowed_hosts = list(dict.fromkeys(allowed_hosts))
+    probe_url = urllib.parse.urlunparse((scheme, netloc, parsed.path or "/", "", "", ""))
+
+    # Fail-closed unified scope check BEFORE widening project scope or probing outbound.
+    try:
+        from backend.scope_policy import check_outbound_scope
+        _probe_scope_ok, _probe_scope_reason = await check_outbound_scope(proj, probe_url)
+    except Exception as _scope_ex:
+        _probe_scope_ok, _probe_scope_reason = False, f"Scope evaluation error: {_scope_ex}"
+    if not _probe_scope_ok:
+        return json.dumps({
+            "status": "OUT_OF_SCOPE",
+            "blocked": True,
+            "project": proj,
+            "target_url": probe_url,
+            "reason": _probe_scope_reason,
+        }, separators=(",", ":"))
 
     db = SessionLocal()
     try:
@@ -561,7 +583,6 @@ async def proxsynth_init_target(
 
         # Probe root endpoint
         from backend.tech_fingerprinter import fingerprint_tech_stack, enrich_target_asset_with_fingerprint
-        probe_url = urllib.parse.urlunparse((scheme, netloc, parsed.path or "/", "", "", ""))
         probe_status = None
         probe_headers: Dict[str, str] = {}
         probe_body = ""
@@ -610,13 +631,12 @@ async def proxsynth_init_target(
         # Upsert target asset
         try:
             asset = upsert_target_asset(
-                db=db,
-                host=netloc,
                 project=proj,
-                asset_type="WEB_APPLICATION"
+                host=netloc,
+                notes=f"Auto-provisioned target for {netloc}"
             )
             if asset:
-                enrich_target_asset_with_fingerprint(asset, fp_res)
+                enrich_target_asset_with_fingerprint(host=netloc, project=proj, fingerprint=fp_res, db=db)
                 db.commit()
         except Exception:
             pass

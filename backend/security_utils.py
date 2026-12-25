@@ -9,9 +9,72 @@ import re
 import base64
 import hashlib
 import ipaddress
+import socket
 import urllib.parse
 from typing import Tuple, Optional
 from cryptography.fernet import Fernet
+
+
+def domain_matches(request_host: str, stored_domain: str) -> bool:
+    """RFC-6265-style boundary match: exact host or subdomain of stored domain.
+
+    Never matches substrings or reversed parent/sibling relationships
+    (``acme.com.evil.net`` and ``notacme.io`` do not match ``acme.com``).
+    """
+    host = normalize_match_host(request_host)
+    domain = normalize_match_host(stored_domain).lstrip(".")
+    if not host or not domain:
+        return False
+    return host == domain or host.endswith("." + domain)
+
+
+def normalize_match_host(raw: str) -> str:
+    """Normalize a URL/netloc/host string to a lowercase hostname (no brackets/port/trailing dot)."""
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    if "://" in s:
+        try:
+            s = urllib.parse.urlsplit(s).netloc or s
+        except Exception:
+            pass
+    if "@" in s:
+        s = s.rsplit("@", 1)[1]
+    try:
+        host = urllib.parse.urlsplit(f"//{s}").hostname or s
+    except Exception:
+        host = s
+    return (host or "").strip().strip("[]").rstrip(".").lower()
+
+
+def is_loopback_or_unspecified_host(host: str) -> bool:
+    """True for loopback/unspecified hosts in canonical, IPv6-mapped, or legacy IPv4 forms.
+
+    Handles ``localhost`` / ``*.localhost``, trailing dots, ``[::1]``, ``::ffff:127.0.0.1``,
+    ``127.0.0.2`` (127/8), and inet_aton shorthands such as ``127.1``, ``2130706433`` or
+    ``0x7f.0.0.1`` so anti-self-loop/SSRF checks cannot be bypassed by alternate notation.
+    """
+    raw = (host or "").strip().strip("[]").rstrip(".").lower()
+    if not raw:
+        return False
+    if raw == "localhost" or raw.endswith(".localhost"):
+        return True
+    candidate = raw.split("%", 1)[0]
+    try:
+        ip_obj = ipaddress.ip_address(candidate)
+        if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped:
+            ip_obj = ip_obj.ipv4_mapped
+        return bool(ip_obj.is_loopback or ip_obj.is_unspecified)
+    except ValueError:
+        pass
+    parts = candidate.split(".")
+    if 1 <= len(parts) <= 4 and all(parts):
+        try:
+            ip_obj = ipaddress.IPv4Address(socket.inet_aton(candidate))
+            return bool(ip_obj.is_loopback or ip_obj.is_unspecified)
+        except Exception:
+            pass
+    return False
 
 # ==============================================================================
 # 1. Credential Encryption Engine (Fernet AES-128-CBC + HMAC-SHA256)
@@ -101,7 +164,6 @@ def decrypt_secret(stored_text: str) -> str:
 # 2. SSRF & Dangerous Network Target Guardrail
 # ==============================================================================
 
-import socket
 import time
 import asyncio
 from typing import Dict, List, Any
@@ -165,8 +227,16 @@ async def async_resolve_hostname_ips(hostname: str) -> List[Any]:
         return resolve_hostname_ips(hostname)
 
 
+def _unwrap_ip(ip_obj: Any) -> Any:
+    """Normalize IPv4-mapped IPv6 addresses to IPv4 for network membership checks."""
+    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped:
+        return ip_obj.ipv4_mapped
+    return ip_obj
+
+
 def _evaluate_ip_list(hostname: str, ips: List[Any], allow_internal: bool) -> Tuple[bool, Optional[str]]:
-    for ip_check in ips:
+    for raw_ip in ips:
+        ip_check = _unwrap_ip(raw_ip)
         # Check Cloud Metadata (Strictly blocked under all circumstances)
         for meta_net in _METADATA_NETWORKS:
             if ip_check in meta_net:
@@ -216,7 +286,7 @@ def check_ssrf_safety(url: str, allow_internal: bool = True, proxsynth_backend_p
     current_proxy_port = int(os.getenv("PROXSYNTH_PROXY_PORT", os.getenv("PROXSYNTH_PROXY_PORT", "8088")))
 
     # 1. Anti-Self-Loopback: Prevent recursive infinite loops back to Proxsynth
-    if hostname in ["localhost", "127.0.0.1", "0.0.0.0", "::1"] and port in [current_backend_port, current_proxy_port]:
+    if is_loopback_or_unspecified_host(hostname) and port in [current_backend_port, current_proxy_port]:
         return False, f"Recursive proxy loop blocked: Target points to Proxsynth's own port ({port})."
 
     # 2. Check for obvious metadata hostname aliases
@@ -265,7 +335,7 @@ async def async_check_ssrf_safety(url: str, allow_internal: bool = True, proxsyn
     current_backend_port = (detected_port if effective_port == 8000 and detected_port else effective_port) or int(os.getenv("PROXSYNTH_PORT", os.getenv("PROXSYNTH_PORT", "8000")))
     current_proxy_port = int(os.getenv("PROXSYNTH_PROXY_PORT", os.getenv("PROXSYNTH_PROXY_PORT", "8088")))
 
-    if hostname in ["localhost", "127.0.0.1", "0.0.0.0", "::1"] and port in [current_backend_port, current_proxy_port]:
+    if is_loopback_or_unspecified_host(hostname) and port in [current_backend_port, current_proxy_port]:
         return False, f"Recursive proxy loop blocked: Target points to Proxsynth's own port ({port})."
 
     if hostname in ["metadata.google.internal", "instance-data", "metadata"]:

@@ -305,8 +305,22 @@ def gate(
             if row.status == "APPROVED":
                 single_use = (action_type or "").strip().lower() in _SINGLE_USE_ACTIONS
                 if single_use:
-                    row.status = "CONSUMED"
-                    row.consumed_at = now
+                    # Atomic single-use claim: concurrent gate() callers racing on the
+                    # same APPROVED row can only have one winner (UPDATE ... WHERE status).
+                    updated = (
+                        db.query(HitlApproval)
+                        .filter(
+                            HitlApproval.id == row.id,
+                            HitlApproval.status == "APPROVED",
+                        )
+                        .update(
+                            {HitlApproval.status: "CONSUMED", HitlApproval.consumed_at: now},
+                            synchronize_session=False,
+                        )
+                    )
+                    if updated != 1:
+                        db.rollback()
+                        continue
                     try:
                         from backend.audit_log import append_entry
                         append_entry(

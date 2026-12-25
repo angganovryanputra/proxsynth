@@ -324,10 +324,10 @@ def upsert_edges(project: str, specs: Iterable[Dict[str, Any]], db=None) -> List
                     )
                     db.add(row)
                     try:
-                        db.flush()
+                        with db.begin_nested():
+                            db.flush()
                     except Exception:
                         # Concurrent insert race — rollback and retry as update.
-                        db.rollback()
                         row = (
                             db.query(GraphEdge)
                             .filter(
@@ -338,8 +338,9 @@ def upsert_edges(project: str, specs: Iterable[Dict[str, Any]], db=None) -> List
                             )
                             .first()
                         )
-                        if row is not None:
-                            _apply_edge(row, clean_spec, now)
+                        if row is None:
+                            continue
+                        if _apply_edge(row, clean_spec, now):
                             db.flush()
                 else:
                     if _apply_edge(row, clean_spec, now):

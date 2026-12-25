@@ -367,7 +367,12 @@ def record_oast_hit(
     db = SessionLocal()
     try:
         clean_token = token.strip()
-        reg = _token_registry.get(clean_token, {})
+        # Fail closed against unauthenticated callbacks: only tokens issued via
+        # generate_oast_token() are correlated/promoted into findings. Unknown
+        # tokens are ignored without writing OastEvent/HttpLog/Finding rows.
+        reg = _token_registry.get(clean_token)
+        if not reg:
+            return None
         effective_project = reg.get("project") or (project or "default").strip().lower()
         effective_vuln = reg.get("vuln_type") or "BLIND_INTERACTION"
         effective_desc = description or reg.get("description") or f"Incoming {protocol} callback from {client_ip}"
@@ -399,19 +404,15 @@ def record_oast_hit(
             matching_log = None
             if clean_token:
                 token_match = (
-                    HttpLog.url.contains(clean_token)
-                    | HttpLog.request_body.contains(clean_token)
-                    | HttpLog.request_headers.ilike(f"%{clean_token}%")
+                    HttpLog.url.contains(clean_token, autoescape=True)
+                    | HttpLog.request_body.contains(clean_token, autoescape=True)
+                    | HttpLog.request_headers.contains(clean_token, autoescape=True)
                 )
+                # Strict project isolation: never correlate to another project's logs.
                 matching_log = db.query(HttpLog).filter(
                     HttpLog.project == effective_project,
                     token_match,
                 ).order_by(HttpLog.id.desc()).first()
-
-                if not matching_log:
-                    matching_log = db.query(HttpLog).filter(
-                        token_match
-                    ).order_by(HttpLog.id.desc()).first()
 
             # If no outbound log exists (e.g. canary triggered by external command/terminal), create synthetic HttpLog
             if not matching_log:

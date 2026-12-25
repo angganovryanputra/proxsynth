@@ -87,17 +87,20 @@ def prune_evidence(
             file_size = 0
             exists = False
             inside = False
+            resolved_path = ""
             if raw_path:
                 try:
                     rp = Path(raw_path).resolve()
                     rp.relative_to(root)
                     inside = True
+                    resolved_path = str(rp)
                     if rp.exists() and rp.is_file():
                         exists = True
                         file_size = int(rp.stat().st_size)
                 except Exception:
                     inside = False
                     exists = False
+                    resolved_path = ""
             row_size = 0
             try:
                 row_size = int(getattr(row, "size_bytes", 0) or 0)
@@ -108,6 +111,7 @@ def prune_evidence(
             infos.append({
                 "row": row,
                 "path": raw_path,
+                "resolved_path": resolved_path,
                 "inside": inside,
                 "exists": exists,
                 "file_size": file_size if (exists and inside) else 0,
@@ -142,44 +146,50 @@ def prune_evidence(
         remaining_infos = [i for i in infos if id(i) not in candidate_ids]
 
         if keep_referenced and candidates:
-            try:
-                from backend.database import Finding
-                cand_ev = [i["row"].evidence_id for i in candidates if getattr(i["row"], "evidence_id", None)]
-                referenced = set()
-                if cand_ev:
-                    referenced = {
-                        r[0] for r in db.query(Finding.evidence_id)
-                        .filter(Finding.evidence_id.in_(cand_ev)).all()
-                        if r[0]
-                    }
-                if referenced:
-                    kept = [i for i in candidates if i["row"].evidence_id in referenced]
-                    candidates = [i for i in candidates if i["row"].evidence_id not in referenced]
-                    remaining_infos.extend(kept)
-            except Exception:
-                pass
+            from backend.database import Finding
+            cand_ev = [i["row"].evidence_id for i in candidates if getattr(i["row"], "evidence_id", None)]
+            referenced = set()
+            if cand_ev:
+                referenced = {
+                    r[0] for r in db.query(Finding.evidence_id)
+                    .filter(Finding.evidence_id.in_(cand_ev)).all()
+                    if r[0]
+                }
+            if referenced:
+                kept = [i for i in candidates if i["row"].evidence_id in referenced]
+                candidates = [i for i in candidates if i["row"].evidence_id not in referenced]
+                remaining_infos.extend(kept)
 
         deleted_records = 0
         deleted_files = 0
         freed_bytes = 0
 
         for info in candidates:
-            if not dry_run:
-                if info.get("exists") and info.get("inside"):
-                    try:
-                        os.unlink(info["path"])
-                    except FileNotFoundError:
-                        pass
-                    except Exception:
-                        pass
+            row_removed = False
+            file_removed = False
+            if dry_run:
+                row_removed = True
+                file_removed = bool(info.get("exists") and info.get("inside"))
+            else:
+                try:
+                    resolved_path = info.get("resolved_path") or ""
+                    if info.get("exists") and info.get("inside") and resolved_path:
+                        os.unlink(resolved_path)
+                        file_removed = True
+                except FileNotFoundError:
+                    file_removed = False
+                except Exception:
+                    file_removed = False
                 try:
                     db.delete(info["row"])
+                    row_removed = True
                 except Exception:
-                    pass
-            if info.get("exists") and info.get("inside"):
+                    row_removed = False
+            if file_removed:
                 deleted_files += 1
-            freed_bytes += int(info.get("file_size") or 0)
-            deleted_records += 1
+                freed_bytes += int(info.get("file_size") or 0)
+            if row_removed:
+                deleted_records += 1
 
         if not dry_run and deleted_records:
             db.commit()

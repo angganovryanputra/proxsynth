@@ -193,7 +193,7 @@ class TestOption3Enhancements(unittest.TestCase):
         """Verify FastAPI REST endpoints for /api/targets/quick-init and /api/workflow/state."""
         # 1. Quick-init API
         res = self.client.post("/api/targets/quick-init", json={
-            "target_url": "http://127.0.0.1:8000",
+            "target_url": "http://127.0.0.1:3000",
             "project": "test_quick_init",
             "clear_previous": True
         })

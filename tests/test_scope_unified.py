@@ -266,11 +266,14 @@ class ScopeUnifiedPolicyTests(unittest.TestCase):
         self.assertFalse(res["allowed"])
         self.assertEqual(res["reason"], "OUT_OF_SCOPE: port_not_allowlisted")
 
-        # CIDR targets keep their existing allowed_ports enforcement (no derived port for CIDR)
+        # CIDR targets with a configured port allowlist fail closed when no port is supplied.
         cidr_name = _unique("cidrport")
         _make_project(cidr_name, strict=False)
         scope_policy.upsert_scope(cidr_name, allowed_cidrs=["10.10.0.0/24"], allowed_ports=[443])
-        self.assertTrue(scope_policy.check(cidr_name, "10.10.0.0/24", "network_discover")["allowed"])
+        no_port = scope_policy.check(cidr_name, "10.10.0.0/24", "network_discover")
+        self.assertFalse(no_port["allowed"])
+        self.assertIn("port_not_allowlisted", no_port["reason"])
+        self.assertTrue(scope_policy.check(cidr_name, "10.10.0.0/24", "network_discover", port=443)["allowed"])
         ok = scope_policy.check(cidr_name, "https://10.10.0.5/app", "web")
         self.assertTrue(ok["allowed"], ok)
         bad = scope_policy.check(cidr_name, "http://10.10.0.5/app", "web")

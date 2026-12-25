@@ -6,7 +6,22 @@ from __future__ import annotations
 
 from typing import Any, Dict, Optional
 
-from backend.database import SessionLocal, Finding, EvidenceRecord
+from backend.database import SessionLocal, Finding, EvidenceRecord, HttpLog
+
+
+def resolve_finding_project(db, finding: Finding) -> str:
+    """Resolve the owning project for a Finding (direct column, HttpLog, or EvidenceRecord)."""
+    if getattr(finding, "project", ""):
+        return finding.project
+    if finding.log_id:
+        log = db.query(HttpLog).filter(HttpLog.id == finding.log_id).first()
+        if log:
+            return log.project
+    if finding.evidence_id:
+        ev = db.query(EvidenceRecord).filter(EvidenceRecord.evidence_id == finding.evidence_id).first()
+        if ev:
+            return ev.project
+    return "default"
 
 
 def record_finding(
@@ -46,6 +61,7 @@ def record_finding(
             return {"status": "rejected", "error_code": "ANTI_HALLUCINATION_GATE_REJECTED",
                     "message": "Non-HTTP findings require a verified evidence_id."}
         f = Finding(
+            project=proj,
             log_id=log_id,
             evidence_id=evidence_id or None,
             platform=(platform or "WEB").upper(),

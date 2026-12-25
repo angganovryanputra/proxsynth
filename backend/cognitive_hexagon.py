@@ -32,6 +32,13 @@ from backend.database import (
     CapturedPayload
 )
 from backend.intercept_manager import async_check_scope
+from backend.security_utils import domain_matches
+
+
+def _matching_sessions_for_host(db, project: str, host: str):
+    """Active sessions for a project whose stored domain boundary-matches host."""
+    rows = db.query(ActiveSession).filter(ActiveSession.project == project).all()
+    return [s for s in rows if domain_matches(host, s.domain or "")]
 from backend.attack_advisor import (
     _OBJECT_ID_PATH_PATTERN,
     _ADMIN_PATH_PATTERN,
@@ -407,6 +414,22 @@ async def recon_intent_router(
         if not url_target.startswith(("http://", "https://")):
             url_target = f"http://{url_target}"
 
+        _spider_scope_db = SessionLocal()
+        try:
+            _spider_scope_ok, _spider_scope_reason = await async_check_scope(proj, url_target, _spider_scope_db)
+        finally:
+            _spider_scope_db.close()
+        if not _spider_scope_ok:
+            return {
+                "status": "error",
+                "facet": "recon",
+                "code": "OUT_OF_SCOPE",
+                "blocked": True,
+                "message": f"Blocked by Proxynth Scope Guard: {_spider_scope_reason}",
+                "target": url_target,
+                "project": proj,
+            }
+
         from backend.spider_engine import crawl_and_map_target
         res = await crawl_and_map_target(
             root_url=url_target,
@@ -434,6 +457,22 @@ async def recon_intent_router(
         domain_name = clean_target.replace("domain:", "").strip()
         parsed = urllib.parse.urlparse(domain_name)
         host = parsed.netloc if parsed.netloc else parsed.path.split("/")[0]
+
+        _health_scope_db = SessionLocal()
+        try:
+            _health_scope_ok, _health_scope_reason = await async_check_scope(proj, f"https://{host}", _health_scope_db)
+        finally:
+            _health_scope_db.close()
+        if not _health_scope_ok:
+            return {
+                "status": "error",
+                "facet": "recon",
+                "code": "OUT_OF_SCOPE",
+                "blocked": True,
+                "message": f"Blocked by Proxynth Scope Guard: {_health_scope_reason}",
+                "target": host,
+                "project": proj,
+            }
 
         # Register asset
         upsert_target_asset(
@@ -723,10 +762,7 @@ async def traffic_intent_router(
                 }
 
             if not any(k.lower() in ("authorization", "cookie") for k in req_headers.keys()):
-                sess = db.query(ActiveSession).filter(
-                    ActiveSession.project == proj,
-                    ActiveSession.domain.ilike(f"%{host}%")
-                ).first()
+                sess = next(iter(_matching_sessions_for_host(db, proj, host)), None)
                 if sess:
                     try:
                         st = sess.get_decrypted_state()
@@ -1070,10 +1106,7 @@ async def audit_intent_router(
 
         # Heuristic Vulnerability Classification
         if clean_focus == "auto":
-            domain_sessions = db.query(ActiveSession).filter(
-                ActiveSession.project == proj,
-                ActiveSession.domain.ilike(f"%{host}%")
-            ).count()
+            domain_sessions = len(_matching_sessions_for_host(db, proj, host))
 
             has_object_id = bool(_OBJECT_ID_PATH_PATTERN.search(path))
             has_admin_path = bool(_ADMIN_PATH_PATTERN.search(path))
@@ -1197,11 +1230,8 @@ async def audit_intent_router(
             sess_a = {"token": "", "auth_headers": {}}
             sess_b = {"token": "", "auth_headers": {}}
 
-            # Prioritize host-specific identities
-            sessions = db.query(ActiveSession).filter(
-                ActiveSession.project == proj,
-                ActiveSession.domain.ilike(f"%{host}%")
-            ).all()
+            # Prioritize host-specific identities (boundary match, not substring)
+            sessions = _matching_sessions_for_host(db, proj, host)
             if len(sessions) < 2:
                 sessions = db.query(ActiveSession).filter(ActiveSession.project == proj).all()
 
@@ -1580,10 +1610,7 @@ async def audit_intent_router(
                 from backend.workflow_tracker import get_sniffed_token_for_host
                 jwt_token = get_sniffed_token_for_host(host=host, project=proj)
             if not jwt_token:
-                sess = db.query(ActiveSession).filter(
-                    ActiveSession.project == proj,
-                    ActiveSession.domain.ilike(f"%{host}%")
-                ).first()
+                sess = next(iter(_matching_sessions_for_host(db, proj, host)), None)
                 if sess:
                     try:
                         jwt_token = sess.get_decrypted_state().get("bearer_token")
@@ -1784,10 +1811,9 @@ async def session_intent_router(
         # Retrieve active sessions for domain
         elif clean_action == "get":
             clean_domain = (domain or "").strip().lower()
-            q = db.query(ActiveSession).filter(ActiveSession.project == proj)
+            sessions = db.query(ActiveSession).filter(ActiveSession.project == proj).all()
             if clean_domain:
-                q = q.filter(ActiveSession.domain.ilike(f"%{clean_domain}%"))
-            sessions = q.all()
+                sessions = [s for s in sessions if domain_matches(clean_domain, s.domain or "")]
 
             identities = []
             for s in sessions:

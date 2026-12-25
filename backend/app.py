@@ -150,8 +150,14 @@ async def custom_http_exception_handler(request: Request, exc: StarletteHTTPExce
 
 @app.exception_handler(RequestValidationError)
 async def validation_exception_handler(request: Request, exc: RequestValidationError):
-    errors = exc.errors()
-    first_msg = errors[0]["msg"] if errors and "msg" in errors[0] else "Validation failed"
+    from fastapi.encoders import jsonable_encoder
+    raw_errors = exc.errors() or []
+    errors = []
+    for err in raw_errors:
+        item = {k: v for k, v in dict(err).items() if k not in ("input", "ctx", "url")}
+        errors.append(item)
+    errors = jsonable_encoder(errors, custom_encoder={bytes: lambda b: f"<{len(b)} bytes>"})
+    first_msg = raw_errors[0].get("msg", "Validation failed") if raw_errors else "Validation failed"
     return JSONResponse(
         status_code=422,
         content={
@@ -292,6 +298,24 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+def _origin_allowed(origin: Optional[str]) -> bool:
+    """Reject cross-site browser origins while allowing same-host/localhost and non-browser clients."""
+    raw = (origin or "").strip()
+    if not raw:
+        return True
+    normalized = raw.rstrip("/").lower()
+    allowed = {str(o or "").strip().rstrip("/").lower() for o in PROXSYNTH_ALLOWED_ORIGINS if str(o or "").strip()}
+    if normalized in allowed:
+        return True
+    try:
+        parsed_origin = urllib.parse.urlsplit(normalized)
+        if parsed_origin.hostname in ("localhost", "127.0.0.1", "::1", "testserver"):
+            return True
+    except Exception:
+        pass
+    return False
+
+
 @app.middleware("http")
 async def host_and_auth_security_middleware(request: Request, call_next):
     # 0. Allow out-of-band OAST callbacks from target servers without host or API key restrictions
@@ -314,6 +338,15 @@ async def host_and_auth_security_middleware(request: Request, call_next):
             return JSONResponse(
                 {"detail": f"Remote access forbidden for {client_host}: Proxsynth dashboard is restricted to localhost (127.0.0.1) or WSL2. Set PROXSYNTH_ALLOW_REMOTE=true in environment to permit external remote IPs."},
                 status_code=403
+            )
+
+    # 2b. CSRF/CSWSH origin enforcement for browser-originated API/MCP calls
+    if (request.url.path.startswith("/api/") or request.url.path == "/mcp" or request.url.path.startswith("/mcp/")):
+        origin_hdr = request.headers.get("origin")
+        if origin_hdr and not _origin_allowed(origin_hdr):
+            return JSONResponse(
+                {"detail": f"Origin not allowed: {origin_hdr}"},
+                status_code=403,
             )
 
     # 2. API Key enforcement (if PROXSYNTH_API_KEY is configured in env)
@@ -593,6 +626,7 @@ async def record_and_broadcast_log(log_data: dict, db: Session) -> HttpLog:
         raw_request_headers = redact_headers(project_name, raw_request_headers, log_data.get("url"))
         if isinstance(raw_response_headers, dict):
             raw_response_headers = redact_headers(project_name, raw_response_headers, log_data.get("url"))
+        req_body = redact_secret_values(project_name, req_body)
         res_body = redact_secret_values(project_name, res_body)
     except Exception:
         pass
@@ -791,6 +825,9 @@ async def record_and_broadcast_log(log_data: dict, db: Session) -> HttpLog:
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
     client_host = websocket.client.host if websocket.client else "unknown"
+    if not _origin_allowed(websocket.headers.get("origin")):
+        await websocket.close(code=1008)
+        return
     if not PROXSYNTH_ALLOW_REMOTE:
         is_local_client = client_host in ["127.0.0.1", "localhost", "::1", "testclient"]
         if not is_local_client:
@@ -836,6 +873,9 @@ async def websocket_terminal_endpoint(websocket: WebSocket):
     streaming and interactive agent attack map telemetry.
     """
     client_host = websocket.client.host if websocket.client else "unknown"
+    if not _origin_allowed(websocket.headers.get("origin")):
+        await websocket.close(code=1008)
+        return
     if not PROXSYNTH_ALLOW_REMOTE:
         is_local_client = client_host in ["127.0.0.1", "localhost", "::1", "testclient"]
         if not is_local_client:
@@ -969,7 +1009,8 @@ async def create_project(data: CreateProjectRequest, db: Session = Depends(get_d
         return existing.to_dict()
 
     lab_permissive = bool(getattr(data, "lab_permissive", False))
-    strict_mode = False if lab_permissive else bool(getattr(data, "strict_mode", True))
+    raw_strict = getattr(data, "strict_mode", True)
+    strict_mode = False if lab_permissive else (True if raw_strict is None else bool(raw_strict))
     new_p = Project(
         name=clean_name,
         description=data.description or "",
@@ -1037,20 +1078,51 @@ async def delete_project(name: str, db: Session = Depends(get_db)):
     db.query(AgentCommandLog).filter(AgentCommandLog.project == clean_name).delete(synchronize_session=False)
     db.query(OastEvent).filter(OastEvent.project == clean_name).delete(synchronize_session=False)
 
-    # Clean up target graph assets and unified graph edges
+    # Cascade delete all project-scoped rows (findings, audit/HITL, evidence metadata,
+    # task graph, campaign/workflow state, telemetry) before removing the Project row.
+    from backend import database as _dbmod
+    _cascade_models = (
+        "Finding", "HitlApproval", "EngagementAuditLog", "EngagementScope",
+        "EvidenceRecord", "AgentTask", "AgentArtifact", "FeatureNode", "FeatureEdge",
+        "CampaignRecord", "WebSocketFrameLog", "InterceptionRule", "WafProfile",
+        "WorkflowRecord", "DomainCoverageCell", "EngagementInput", "ProtocolExchange",
+        "TestingHypothesis", "GraphEdge",
+    )
+    for _model_name in _cascade_models:
+        _model = getattr(_dbmod, _model_name, None)
+        if _model is not None and hasattr(_model, "project"):
+            db.query(_model).filter(_model.project == clean_name).delete(synchronize_session=False)
     asset_ids = [a.id for a in db.query(TargetAsset.id).filter(TargetAsset.project == clean_name).all()]
     if asset_ids:
         db.query(TargetService).filter(TargetService.asset_id.in_(asset_ids)).delete(synchronize_session=False)
         db.query(TargetEndpoint).filter(TargetEndpoint.asset_id.in_(asset_ids)).delete(synchronize_session=False)
-        db.query(TargetAsset).filter(TargetAsset.project == clean_name).delete(synchronize_session=False)
+    db.query(TargetAsset).filter(TargetAsset.project == clean_name).delete(synchronize_session=False)
+
     try:
-        from backend.database import GraphEdge
-        db.query(GraphEdge).filter(GraphEdge.project == clean_name).delete(synchronize_session=False)
+        from pathlib import Path as _Path
+        from backend.evidence_store import EVIDENCE_ROOT
+        import shutil
+        ev_dir = _Path(EVIDENCE_ROOT) / clean_name
+        if ev_dir.is_dir():
+            shutil.rmtree(ev_dir, ignore_errors=True)
     except Exception:
         pass
 
     db.delete(proj)
     db.commit()
+    try:
+        _KNOWN_PROJECTS.discard(clean_name)
+    except Exception:
+        pass
+    try:
+        from backend.intercept_manager import invalidate_scope_cache
+        invalidate_scope_cache(clean_name)
+    except Exception:
+        pass
+    try:
+        _invalidate_stats_cache()
+    except Exception:
+        pass
 
     await ws_manager.broadcast({"type": "PROJECT_DELETED", "name": clean_name})
     return {"status": "deleted", "name": clean_name}
@@ -1084,8 +1156,9 @@ async def update_project_scope(name: str, req: UpdateScopeRequest, db: Session =
     if req.strict_mode is not None:
         proj.strict_mode = bool(req.strict_mode)
         proj.lab_permissive = not bool(req.strict_mode)
-    if req.lab_permissive is not None:
+    elif req.lab_permissive is not None:
         proj.lab_permissive = bool(req.lab_permissive)
+        proj.strict_mode = not proj.lab_permissive
     db.commit()
     db.refresh(proj)
     invalidate_scope_cache(name)
@@ -1102,125 +1175,6 @@ async def update_project_scope(name: str, req: UpdateScopeRequest, db: Session =
 
     await ws_manager.broadcast({"type": "SCOPE_UPDATED", "project": proj.to_dict()})
     return proj.to_dict()
-
-
-# ==============================================================================
-# Per-Project Custom Headers (Bug Bounty / Program Headers)
-# ==============================================================================
-
-class ProjectHeaderCreateRequest(BaseModel):
-    name: str
-    value: str
-    host_patterns: Optional[Union[List[str], str]] = None
-    match_patterns: Optional[Union[List[str], str]] = None
-    is_secret: Optional[bool] = None
-    enabled: Optional[bool] = None
-    priority: Optional[int] = None
-
-
-class ProjectHeaderUpdateRequest(BaseModel):
-    name: Optional[str] = None
-    value: Optional[str] = None
-    host_patterns: Optional[Union[List[str], str]] = None
-    match_patterns: Optional[Union[List[str], str]] = None
-    is_secret: Optional[bool] = None
-    enabled: Optional[bool] = None
-    priority: Optional[int] = None
-
-
-def _audit_header_metadata(header: Dict[str, Any]) -> Dict[str, Any]:
-    return {
-        "id": header.get("id"),
-        "name": header.get("name"),
-        "host_patterns": header.get("host_patterns", []),
-        "is_secret": bool(header.get("is_secret")),
-        "enabled": bool(header.get("enabled")),
-        "priority": header.get("priority"),
-    }
-
-
-@app.get("/api/projects/{name}/headers")
-def list_project_headers_endpoint(name: str):
-    from backend.custom_headers import list_project_headers, normalize_project
-    proj = normalize_project(name)
-    return {"status": "success", "project": proj, "headers": list_project_headers(proj)}
-
-
-@app.post("/api/projects/{name}/headers")
-async def upsert_project_header_endpoint(name: str, req: ProjectHeaderCreateRequest):
-    from backend.custom_headers import upsert_project_header, normalize_project
-    proj = normalize_project(name)
-    patterns = req.host_patterns if req.host_patterns is not None else req.match_patterns
-    try:
-        header = upsert_project_header(
-            proj,
-            req.name,
-            req.value,
-            match_patterns=patterns,
-            is_secret=req.is_secret,
-            enabled=req.enabled,
-            priority=req.priority,
-        )
-    except ValueError as ex:
-        raise HTTPException(status_code=400, detail=str(ex))
-    try:
-        from backend.audit_log import append_entry
-        append_entry(proj, "OPERATOR", "api", "CUSTOM_HEADER_UPDATED", "project_header",
-                     str(header.get("id") or ""), _audit_header_metadata(header))
-    except Exception:
-        pass
-    return {"status": "success", "project": proj, "header": header}
-
-
-@app.put("/api/projects/{name}/headers/{header_id}")
-async def update_project_header_endpoint(name: str, header_id: int, req: ProjectHeaderUpdateRequest):
-    from backend.custom_headers import update_project_header
-    fields: Dict[str, Any] = {}
-    if req.name is not None:
-        fields["name"] = req.name
-    if req.value is not None:
-        fields["value"] = req.value
-    if req.host_patterns is not None:
-        fields["host_patterns"] = req.host_patterns
-    elif req.match_patterns is not None:
-        fields["host_patterns"] = req.match_patterns
-    if req.is_secret is not None:
-        fields["is_secret"] = req.is_secret
-    if req.enabled is not None:
-        fields["enabled"] = req.enabled
-    if req.priority is not None:
-        fields["priority"] = req.priority
-    try:
-        header = update_project_header(name, header_id, **fields)
-    except ValueError as ex:
-        raise HTTPException(status_code=400, detail=str(ex))
-    if header is None:
-        raise HTTPException(status_code=404, detail="Header not found for project")
-    try:
-        from backend.audit_log import append_entry
-        append_entry(header["project"], "OPERATOR", "api", "CUSTOM_HEADER_UPDATED", "project_header",
-                     str(header.get("id") or ""), _audit_header_metadata(header))
-    except Exception:
-        pass
-    return {"status": "success", "project": header["project"], "header": header}
-
-
-@app.delete("/api/projects/{name}/headers/{header_id}")
-async def delete_project_header_endpoint(name: str, header_id: int):
-    from backend.custom_headers import delete_project_header, list_project_headers, normalize_project
-    proj = normalize_project(name)
-    existing = next((h for h in list_project_headers(proj) if h.get("id") == header_id), None)
-    deleted = delete_project_header(proj, header_id)
-    if not deleted:
-        raise HTTPException(status_code=404, detail="Header not found for project")
-    try:
-        from backend.audit_log import append_entry
-        meta = _audit_header_metadata(existing or {"id": header_id})
-        append_entry(proj, "OPERATOR", "api", "CUSTOM_HEADER_DELETED", "project_header",
-                     str(header_id), meta)
-    except Exception:
-        pass
-    return {"status": "deleted", "id": header_id, "project": proj}
 
 
 @app.post("/api/scope/test")
@@ -1316,7 +1270,6 @@ async def handle_intercept_decision(intercept_id: str, req: InterceptActionReque
 _repeater_clients: Dict[str, Any] = {}
 
 async def _get_repeater_client(proxy_cfg: str = "", verify_ssl: bool = False, follow_redirects: bool = True):
-    import httpx
     verify_env = os.getenv("PROXSYNTH_VERIFY_SSL", "false").lower() == "true"
     final_verify = verify_ssl or verify_env
     try:
@@ -1348,7 +1301,6 @@ async def _get_repeater_client(proxy_cfg: str = "", verify_ssl: bool = False, fo
 @app.post("/api/repeater/send")
 async def repeater_send_request(req: RepeaterSendRequest, db: Session = Depends(get_db)):
     """Executes a request manually via Repeater, saves to DB, triages, and returns full response."""
-    import urllib.parse
 
     # 1. Scope check (Non-blocking async DNS resolution with TTL cache)
     is_allowed, block_reason = await async_check_scope(req.project, req.url, db)
@@ -1525,7 +1477,6 @@ async def run_fuzzer_attack_endpoint(req: RunFuzzRequest, request: Request, db: 
             else:
                 return prev_result
 
-    import re
     clean_url = re.sub(r"§[^§]*§", "", req.url)
     is_allowed, block_reason = await async_check_scope(req.project, clean_url, db)
     if not is_allowed:
@@ -2153,7 +2104,6 @@ async def execute_command_api(data: ExecuteCommandRequest, db: Session = Depends
     Runs in safe subprocess environment, binds to Proxsynth Forward Proxy (127.0.0.1:8088),
     captures full stdout/stderr, execution duration, and correlates generated HTTP traffic.
     """
-    import re
     from backend.script_runner import resolve_execution_command, cleanup_temp
 
     proj = (data.project or "default").strip().lower()
@@ -2170,6 +2120,8 @@ async def execute_command_api(data: ExecuteCommandRequest, db: Session = Depends
     if not cmd_clean.strip():
         raise HTTPException(status_code=400, detail="Command and script are both empty")
 
+    scan_text = (cmd_clean or "") + "\n" + (data.script_content or "")
+
     # Safety Guardrail Check
     DANGEROUS_PATTERNS = [
         r"rm\s+(-[rfRF]+\s+|--recursive\s+|--force\s+)*\/",
@@ -2184,13 +2136,13 @@ async def execute_command_api(data: ExecuteCommandRequest, db: Session = Depends
         r"reboot(\.exe)?"
     ]
     for pat in DANGEROUS_PATTERNS:
-        if re.search(pat, cmd_clean, re.IGNORECASE):
+        if re.search(pat, scan_text, re.IGNORECASE):
             raise HTTPException(status_code=403, detail=f"Command blocked by Proxsynth Safe-Mode guardrail: matches dangerous pattern '{pat}'")
 
     # EngagementScope guard (allows opt-out via PROXSYNTH_CLI_SCOPE_ENFORCE=0)
     try:
         from mcp_core.tools.report import _cli_scope_block as _cli_scope_block_fn
-        _scope_block = _cli_scope_block_fn(proj, cmd_clean)
+        _scope_block = _cli_scope_block_fn(proj, scan_text)
     except Exception:
         _scope_block = None
     if _scope_block:
@@ -2443,8 +2395,6 @@ async def test_payload_api(data: TestPayloadRequest, db: Session = Depends(get_d
     Directly fires a payload from the Payload Vault against a target URL through Proxsynth Proxy.
     Analyzes reflection, response time, status code, and flags potential vulnerabilities.
     """
-    import httpx
-    import urllib.parse
     target_url = data.target_url.strip()
     if not target_url:
         raise HTTPException(status_code=400, detail="Target URL cannot be empty")
@@ -2472,6 +2422,14 @@ async def test_payload_api(data: TestPayloadRequest, db: Session = Depends(get_d
             req_body = {data.target_param: data.raw_payload}
     elif method in ("POST", "PUT", "PATCH"):
         req_body = data.raw_payload
+
+    try:
+        from backend.scope_policy import check_outbound_scope
+        _scope_ok, _scope_reason = await check_outbound_scope(proj, final_url)
+    except Exception as _scope_ex:
+        _scope_ok, _scope_reason = False, f"OUT_OF_SCOPE: scope evaluation error: {_scope_ex}"
+    if not _scope_ok:
+        raise HTTPException(status_code=403, detail=_scope_reason or "Target URL is out of scope")
 
     t0 = time.time()
     def _is_proxy_open() -> bool:
@@ -4558,7 +4516,6 @@ class OpenApiSandboxRequest(BaseModel):
 @app.post("/api/openapi/sandbox-execute")
 async def execute_openapi_sandbox_request(req: OpenApiSandboxRequest):
     """Executes live API request in sandbox explorer with timing and headers."""
-    import httpx
     from backend.forward_proxy import _get_upstream_proxy
     from backend.custom_headers import request_with_safe_redirects, ScopeBlockedRedirectError
     start_time = time.time()
@@ -4897,11 +4854,14 @@ class ApiSpecImportRequest(BaseModel):
 async def api_spec_import_endpoint(req: ApiSpecImportRequest):
     """Imports OpenAPI / Swagger specification into Target Knowledge Graph."""
     from backend.api_importer import import_api_schema
-    return await import_api_schema(
-        spec_source=req.spec_source,
-        target_base_url=req.target_base_url,
-        project=req.project.strip().lower()
-    )
+    try:
+        return await import_api_schema(
+            spec_source=req.spec_source,
+            target_base_url=req.target_base_url,
+            project=req.project.strip().lower()
+        )
+    except PermissionError as ex:
+        raise HTTPException(status_code=403, detail=str(ex)) from None
 
 
 class ApiGatewayAuditRequest(BaseModel):
@@ -4913,10 +4873,13 @@ class ApiGatewayAuditRequest(BaseModel):
 async def api_gateway_audit_endpoint(req: ApiGatewayAuditRequest):
     """Audits protected endpoint against API gateway 401/403 authorization bypass techniques."""
     from backend.api_importer import audit_api_gateway_bypass
-    return await audit_api_gateway_bypass(
-        target_url=req.target_url,
-        project=req.project.strip().lower()
-    )
+    try:
+        return await audit_api_gateway_bypass(
+            target_url=req.target_url,
+            project=req.project.strip().lower()
+        )
+    except PermissionError as ex:
+        raise HTTPException(status_code=403, detail=str(ex)) from None
 
 
 class CliMineRequest(BaseModel):
@@ -5265,144 +5228,6 @@ async def put_engagement_scope_endpoint(name: str, req: EngagementScopeUpdateReq
     return {"status": "success", "project": name.strip().lower(), "scope": scope}
 
 
-# ==============================================================================
-# Bug Bounty Program Scope Importer, Duplicate Detection & Program Reports
-# ==============================================================================
-
-def _bounty_project_name(name: Optional[str]) -> str:
-    p = (name or "default").strip().lower()
-    if not p or p in ("all", "*", "any", "global"):
-        return "default"
-    return p
-
-
-def _parse_bounty_threshold(raw: Any, default: float = 0.62) -> float:
-    import math
-    if raw is None:
-        return default
-    if isinstance(raw, bool):
-        raise HTTPException(status_code=400, detail="Invalid threshold")
-    if isinstance(raw, (int, float)):
-        val = float(raw)
-    elif isinstance(raw, str):
-        s = raw.strip().lower()
-        if not s or s in ("true", "false", "yes", "no"):
-            raise HTTPException(status_code=400, detail="Invalid threshold")
-        try:
-            val = float(s)
-        except ValueError:
-            raise HTTPException(status_code=400, detail="Invalid threshold")
-    else:
-        raise HTTPException(status_code=400, detail="Invalid threshold")
-    if not math.isfinite(val) or val <= 0 or val > 1:
-        raise HTTPException(status_code=400, detail="threshold must be finite and 0 < threshold <= 1")
-    return val
-
-
-class BountyProgramImportRequest(BaseModel):
-    data: Any = None
-    platform: str = "auto"
-    program_name: str = ""
-    program_url: str = ""
-    filename: str = ""
-    merge: bool = False
-    strict_mode: bool = True
-
-
-@app.get("/api/projects/{name}/program")
-def get_bounty_program_endpoint(name: str):
-    from backend.bounty_program import get_program
-    proj = _bounty_project_name(name)
-    return {"status": "success", "project": proj, "program": get_program(proj)}
-
-
-@app.post("/api/projects/{name}/program/import")
-def import_bounty_program_endpoint(name: str, req: BountyProgramImportRequest):
-    from backend.bounty_program import import_program_scope
-    proj = _bounty_project_name(name)
-    try:
-        result = import_program_scope(
-            proj,
-            req.data,
-            platform=req.platform or "auto",
-            program_name=req.program_name or "",
-            program_url=req.program_url or "",
-            filename=req.filename or "",
-            merge=bool(req.merge),
-            strict_mode=bool(req.strict_mode),
-        )
-    except ValueError as ex:
-        raise HTTPException(status_code=400, detail=str(ex))
-    return result
-
-
-@app.get("/api/projects/{name}/program/report")
-def get_bounty_program_report_endpoint(
-    name: str,
-    finding_ids: Optional[str] = None,
-    format: str = "markdown",
-):
-    from backend.bounty_program import build_program_report
-    proj = _bounty_project_name(name)
-    ids: Optional[List[int]] = None
-    if finding_ids is not None and str(finding_ids).strip():
-        ids = []
-        for token in str(finding_ids).split(","):
-            tok = token.strip()
-            if not tok:
-                continue
-            try:
-                ids.append(int(tok))
-            except ValueError:
-                raise HTTPException(status_code=400, detail=f"Invalid finding_id: {tok}")
-    result = build_program_report(proj, finding_ids=ids, fmt=format)
-    fmt_norm = (format or "markdown").strip().lower()
-    if fmt_norm in ("markdown", "text"):
-        media = "text/markdown" if fmt_norm == "markdown" else "text/plain"
-        return PlainTextResponse(result["markdown"], media_type=media)
-    return result
-
-
-@app.get("/api/findings/{finding_id}/duplicates")
-def get_finding_duplicates_endpoint(
-    finding_id: int,
-    project: Optional[str] = None,
-    threshold: str = Query(default="0.62"),
-    db: Session = Depends(get_db),
-):
-    from backend.bounty_program import find_duplicate_findings, _finding_belongs_to_project
-    threshold_val = _parse_bounty_threshold(threshold)
-    finding = db.query(Finding).filter(Finding.id == finding_id).first()
-    if finding is None:
-        raise HTTPException(status_code=404, detail="Finding not found")
-    proj = _bounty_project_name(project) if project else _bounty_project_name(_finding_project(db, finding))
-    if project and not _finding_belongs_to_project(db, finding, proj):
-        raise HTTPException(status_code=404, detail="Finding not found for project")
-    duplicates = find_duplicate_findings(proj, finding_id, threshold=threshold_val)
-    return {
-        "status": "success",
-        "project": proj,
-        "finding_id": finding_id,
-        "threshold": threshold_val,
-        "duplicates": duplicates,
-    }
-
-
-@app.post("/api/projects/{name}/program/duplicates")
-def analyze_bounty_program_duplicates_endpoint(
-    name: str,
-    threshold: Optional[str] = Query(default=None),
-    body: Optional[Dict[str, Any]] = Body(default=None),
-):
-    from backend.bounty_program import analyze_project_duplicates
-    proj = _bounty_project_name(name)
-    raw_threshold: Any = threshold
-    if raw_threshold is None and isinstance(body, dict):
-        raw_threshold = body.get("threshold")
-    effective = _parse_bounty_threshold(raw_threshold)
-    return analyze_project_duplicates(proj, threshold=effective)
-
-
 class ManualFindingRequest(BaseModel):
     project: str = "default"
     log_id: Optional[int] = None
@@ -5429,18 +5254,8 @@ class FindingUpdateRequest(BaseModel):
 
 
 def _finding_project(db, f: Finding) -> str:
-    if getattr(f, "project", ""):
-        return f.project
-    if f.log_id:
-        log = db.query(HttpLog).filter(HttpLog.id == f.log_id).first()
-        if log:
-            return log.project
-    if f.evidence_id:
-        from backend.database import EvidenceRecord
-        ev = db.query(EvidenceRecord).filter(EvidenceRecord.evidence_id == f.evidence_id).first()
-        if ev:
-            return ev.project
-    return "default"
+    from backend.finding_store import resolve_finding_project
+    return resolve_finding_project(db, f)
 
 
 @app.post("/api/findings/manual")

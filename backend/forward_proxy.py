@@ -36,6 +36,11 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 
 from backend.database import SessionLocal, HttpLog, Project, ActiveSession
 from backend.intercept_manager import async_check_scope, is_intercept_enabled, create_intercept_trap, pop_intercept_result
+from backend.security_utils import (
+    is_loopback_or_unspecified_host,
+    domain_matches,
+    normalize_match_host,
+)
 from backend.analyzer import analyze_traffic
 from backend.target_manager import auto_ingest_url_to_target_graph
 from backend.user_agents import apply_rotating_user_agent
@@ -338,6 +343,11 @@ def get_current_active_context() -> Tuple[str, str]:
     return default_proj, "primary_agent"
 
 
+def _normalize_proxy_host(raw: str) -> str:
+    """Normalize a URL/netloc/hostname string to a lowercase host without brackets or trailing dot."""
+    return normalize_match_host(raw)
+
+
 def _iter_matching_session_states(host: str, project: str) -> List[Dict[str, Any]]:
     """Retrieves decrypted state dicts for active primary sessions matching the host and project."""
     states: List[Dict[str, Any]] = []
@@ -350,16 +360,10 @@ def _iter_matching_session_states(host: str, project: str) -> List[Dict[str, Any
                 ActiveSession.project == clean_proj,
                 ActiveSession.identity_role == "primary"
             ).all()
-            target_host = (urllib.parse.urlsplit(f"//{host}").hostname or host.split(":")[0]).lower()
+            target_host = _normalize_proxy_host(host)
             for s in sessions:
-                stored_dom = (s.domain or "").lower().split(":")[0].strip("/")
-                is_match = (
-                    target_host == stored_dom or
-                    target_host.endswith("." + stored_dom) or
-                    stored_dom.endswith("." + target_host) or
-                    (stored_dom in target_host and len(stored_dom) > 3)
-                )
-                if is_match:
+                stored_dom = _normalize_proxy_host(s.domain or "")
+                if domain_matches(target_host, stored_dom):
                     try:
                         states.append(s.get_decrypted_state())
                     except Exception:
@@ -1146,6 +1150,38 @@ async def _handle_ws_upgrade_tls(
     return True
 
 
+_MULTI_VALUE_RESPONSE_HEADERS = {"set-cookie", "www-authenticate", "proxy-authenticate", "vary"}
+
+
+def _response_headers_dict_and_multi(resp: Any) -> Tuple[Dict[str, str], List[Tuple[str, str]]]:
+    """Return (dict header view, list of multi-valued header pairs preserved from httpx)."""
+    try:
+        headers_map = {str(k): str(v) for k, v in resp.headers.items()}
+    except Exception:
+        headers_map = {}
+    multi: List[Tuple[str, str]] = []
+    try:
+        for k, v in resp.headers.multi_items():
+            if str(k).lower() in _MULTI_VALUE_RESPONSE_HEADERS:
+                multi.append((str(k), str(v)))
+    except Exception:
+        multi = []
+    return headers_map, multi
+
+
+def _iter_response_header_pairs(
+    res_headers: Dict[str, Any], multi_headers: Optional[List[Tuple[str, str]]] = None
+):
+    multi = list(multi_headers or [])
+    multi_names = {str(k).lower() for k, _ in multi}
+    for hk, hv in (res_headers or {}).items():
+        if str(hk).lower() in multi_names:
+            continue
+        yield str(hk), str(hv)
+    for hk, hv in multi:
+        yield str(hk), str(hv)
+
+
 async def _proxy_sse_and_log(
     writer,
     method: str,
@@ -1160,6 +1196,8 @@ async def _proxy_sse_and_log(
     """Streams an SSE response chunk-by-chunk to the client (no buffering deadlock
     or size truncation) and logs a safe summary/events list. Returns True when handled."""
     start_t = time.time()
+    response_started = False
+    res_multi_headers: List[Tuple[str, str]] = []
     kwargs = _proxy_transport_kwargs(project)
     try:
         async with httpx.AsyncClient(
@@ -1171,7 +1209,7 @@ async def _proxy_sse_and_log(
             )
             resp = await client.send(req, stream=True)
             status_code = resp.status_code
-            res_headers = dict(resp.headers)
+            res_headers, res_multi_headers = _response_headers_dict_and_multi(resp)
             ct = str(resp.headers.get("content-type") or "").lower()
             is_event_stream = "text/event-stream" in ct
             if not is_event_stream:
@@ -1182,8 +1220,9 @@ async def _proxy_sse_and_log(
                 except Exception:
                     res_body_text = f"<Binary response: {len(content)} bytes>"
                 reason = "OK" if status_code == 200 else "Response"
+                response_started = True
                 writer.write(f"HTTP/1.1 {status_code} {reason}\r\n".encode("utf-8"))
-                for hk, hv in res_headers.items():
+                for hk, hv in _iter_response_header_pairs(res_headers, res_multi_headers):
                     if hk.lower() not in ("transfer-encoding", "content-length", "content-encoding"):
                         writer.write(f"{hk}: {hv}\r\n".encode("utf-8"))
                 writer.write(f"Content-Length: {len(content)}\r\n\r\n".encode("utf-8"))
@@ -1202,8 +1241,9 @@ async def _proxy_sse_and_log(
             # Streaming SSE pass-through
             res_headers["X-Proxsynth-Protocol"] = "SSE"
             reason = "OK" if status_code == 200 else "Response"
+            response_started = True
             writer.write(f"HTTP/1.1 {status_code} {reason}\r\n".encode("utf-8"))
-            for hk, hv in res_headers.items():
+            for hk, hv in _iter_response_header_pairs(res_headers, res_multi_headers):
                 if hk.lower() not in ("transfer-encoding", "content-length", "content-encoding", "connection"):
                     writer.write(f"{hk}: {hv}\r\n".encode("utf-8"))
             writer.write(b"Connection: close\r\n\r\n")
@@ -1260,6 +1300,14 @@ async def _proxy_sse_and_log(
             })
             return True
     except Exception:
+        if response_started:
+            # Headers/body bytes were already committed to the client; never fall through
+            # to the normal forwarder (which would write a second response on the stream).
+            try:
+                writer.close()
+            except Exception:
+                pass
+            return True
         return False
 
 
@@ -1280,6 +1328,8 @@ async def _dispatch_log(log_payload: Dict[str, Any]):
             )
         if isinstance(log_payload.get("response_body"), str):
             log_payload["response_body"] = redact_secret_values(_log_proj, log_payload["response_body"])
+        if isinstance(log_payload.get("request_body"), str):
+            log_payload["request_body"] = redact_secret_values(_log_proj, log_payload["request_body"])
     except Exception:
         pass
     try:
@@ -1472,27 +1522,93 @@ async def _fallback_tcp_tunnel(reader: asyncio.StreamReader, writer: asyncio.Str
     await asyncio.gather(pipe_c2r(), pipe_r2c(), return_exceptions=True)
 
 
+class _RequestBodyTooLargeError(Exception):
+    """Raised when an HTTP/1.1 request body exceeds the configured proxy body cap."""
+
+
+class _InvalidRequestFramingError(Exception):
+    """Raised for malformed/conflicting Content-Length or Transfer-Encoding framing."""
+
+
+def _h1_max_request_body() -> int:
+    raw = os.getenv("PROXSYNTH_MAX_BODY_SIZE", "524288")
+    try:
+        value = int(str(raw).strip())
+        if value > 0:
+            return value
+    except Exception:
+        pass
+    return 524288
+
+
+def _get_header_ci(headers: Dict[str, Any], name: str) -> str:
+    target = name.lower()
+    for k, v in (headers or {}).items():
+        if str(k).lower() == target:
+            return str(v or "")
+    return ""
+
+
+def _payload_too_large_response(limit: int) -> str:
+    body = f"[!] Request body exceeds PROXSYNTH_MAX_BODY_SIZE ({limit} bytes).\r\n"
+    return (
+        "HTTP/1.1 413 Payload Too Large\r\n"
+        "Content-Type: text/plain\r\n"
+        "Connection: close\r\n"
+        f"Content-Length: {len(body.encode('utf-8'))}\r\n\r\n"
+        f"{body}"
+    )
+
+
+def _request_framing_error_response(reason: str) -> str:
+    body = f"[!] Invalid request framing: {reason}\r\n"
+    return (
+        "HTTP/1.1 400 Bad Request\r\n"
+        "Content-Type: text/plain\r\n"
+        "Connection: close\r\n"
+        f"Content-Length: {len(body.encode('utf-8'))}\r\n\r\n"
+        f"{body}"
+    )
+
+
 async def _read_http_body(reader: asyncio.StreamReader, headers: Dict[str, str], content_length: int) -> str:
-    """Reads request body handling both standard Content-Length and Transfer-Encoding: chunked."""
-    te = headers.get("transfer-encoding", "").lower()
+    """Reads a bounded request body (Content-Length or chunked), failing closed on abuse/malformed framing."""
+    limit = _h1_max_request_body()
+    te = _get_header_ci(headers, "transfer-encoding").lower()
+    cl_header = _get_header_ci(headers, "content-length")
+    if te and cl_header:
+        raise _InvalidRequestFramingError("both Content-Length and Transfer-Encoding supplied")
+    if content_length < 0:
+        raise _InvalidRequestFramingError("negative Content-Length")
+    if content_length > limit:
+        raise _RequestBodyTooLargeError(f"Content-Length {content_length} exceeds limit {limit}")
     if "chunked" in te:
-        chunks = []
+        chunks = bytearray()
         try:
             while True:
                 size_line = await reader.readline()
                 if not size_line:
                     break
-                size_str = size_line.decode("utf-8", errors="replace").strip().split(";")[0]
-                chunk_len = int(size_str, 16) if size_str else 0
+                size_str = size_line.decode("utf-8", errors="replace").strip().split(";")[0].strip()
+                try:
+                    chunk_len = int(size_str, 16) if size_str else 0
+                except ValueError:
+                    raise _InvalidRequestFramingError("invalid chunk size")
+                if chunk_len < 0:
+                    raise _InvalidRequestFramingError("negative chunk size")
                 if chunk_len == 0:
                     await reader.readline()
                     break
+                if len(chunks) + chunk_len > limit:
+                    raise _RequestBodyTooLargeError(f"chunked body exceeds limit {limit}")
                 chunk_data = await reader.readexactly(chunk_len)
-                chunks.append(chunk_data)
+                chunks.extend(chunk_data)
                 await reader.readline()
-        except Exception:
+        except (_RequestBodyTooLargeError, _InvalidRequestFramingError):
+            raise
+        except asyncio.IncompleteReadError:
             pass
-        return b"".join(chunks).decode("utf-8", errors="replace")
+        return bytes(chunks).decode("utf-8", errors="replace")
     elif content_length > 0:
         try:
             body_bytes = await reader.readexactly(content_length)
@@ -1500,6 +1616,19 @@ async def _read_http_body(reader: asyncio.StreamReader, headers: Dict[str, str],
             body_bytes = ex.partial
         return body_bytes.decode("utf-8", errors="replace")
     return ""
+
+
+async def _scope_allows_modified_target(project: str, new_url: str, original_url: str) -> Tuple[bool, Optional[str]]:
+    """Re-runs unified scope checks when an intercept edit or rule rewrites the target URL."""
+    if (new_url or "") == (original_url or ""):
+        return True, None
+    db = SessionLocal()
+    try:
+        return await async_check_scope(project, new_url, db)
+    except Exception as ex:
+        return False, f"Scope evaluation error: {ex}"
+    finally:
+        db.close()
 
 
 async def _handle_intercept_if_active(
@@ -1593,6 +1722,7 @@ async def _handle_decrypted_tls_session(
             # Read decrypted HTTP headers
             sub_headers: Dict[str, str] = {}
             content_length = 0
+            invalid_content_length = False
             while True:
                 h_line = await tls_reader.readline()
                 if not h_line or h_line in [b"\r\n", b"\n"]:
@@ -1604,21 +1734,25 @@ async def _handle_decrypted_tls_session(
                     if k.strip().lower() == "content-length":
                         try:
                             content_length = int(v.strip())
+                            if content_length < 0:
+                                invalid_content_length = True
                         except ValueError:
                             content_length = 0
-
-            # Read request body if present
-            body_text = await _read_http_body(tls_reader, sub_headers, content_length)
-
+                            invalid_content_length = True
             full_url = f"https://{dest_host}:{dest_port}{sub_path}" if dest_port != 443 else f"https://{dest_host}{sub_path}"
+            if invalid_content_length:
+                tls_writer.write(_request_framing_error_response("invalid Content-Length").encode("utf-8"))
+                await tls_writer.drain()
+                break
 
-            # Scope & Guardrail check on decrypted target URL
+            # Scope & Guardrail check on decrypted target URL BEFORE reading body
             db = SessionLocal()
             try:
                 is_allowed, block_reason = await async_check_scope(target_project, full_url, db)
             finally:
                 db.close()
 
+            body_text = ""
             if not is_allowed:
                 blocked_res = (
                     "HTTP/1.1 403 Forbidden\r\n"
@@ -1641,11 +1775,31 @@ async def _handle_decrypted_tls_session(
                     "status_code": 403,
                     "duration_ms": 0,
                     "request_headers": sub_headers,
-                    "request_body": body_text,
+                    "request_body": "",
                     "response_headers": {"X-Proxsynth-Blocked": "1"},
                     "response_body": f"<BLOCKED BY PROXSYNTH SCOPE GUARD: {block_reason}>",
                     "reasoning": f"[Auto-Captured via Proxy] Out of scope: {block_reason}"
                 })
+                break
+
+            try:
+                body_text = await _read_http_body(tls_reader, sub_headers, content_length)
+            except _RequestBodyTooLargeError as ex:
+                limit = _h1_max_request_body()
+                tls_writer.write(_payload_too_large_response(limit).encode("utf-8"))
+                await tls_writer.drain()
+                await _dispatch_log({
+                    "project": target_project, "agent_id": target_agent, "source": "FORWARD_PROXY",
+                    "method": sub_method, "url": full_url, "host": dest_host, "path": sub_path,
+                    "status_code": 413, "duration_ms": 0, "request_headers": sub_headers,
+                    "request_body": "", "response_headers": {"X-Proxsynth-Body-Limit": str(limit)},
+                    "response_body": f"<413 Request body too large: {ex}>",
+                    "reasoning": "[Auto-Captured via Proxy] Oversized request body rejected."
+                })
+                break
+            except _InvalidRequestFramingError as ex:
+                tls_writer.write(_request_framing_error_response(str(ex)).encode("utf-8"))
+                await tls_writer.drain()
                 break
 
             # WebSocket over wss:// MITM relay
@@ -1691,6 +1845,7 @@ async def _handle_decrypted_tls_session(
             fwd_headers, _ = apply_rotating_user_agent(fwd_headers, force_rotate=False)
 
             # Check Intercept Trap
+            _pre_intercept_url = full_url
             should_drop, sub_method, full_url, fwd_headers, body_text = await _handle_intercept_if_active(
                 sub_method, full_url, fwd_headers, body_text, target_project
             )
@@ -1706,6 +1861,34 @@ async def _handle_decrypted_tls_session(
                 await tls_writer.drain()
                 break
 
+            _edit_ok, _edit_reason = await _scope_allows_modified_target(
+                target_project, full_url, _pre_intercept_url
+            )
+            if not _edit_ok:
+                _blocked = (
+                    "HTTP/1.1 403 Forbidden\r\n"
+                    "Content-Type: text/plain\r\n"
+                    "X-Proxsynth-Blocked: Scope Guardrail\r\n"
+                    "Connection: close\r\n\r\n"
+                    f"[!] BLOCKED BY PROXSYNTH SCOPE GUARD (intercept-modified URL): {_edit_reason}\r\n"
+                )
+                tls_writer.write(_blocked.encode("utf-8"))
+                await tls_writer.drain()
+                await _dispatch_log({
+                    "project": target_project, "agent_id": target_agent, "source": "FORWARD_PROXY",
+                    "method": sub_method, "url": full_url, "host": dest_host, "path": sub_path,
+                    "status_code": 403, "duration_ms": 0, "request_headers": fwd_headers,
+                    "request_body": "", "response_headers": {"X-Proxsynth-Blocked": "1"},
+                    "response_body": f"<BLOCKED BY PROXSYNTH SCOPE GUARD (modified target): {_edit_reason}>",
+                    "reasoning": f"[Auto-Captured via Proxy] Intercept-modified URL out of scope: {_edit_reason}"
+                })
+                break
+            if full_url != _pre_intercept_url:
+                _edited_parsed = urllib.parse.urlparse(full_url)
+                if _edited_parsed.netloc:
+                    dest_host = _edited_parsed.netloc
+                    sub_path = (_edited_parsed.path or "/") + (f"?{_edited_parsed.query}" if _edited_parsed.query else "")
+
             # Auto-Inject Anti-CSRF Token if needed for state-changing requests
             try:
                 from backend.session_tracker import inject_csrf_token_if_needed
@@ -1716,6 +1899,7 @@ async def _handle_decrypted_tls_session(
             # Apply Autonomous Interception & Match/Replace Rules (including synthetic response mocking)
             is_mocked = False
             mock_res = None
+            _pre_rules_url = full_url
             try:
                 from backend.interception_engine import apply_request_rules
                 is_mocked, sub_method, full_url, fwd_headers, body_text, mock_res = apply_request_rules(
@@ -1723,11 +1907,39 @@ async def _handle_decrypted_tls_session(
                 )
             except Exception:
                 pass
+            _rules_ok, _rules_reason = await _scope_allows_modified_target(
+                target_project, full_url, _pre_rules_url
+            )
+            if not _rules_ok:
+                _blocked = (
+                    "HTTP/1.1 403 Forbidden\r\n"
+                    "Content-Type: text/plain\r\n"
+                    "X-Proxsynth-Blocked: Scope Guardrail\r\n"
+                    "Connection: close\r\n\r\n"
+                    f"[!] BLOCKED BY PROXSYNTH SCOPE GUARD (rule-modified URL): {_rules_reason}\r\n"
+                )
+                tls_writer.write(_blocked.encode("utf-8"))
+                await tls_writer.drain()
+                await _dispatch_log({
+                    "project": target_project, "agent_id": target_agent, "source": "FORWARD_PROXY",
+                    "method": sub_method, "url": full_url, "host": dest_host, "path": sub_path,
+                    "status_code": 403, "duration_ms": 0, "request_headers": fwd_headers,
+                    "request_body": "", "response_headers": {"X-Proxsynth-Blocked": "1"},
+                    "response_body": f"<BLOCKED BY PROXSYNTH SCOPE GUARD (rule-modified target): {_rules_reason}>",
+                    "reasoning": f"[Auto-Captured via Proxy] Rule-modified URL out of scope: {_rules_reason}"
+                })
+                break
+            if full_url != _pre_rules_url:
+                _rules_parsed = urllib.parse.urlparse(full_url)
+                if _rules_parsed.netloc:
+                    dest_host = _rules_parsed.netloc
+                    sub_path = (_rules_parsed.path or "/") + (f"?{_rules_parsed.query}" if _rules_parsed.query else "")
 
             # Dispatch decrypted request to real target server via HTTPS (or serve mock response)
             start_t = time.time()
             status_code = 502
             res_headers: Dict[str, str] = {}
+            res_multi_headers: List[Tuple[str, str]] = []
             res_body_text = ""
             res_bytes = b""
 
@@ -1771,7 +1983,7 @@ async def _handle_decrypted_tls_session(
                                 content=body_text.encode("utf-8") if body_text else None
                             )
                             status_code = resp.status_code
-                            res_headers = dict(resp.headers)
+                            res_headers, res_multi_headers = _response_headers_dict_and_multi(resp)
                             res_bytes = resp.content
                             try:
                                 res_body_text = resp.text
@@ -1799,7 +2011,7 @@ async def _handle_decrypted_tls_session(
                                         )
                                         if retry_resp.status_code < 400 or retry_resp.status_code != status_code:
                                             status_code = retry_resp.status_code
-                                            res_headers = dict(retry_resp.headers)
+                                            res_headers, res_multi_headers = _response_headers_dict_and_multi(retry_resp)
                                             res_headers["X-Proxsynth-AutoHealed"] = "TRUE"
                                             res_bytes = retry_resp.content
                                             try:
@@ -1826,14 +2038,14 @@ async def _handle_decrypted_tls_session(
                                             refreshed_headers["Cookie"] = "; ".join(c_parts)
                                         async with httpx.AsyncClient(verify=_get_project_ssl_verify(target_project), follow_redirects=False, timeout=30.0, **proxy_kwargs) as reauth_client:
                                             reauth_resp = await reauth_client.request(
-                                                method=sub_method if "sub_method" in locals() else method,
+                                                method=sub_method,
                                                 url=full_url,
                                                 headers=refreshed_headers,
                                                 content=body_text.encode("utf-8") if body_text else None
                                             )
                                             if reauth_resp.status_code < 400 or reauth_resp.status_code != status_code:
                                                 status_code = reauth_resp.status_code
-                                                res_headers = dict(reauth_resp.headers)
+                                                res_headers, res_multi_headers = _response_headers_dict_and_multi(reauth_resp)
                                                 res_headers["X-Proxsynth-Session-Refreshed"] = "TRUE"
                                                 res_bytes = reauth_resp.content
                                                 try:
@@ -1883,7 +2095,7 @@ async def _handle_decrypted_tls_session(
             # Write HTTP response back to client over the TLS stream (Fix Gzip desync and duplicate Content-Length)
             reason_phrase = "OK" if status_code == 200 else "Response"
             tls_writer.write(f"HTTP/1.1 {status_code} {reason_phrase}\r\n".encode("utf-8"))
-            for hk, hv in res_headers.items():
+            for hk, hv in _iter_response_header_pairs(res_headers, res_multi_headers):
                 if hk.lower() not in ["transfer-encoding", "content-length", "content-encoding"]:
                     tls_writer.write(f"{hk}: {hv}\r\n".encode("utf-8"))
             tls_writer.write(f"Content-Length: {len(res_bytes)}\r\n\r\n".encode("utf-8"))
@@ -2486,6 +2698,7 @@ async def _handle_h2_session(
 
             status_code = 502
             res_headers: Dict[str, str] = {}
+            res_multi_headers: List[Tuple[str, str]] = []
             res_bytes = b""
             upstream_trailers: Dict[str, str] = {}
 
@@ -2506,7 +2719,7 @@ async def _handle_h2_session(
                 try:
                     async with httpx.AsyncClient(
                         http2=_h2support.http2_outbound_enabled(),
-                        verify=False,
+                        verify=_get_project_ssl_verify(project),
                         follow_redirects=False,
                         timeout=30.0,
                         **proxy_kwargs,
@@ -2518,7 +2731,7 @@ async def _handle_h2_session(
                             content=req_body_bytes if req_body_bytes else None,
                         )
                         status_code = resp.status_code
-                        res_headers = {str(k): str(v) for k, v in dict(resp.headers).items()}
+                        res_headers, res_multi_headers = _response_headers_dict_and_multi(resp)
                         res_bytes = resp.content or b""
                         try:
                             upstream_trailers = _h2support.get_response_trailers(resp)
@@ -2574,7 +2787,7 @@ async def _handle_h2_session(
                     log_response_body = decoded_body[:200000]
 
             h2_headers: List[Tuple[str, str]] = [(":status", str(status_code))]
-            for hk, hv in res_headers.items():
+            for hk, hv in _iter_response_header_pairs(res_headers, res_multi_headers):
                 lk = str(hk).lower().strip()
                 if not lk or lk.startswith(":") or lk in _H2_RESP_SKIP_HEADERS:
                     continue
@@ -2776,6 +2989,7 @@ async def _handle_client_connection(reader: asyncio.StreamReader, writer: asynci
         # Read remaining headers
         headers: Dict[str, str] = {}
         content_length = 0
+        invalid_content_length = False
         while True:
             hdr_line = await reader.readline()
             if not hdr_line or hdr_line == b"\r\n" or hdr_line == b"\n":
@@ -2787,8 +3001,16 @@ async def _handle_client_connection(reader: asyncio.StreamReader, writer: asynci
                 if k.strip().lower() == "content-length":
                     try:
                         content_length = int(v.strip())
+                        if content_length < 0:
+                            invalid_content_length = True
                     except ValueError:
                         content_length = 0
+                        invalid_content_length = True
+        if invalid_content_length:
+            writer.write(_request_framing_error_response("invalid Content-Length").encode("utf-8"))
+            await writer.drain()
+            writer.close()
+            return
 
         # Extract Project & Agent context
         ctx_proj, ctx_agent = get_current_active_context()
@@ -2822,8 +3044,8 @@ async def _handle_client_connection(reader: asyncio.StreamReader, writer: asynci
             dest_port = int(dest_port_str) if dest_port_str.isdigit() else 443
 
             # Loop guard for HTTPS CONNECT
-            clean_dest = dest_host.strip().lower()
-            if (clean_dest in ["127.0.0.1", "localhost", _proxy_host.lower()]) and dest_port == _proxy_port:
+            clean_dest = (dest_host or "").strip().strip("[]").rstrip(".").lower()
+            if (is_loopback_or_unspecified_host(clean_dest) or clean_dest == _proxy_host.lower()) and dest_port == _proxy_port:
                 loop_err = (
                     "HTTP/1.1 400 Bad Request\r\n"
                     "Content-Type: text/plain\r\n"
@@ -2936,7 +3158,7 @@ async def _handle_client_connection(reader: asyncio.StreamReader, writer: asynci
         except ValueError:
             clean_target_host = target_host.strip().lower()
             target_p = 443 if parsed.scheme == "https" else 80
-        if (clean_target_host in ["127.0.0.1", "localhost", _proxy_host.lower()]) and target_p == _proxy_port:
+        if (is_loopback_or_unspecified_host(clean_target_host) or clean_target_host == _proxy_host.lower()) and target_p == _proxy_port:
             clean_path = target_path.split("?")[0].rstrip("/")
             if clean_path in ["/health", "/api/health", "/healthz", "/api/healthz"]:
                 health_body = json.dumps({
@@ -2970,9 +3192,7 @@ async def _handle_client_connection(reader: asyncio.StreamReader, writer: asynci
             writer.close()
             return
 
-        body_text = await _read_http_body(reader, headers, content_length)
-
-        # Scope Check
+        # Scope Check BEFORE reading the request body (fail closed; avoid buffering hostile bodies)
         db = SessionLocal()
         try:
             is_allowed, block_reason = await async_check_scope(target_project, full_url, db)
@@ -3002,11 +3222,34 @@ async def _handle_client_connection(reader: asyncio.StreamReader, writer: asynci
                 "status_code": 403,
                 "duration_ms": 0,
                 "request_headers": headers,
-                "request_body": body_text,
+                "request_body": "",
                 "response_headers": {"X-Proxsynth-Blocked": "1"},
                 "response_body": f"<BLOCKED BY PROXSYNTH SCOPE GUARD: {block_reason}>",
                 "reasoning": f"[Auto-Captured via Proxy] Out of scope: {block_reason}"
             })
+            return
+
+        body_text = ""
+        try:
+            body_text = await _read_http_body(reader, headers, content_length)
+        except _RequestBodyTooLargeError as ex:
+            limit = _h1_max_request_body()
+            writer.write(_payload_too_large_response(limit).encode("utf-8"))
+            await writer.drain()
+            writer.close()
+            await _dispatch_log({
+                "project": target_project, "agent_id": target_agent, "source": "FORWARD_PROXY",
+                "method": method, "url": full_url, "host": target_host, "path": target_path,
+                "status_code": 413, "duration_ms": 0, "request_headers": headers,
+                "request_body": "", "response_headers": {"X-Proxsynth-Body-Limit": str(limit)},
+                "response_body": f"<413 Request body too large: {ex}>",
+                "reasoning": "[Auto-Captured via Proxy] Oversized request body rejected."
+            })
+            return
+        except _InvalidRequestFramingError as ex:
+            writer.write(_request_framing_error_response(str(ex)).encode("utf-8"))
+            await writer.drain()
+            writer.close()
             return
 
         # WebSocket over ws:// MITM relay
@@ -3051,6 +3294,7 @@ async def _handle_client_connection(reader: asyncio.StreamReader, writer: asynci
         fwd_headers, _ = apply_rotating_user_agent(fwd_headers, force_rotate=False)
 
         # Check Intercept Trap
+        _pre_intercept_url = full_url
         should_drop, method, full_url, fwd_headers, body_text = await _handle_intercept_if_active(
             method, full_url, fwd_headers, body_text, target_project
         )
@@ -3067,6 +3311,35 @@ async def _handle_client_connection(reader: asyncio.StreamReader, writer: asynci
             writer.close()
             return
 
+        _edit_ok, _edit_reason = await _scope_allows_modified_target(
+            target_project, full_url, _pre_intercept_url
+        )
+        if not _edit_ok:
+            _blocked = (
+                "HTTP/1.1 403 Forbidden\r\n"
+                "Content-Type: text/plain\r\n"
+                "X-Proxsynth-Blocked: Scope Guardrail\r\n"
+                "Connection: close\r\n\r\n"
+                f"[!] BLOCKED BY PROXSYNTH SCOPE GUARD (intercept-modified URL): {_edit_reason}\r\n"
+            )
+            writer.write(_blocked.encode("utf-8"))
+            await writer.drain()
+            writer.close()
+            await _dispatch_log({
+                "project": target_project, "agent_id": target_agent, "source": "FORWARD_PROXY",
+                "method": method, "url": full_url, "host": target_host, "path": target_path,
+                "status_code": 403, "duration_ms": 0, "request_headers": fwd_headers,
+                "request_body": "", "response_headers": {"X-Proxsynth-Blocked": "1"},
+                "response_body": f"<BLOCKED BY PROXSYNTH SCOPE GUARD (modified target): {_edit_reason}>",
+                "reasoning": f"[Auto-Captured via Proxy] Intercept-modified URL out of scope: {_edit_reason}"
+            })
+            return
+        if full_url != _pre_intercept_url:
+            _edited_parsed = urllib.parse.urlparse(full_url)
+            if _edited_parsed.netloc:
+                target_host = _edited_parsed.netloc
+                target_path = (_edited_parsed.path or "/") + (f"?{_edited_parsed.query}" if _edited_parsed.query else "")
+
         # Auto-Inject Anti-CSRF Token if needed for state-changing requests
         try:
             from backend.session_tracker import inject_csrf_token_if_needed
@@ -3077,6 +3350,7 @@ async def _handle_client_connection(reader: asyncio.StreamReader, writer: asynci
         # Apply Autonomous Interception & Match/Replace Rules (including synthetic response mocking)
         is_mocked = False
         mock_res = None
+        _pre_rules_url = full_url
         try:
             from backend.interception_engine import apply_request_rules
             is_mocked, method, full_url, fwd_headers, body_text, mock_res = apply_request_rules(
@@ -3084,11 +3358,40 @@ async def _handle_client_connection(reader: asyncio.StreamReader, writer: asynci
             )
         except Exception:
             pass
+        _rules_ok, _rules_reason = await _scope_allows_modified_target(
+            target_project, full_url, _pre_rules_url
+        )
+        if not _rules_ok:
+            _blocked = (
+                "HTTP/1.1 403 Forbidden\r\n"
+                "Content-Type: text/plain\r\n"
+                "X-Proxsynth-Blocked: Scope Guardrail\r\n"
+                "Connection: close\r\n\r\n"
+                f"[!] BLOCKED BY PROXSYNTH SCOPE GUARD (rule-modified URL): {_rules_reason}\r\n"
+            )
+            writer.write(_blocked.encode("utf-8"))
+            await writer.drain()
+            writer.close()
+            await _dispatch_log({
+                "project": target_project, "agent_id": target_agent, "source": "FORWARD_PROXY",
+                "method": method, "url": full_url, "host": target_host, "path": target_path,
+                "status_code": 403, "duration_ms": 0, "request_headers": fwd_headers,
+                "request_body": "", "response_headers": {"X-Proxsynth-Blocked": "1"},
+                "response_body": f"<BLOCKED BY PROXSYNTH SCOPE GUARD (rule-modified target): {_rules_reason}>",
+                "reasoning": f"[Auto-Captured via Proxy] Rule-modified URL out of scope: {_rules_reason}"
+            })
+            return
+        if full_url != _pre_rules_url:
+            _rules_parsed = urllib.parse.urlparse(full_url)
+            if _rules_parsed.netloc:
+                target_host = _rules_parsed.netloc
+                target_path = (_rules_parsed.path or "/") + (f"?{_rules_parsed.query}" if _rules_parsed.query else "")
 
         # Forward request to actual target server (or serve mock response)
         start_t = time.time()
         status_code = 502
         res_headers: Dict[str, str] = {}
+        res_multi_headers: List[Tuple[str, str]] = []
         res_body_text = ""
         res_bytes = b""
 
@@ -3134,7 +3437,7 @@ async def _handle_client_connection(reader: asyncio.StreamReader, writer: asynci
                             content=body_text.encode("utf-8") if body_text else None
                         )
                         status_code = res.status_code
-                        res_headers = dict(res.headers)
+                        res_headers, res_multi_headers = _response_headers_dict_and_multi(res)
                         try:
                             res_body_text = res.text
                         except Exception:
@@ -3162,7 +3465,7 @@ async def _handle_client_connection(reader: asyncio.StreamReader, writer: asynci
                                     )
                                     if retry_resp.status_code < 400 or retry_resp.status_code != status_code:
                                         status_code = retry_resp.status_code
-                                        res_headers = dict(retry_resp.headers)
+                                        res_headers, res_multi_headers = _response_headers_dict_and_multi(retry_resp)
                                         res_headers["X-Proxsynth-AutoHealed"] = "TRUE"
                                         res_bytes = retry_resp.content
                                         try:
@@ -3197,7 +3500,7 @@ async def _handle_client_connection(reader: asyncio.StreamReader, writer: asynci
                                         )
                                         if reauth_resp.status_code < 400 or reauth_resp.status_code != status_code:
                                             status_code = reauth_resp.status_code
-                                            res_headers = dict(reauth_resp.headers)
+                                            res_headers, res_multi_headers = _response_headers_dict_and_multi(reauth_resp)
                                             res_headers["X-Proxsynth-Session-Refreshed"] = "TRUE"
                                             res_bytes = reauth_resp.content
                                             try:
@@ -3248,7 +3551,7 @@ async def _handle_client_connection(reader: asyncio.StreamReader, writer: asynci
         reason_phrase = "OK" if status_code == 200 else "Response"
         res_line = f"HTTP/1.1 {status_code} {reason_phrase}\r\n"
         writer.write(res_line.encode("utf-8"))
-        for hk, hv in res_headers.items():
+        for hk, hv in _iter_response_header_pairs(res_headers, res_multi_headers):
             if hk.lower() not in ["transfer-encoding", "content-length", "content-encoding"]:
                 writer.write(f"{hk}: {hv}\r\n".encode("utf-8"))
         writer.write(f"Content-Length: {len(res_bytes)}\r\n\r\n".encode("utf-8"))

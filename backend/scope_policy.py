@@ -236,9 +236,15 @@ def _port_of(target: str) -> Optional[int]:
     return _parse_port(target)[0]
 
 
+def _unwrap_ip(ip_obj: Any) -> Any:
+    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped:
+        return ip_obj.ipv4_mapped
+    return ip_obj
+
+
 def _ip_in(ip_str: str, cidrs: Iterable[str]) -> bool:
     try:
-        ip = ipaddress.ip_address(ip_str)
+        ip = _unwrap_ip(ipaddress.ip_address(ip_str.strip().strip("[]")))
     except Exception:
         return False
     for c in cidrs:
@@ -311,7 +317,7 @@ def check(
     loopback_hosts = ("127.0.0.1", "localhost", "::1", "testclient")
     if strict:
         has_any_allow = any(bool(scope.get(k)) for k in (
-            "allowed_cidrs", "allowed_domains", "allowed_ports", "allowed_sid_prefixes",
+            "allowed_cidrs", "allowed_domains", "allowed_sid_prefixes",
             "allowed_packages", "allowed_firmware_hashes", "allowed_ot_endpoints",
             "device_serials",
         ))
@@ -326,20 +332,37 @@ def check(
         elif act.startswith("ot") or act in ("ot_write", "modbus_write"):
             if not (scope.get("allowed_ot_endpoints") or []):
                 return {"allowed": False, "reason": "OUT_OF_SCOPE: strict_mode_no_ot_allowlist", "project": proj}
-        elif not has_any_allow and host:
+        elif not host:
+            return {"allowed": False, "reason": "OUT_OF_SCOPE: missing_target_host", "project": proj}
+        elif not has_any_allow:
             return {"allowed": False, "reason": "OUT_OF_SCOPE: strict_mode_empty_allowlists", "project": proj}
 
     a = act
 
     # 2. File/package actions
     if a in ("package", "apk", "ipa", "mobile_static", "mobile_dynamic", "install"):
-        allowed_pkgs = scope.get("allowed_packages") or []
-        if allowed_pkgs and package and not any(str(p).lower() in str(package).lower() for p in allowed_pkgs):
-            return {"allowed": False, "reason": "OUT_OF_SCOPE: package_not_allowlisted", "project": proj}
-        allowed_serials = scope.get("device_serials") or []
-        if a in ("mobile_dynamic", "install") and allowed_serials and device_serial \
-                and str(device_serial) not in [str(s) for s in allowed_serials]:
-            return {"allowed": False, "reason": "OUT_OF_SCOPE: device_serial_not_allowlisted", "project": proj}
+        allowed_pkgs = [str(p).strip().lower() for p in (scope.get("allowed_packages") or []) if str(p).strip()]
+        if allowed_pkgs:
+            pkg = str(package or "").strip().lower()
+            if not pkg:
+                return {"allowed": False, "reason": "OUT_OF_SCOPE: package_not_allowlisted", "project": proj}
+            pkg_ok = False
+            for allowed in allowed_pkgs:
+                if allowed.endswith(".*"):
+                    # Domain-prefix allowlist must respect identifier boundaries.
+                    if pkg == allowed[:-2] or pkg.startswith(allowed[:-1]):
+                        pkg_ok = True
+                        break
+                elif pkg == allowed:
+                    pkg_ok = True
+                    break
+            if not pkg_ok:
+                return {"allowed": False, "reason": "OUT_OF_SCOPE: package_not_allowlisted", "project": proj}
+        allowed_serials = [str(s).strip() for s in (scope.get("device_serials") or []) if str(s).strip()]
+        if a in ("mobile_dynamic", "install") and allowed_serials:
+            serial = str(device_serial or "").strip()
+            if not serial or serial not in allowed_serials:
+                return {"allowed": False, "reason": "OUT_OF_SCOPE: device_serial_not_allowlisted", "project": proj}
         return {"allowed": True, "reason": "OK", "project": proj}
 
     if a in ("firmware", "firmware_extract", "firmware_static"):
@@ -354,8 +377,10 @@ def check(
         if policy != "allowlist":
             return {"allowed": False, "reason": "OUT_OF_SCOPE: ot_write_policy_read_only", "project": proj}
         allowed_eps = scope.get("allowed_ot_endpoints") or []
-        if allowed_eps and host and eff_port is not None:
-            if not any(str(e).lower() in (f"{host}:{eff_port}".lower(), f"{host}".lower()) for e in allowed_eps):
+        if not allowed_eps:
+            return {"allowed": False, "reason": "OUT_OF_SCOPE: ot_endpoint_not_allowlisted", "project": proj}
+        if host and eff_port is not None:
+            if not _ot_endpoint_matches(allowed_eps, host, eff_port):
                 return {"allowed": False, "reason": "OUT_OF_SCOPE: ot_endpoint_not_allowlisted", "project": proj}
         return {"allowed": True, "reason": "OK", "project": proj}
 
@@ -363,11 +388,7 @@ def check(
     if a.startswith("ot") or (target or "").lower().startswith("ot://"):
         allowed_eps = scope.get("allowed_ot_endpoints") or []
         if allowed_eps and host:
-            ok = any(
-                str(e).lower() in (f"{host}:{eff_port}".lower() if eff_port is not None else "", host.lower())
-                for e in allowed_eps
-            )
-            if not ok:
+            if not _ot_endpoint_matches(allowed_eps, host, eff_port):
                 return {"allowed": False, "reason": "OUT_OF_SCOPE: ot_endpoint_not_allowlisted", "project": proj}
         return {"allowed": True, "reason": "OK", "project": proj}
 
@@ -395,7 +416,7 @@ def check(
         if allowed_nets and not any(cidr_net.subnet_of(n) for n in allowed_nets):
             return {"allowed": False, "reason": "OUT_OF_SCOPE: cidr_not_allowlisted", "project": proj}
         cidr_allowed_ports = [int(p) for p in (scope.get("allowed_ports") or []) if str(p).isdigit()]
-        if cidr_allowed_ports and eff_port is not None and int(eff_port) not in cidr_allowed_ports:
+        if cidr_allowed_ports and (eff_port is None or int(eff_port) not in cidr_allowed_ports):
             return {"allowed": False, "reason": "OUT_OF_SCOPE: port_not_allowlisted", "project": proj}
         return {"allowed": True, "reason": "OK", "project": proj}
 
@@ -421,10 +442,35 @@ def check(
                 elif allowed_cidrs:
                     return {"allowed": False, "reason": "OUT_OF_SCOPE: hostname_not_allowed_when_only_cidrs_allowlisted", "project": proj}
 
-    if allowed_ports and eff_port is not None and int(eff_port) not in allowed_ports:
-        return {"allowed": False, "reason": "OUT_OF_SCOPE: port_not_allowlisted", "project": proj}
+    if allowed_ports:
+        if eff_port is not None:
+            if int(eff_port) not in allowed_ports:
+                return {"allowed": False, "reason": "OUT_OF_SCOPE: port_not_allowlisted", "project": proj}
+        elif a in ("network_discover", "network_scan", "port_scan", "discover"):
+            # Network discovery/sweeps without an explicit port fail closed when a port allowlist exists.
+            return {"allowed": False, "reason": "OUT_OF_SCOPE: port_not_allowlisted", "project": proj}
 
     return {"allowed": True, "reason": "OK", "project": proj}
+
+
+def _ot_endpoint_matches(allowed_entries: Any, host: str, port: Optional[int]) -> bool:
+    """Host:port allowlist matching (bare host entries match any port on that host)."""
+    clean_host = str(host or "").strip().lower().strip("[]").rstrip(".")
+    if not clean_host:
+        return False
+    target = f"{clean_host}:{int(port)}" if port is not None else clean_host
+    for entry in allowed_entries or []:
+        val = str(entry or "").strip().lower()
+        if not val:
+            continue
+        if "://" in val:
+            val = val.split("://", 1)[1]
+        val = val.split("/", 1)[0]
+        if val == target:
+            return True
+        if ":" not in val and val == clean_host:
+            return True
+    return False
 
 
 def check_ot_write(
@@ -438,10 +484,20 @@ def check_ot_write(
     if (scope.get("ot_write_policy") or "read_only").lower() != "allowlist":
         return {"allowed": False, "reason": "OUT_OF_SCOPE: ot_write_policy_read_only", "project": _norm(project)}
     allowed_eps = [str(e).lower() for e in (scope.get("allowed_ot_endpoints") or [])]
-    if allowed_eps and str(endpoint).lower() not in allowed_eps:
+    if not allowed_eps:
+        return {"allowed": False, "reason": "OUT_OF_SCOPE: ot_endpoint_not_allowlisted", "project": _norm(project)}
+    ep_val = str(endpoint or "").strip().lower()
+    ep_host, ep_port = ep_val, None
+    if ":" in ep_val:
+        _h, _p = ep_val.rsplit(":", 1)
+        if _p.isdigit():
+            ep_host, ep_port = _h.strip("[]"), int(_p)
+    if not _ot_endpoint_matches(allowed_eps, ep_host, ep_port):
         return {"allowed": False, "reason": "OUT_OF_SCOPE: ot_endpoint_not_allowlisted", "project": _norm(project)}
     ranges = scope.get("ot_register_ranges") or []
-    if ranges and register is not None:
+    if not ranges or register is None:
+        return {"allowed": False, "reason": "OUT_OF_SCOPE: ot_register_not_allowlisted", "project": _norm(project)}
+    if register is not None:
         ok = False
         for r in ranges:
             try:

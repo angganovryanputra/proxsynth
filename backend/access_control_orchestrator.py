@@ -593,6 +593,7 @@ def evaluate_access_control_anomalies(
                 db.refresh(http_log)
 
                 finding_record = Finding(
+                    project=project,
                     log_id=http_log.id,
                     title=title,
                     category=category,

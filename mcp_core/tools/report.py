@@ -852,6 +852,7 @@ async def run_pentest_command(
     from backend.script_runner import resolve_execution_command, cleanup_temp
     _mat_workdir = os.path.abspath(cwd) if (cwd and os.path.isdir(cwd)) else CURRENT_DIR
     cmd_clean, _rerun_tmp = resolve_execution_command(command, script_content, _mat_workdir)
+    scan_text = (cmd_clean or "") + "\n" + (script_content or "")
 
     # Query project settings for internal network scope allowance
     db = SessionLocal()
@@ -864,7 +865,7 @@ async def run_pentest_command(
         db.close()
 
     # Hardened Cross-Platform Safety Guardrail & SSRF Check (Async DNS resolution)
-    is_safe_cmd, block_reason = await async_check_command_safe_mode(cmd_clean, allow_internal=allow_internal)
+    is_safe_cmd, block_reason = await async_check_command_safe_mode(scan_text, allow_internal=allow_internal)
     if not is_safe_cmd:
         blocked_payload = {
             "project": target_project,
@@ -887,7 +888,7 @@ async def run_pentest_command(
         )
 
     # Engagement scope guardrail: block CLI commands targeting out-of-scope assets.
-    scope_block = _cli_scope_block(target_project, cmd_clean)
+    scope_block = _cli_scope_block(target_project, scan_text)
     if scope_block is not None:
         try:
             cleanup_temp(_rerun_tmp)
@@ -924,7 +925,7 @@ async def run_pentest_command(
         r"curl[^\n]*-X\s*(DELETE|PUT|PATCH)\b)",
         re.IGNORECASE,
     )
-    if _high_risk_re.search(cmd_clean or ""):
+    if _high_risk_re.search(scan_text or ""):
         try:
             from backend.hitl import gate as _hitl_gate
             _hg = _hitl_gate(
@@ -933,7 +934,7 @@ async def run_pentest_command(
                 risk_level="HIGH", fixture=False,
             )
         except Exception:
-            _hg = {"approved": True}
+            _hg = {"approved": False, "status": "DENIED", "reason": "HITL_UNAVAILABLE", "request_id": ""}
         if not _hg.get("approved"):
             blocked_payload = {
                 "project": target_project,

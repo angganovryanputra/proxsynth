@@ -67,6 +67,10 @@ async def import_api_schema(
 
     # 1. Fetch from URL or read raw string
     if spec_source.startswith(("http://", "https://")):
+        from backend.scope_policy import check_outbound_scope
+        scope_ok, scope_reason = await check_outbound_scope(target_project, spec_source)
+        if not scope_ok:
+            raise PermissionError(scope_reason or "OUT_OF_SCOPE: spec URL not allowed")
         req_headers = {"User-Agent": get_random_user_agent()}
         if headers:
             req_headers.update(headers)
@@ -380,6 +384,10 @@ async def audit_api_gateway_bypass(
     of API Gateway bypass headers, URL rewriting, and path traversal normalization bugs.
     """
     target_project = (project or "default").strip().lower()
+    from backend.scope_policy import check_outbound_scope
+    scope_ok, scope_reason = await check_outbound_scope(target_project, target_url)
+    if not scope_ok:
+        raise PermissionError(scope_reason or "OUT_OF_SCOPE: target URL not allowed")
     parsed_url = urllib.parse.urlparse(target_url)
     clean_path = parsed_url.path or "/"
     clean_host = parsed_url.netloc
@@ -430,16 +438,27 @@ async def audit_api_gateway_bypass(
     ]
 
     successful_bypasses: List[Dict[str, Any]] = []
+    probe_results: List[Dict[str, Any]] = []
 
     async with httpx.AsyncClient(verify=False, timeout=5.0, follow_redirects=False) as client:
         for name, probe_url, probe_headers in probes:
             merged_headers = dict(base_headers)
             merged_headers.update(probe_headers)
+            probe_scope_ok, _probe_scope_reason = await check_outbound_scope(target_project, probe_url)
+            if not probe_scope_ok:
+                continue
 
             try:
                 res = await client.get(probe_url, headers=merged_headers)
                 status = res.status_code
                 content_len = len(res.text)
+                probe_results.append({
+                    "technique": name,
+                    "probe_url": probe_url,
+                    "status_code": status,
+                    "headers": dict(list(res.headers.items())[:20]),
+                    "body": res.text[:300],
+                })
 
                 # Detection criteria:
                 # 1. Baseline was 401 or 403, and probe yielded 200, 204, or 302
@@ -463,10 +482,12 @@ async def audit_api_gateway_bypass(
             except Exception:
                 pass
 
-    # If any bypass succeeded, automatically register a CONFIRMED Finding in SQLite
+    # If any bypass succeeded, record an UNVERIFIED candidate finding linked to an
+    # HttpLog via the shared finding store (never auto-mark oracle-verified here).
     if successful_bypasses:
         db = SessionLocal()
         try:
+            from backend.finding_store import record_finding
             top_bypass = successful_bypasses[0]
             log_entry = HttpLog(
                 project=target_project,
@@ -478,22 +499,35 @@ async def audit_api_gateway_bypass(
                 status_code=top_bypass["status_code"],
                 request_headers=json.dumps(top_bypass["probe_headers"]),
                 response_body=top_bypass["response_preview"],
-                flag_status="CONFIRMED",
-                reasoning=f"API Gateway access control bypass confirmed using {top_bypass['technique']}"
+                flag_status="POTENTIAL",
+                reasoning=f"API Gateway access control bypass candidate using {top_bypass['technique']}"
             )
             db.add(log_entry)
             db.flush()
 
-            finding_rec = Finding(
-                log_id=log_entry.id,
+            record_finding(
+                project=target_project,
                 title=f"API Gateway Authorization Bypass on {clean_path}",
                 severity="HIGH",
                 category="BROKEN_ACCESS_CONTROL",
-                evidence=f"Baseline Status: {baseline_status} -> Probe Status: {top_bypass['status_code']}\nTechnique: {top_bypass['technique']}\nHeaders: {top_bypass['probe_headers']}",
-                description=f"The endpoint {clean_path} returned 401/403 forbidden during standard requests, but permitted access when evaluated with API gateway proxy headers or URL path traversal variations.",
-                remediation="Ensure upstream reverse proxies, CDNs, and API Gateways (Kong, Nginx, Envoy) strip unverified X-Forwarded-* and X-Original-URL headers before routing traffic to backend microservices."
+                platform="WEB",
+                log_id=log_entry.id,
+                evidence_text=(
+                    f"Baseline Status: {baseline_status} -> Probe Status: {top_bypass['status_code']}\n"
+                    f"Technique: {top_bypass['technique']}\nHeaders: {top_bypass['probe_headers']}"
+                ),
+                description=(
+                    f"The endpoint {clean_path} returned 401/403 forbidden during standard requests, "
+                    "but permitted access when evaluated with API gateway proxy headers or URL path traversal variations."
+                ),
+                remediation=(
+                    "Ensure upstream reverse proxies, CDNs, and API Gateways (Kong, Nginx, Envoy) strip "
+                    "unverified X-Forwarded-* and X-Original-URL headers before routing traffic to backend microservices."
+                ),
+                verification_status="UNVERIFIED",
+                oracle_name="NONE",
+                db=db,
             )
-            db.add(finding_rec)
             db.commit()
         except Exception as e:
             db.rollback()
@@ -506,6 +540,7 @@ async def audit_api_gateway_bypass(
         "target_url": target_url,
         "baseline_status": baseline_status,
         "probes_evaluated": len(probes),
+        "probe_results": probe_results,
         "bypasses_found_count": len(successful_bypasses),
         "successful_bypasses": successful_bypasses,
         "is_vulnerable": bool(successful_bypasses)

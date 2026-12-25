@@ -8,8 +8,8 @@
   function getApp() { return window.proxsynthUi.getApp(); }
   function project() {
     var a = getApp();
-    var p = a ? a.selectedProject : "default";
-    return (!p || p === "ALL") ? "default" : p;
+    var p = a ? String(a.selectedProject || "").trim() : "default";
+    return (!p || p.toUpperCase() === "ALL") ? "default" : p;
   }
   function loadEngagementScope(projectName) {
     return api("/api/projects/" + encodeURIComponent(projectName || project()) + "/engagement-scope")
@@ -18,7 +18,14 @@
   function saveEngagementScope(fields, projectName) {
     return api("/api/projects/" + encodeURIComponent(projectName || project()) + "/engagement-scope", {
       method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(fields || {}),
-    }).then(function (r) { return r.json(); });
+    }).then(function (r) {
+      if (!r.ok) {
+        return r.json().catch(function () { return {}; }).then(function (d) {
+          throw new Error((d && (d.detail || d.message)) || ("HTTP " + r.status));
+        });
+      }
+      return r.json();
+    });
   }
   function open() { var a = getApp(); if (a) { a.currentAppTab = "scope"; if (typeof a.fetchScopeConfig === "function") a.fetchScopeConfig(); } }
   function renderScopeBanner() {

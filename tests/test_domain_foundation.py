@@ -160,9 +160,12 @@ class TestDomainFoundation(unittest.TestCase):
         self.assertFalse(check(self.project, "ot://10.20.0.6", "ot", port=502)["allowed"])
         # OT write denied in read_only
         self.assertFalse(check_ot_write(self.project, "10.20.0.5:502", register=1)["allowed"])
-        upsert_scope(self.project, ot_write_policy="allowlist", ot_register_ranges=[{"function": "holding_register", "start": 0, "end": 10}])
+        upsert_scope(self.project, ot_write_policy="allowlist",
+                     allowed_ot_endpoints=["10.20.0.5:502"],
+                     ot_register_ranges=[{"function": "holding_register", "start": 0, "end": 10}])
         self.assertTrue(check_ot_write(self.project, "10.20.0.5:502", register=5)["allowed"])
         self.assertFalse(check_ot_write(self.project, "10.20.0.5:502", register=50)["allowed"])
+        self.assertFalse(check_ot_write(self.project, "10.20.0.6:502", register=5)["allowed"])
 
     def test_domain_coverage_atomic_claim_and_score(self):
         created = ensure_cells(self.project, "c1", "NETWORK", "10.0.0.1", target_kind="host")

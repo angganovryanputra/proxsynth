@@ -51,7 +51,6 @@ OUI_VENDORS = {
     "00:0c:29": "VMware",
     "00:50:56": "VMware",
     "00:1a:2b": "Moxa",
-    "00:0e:8c": "Siemens",
     "ac:de:48": "Private",
 }
 

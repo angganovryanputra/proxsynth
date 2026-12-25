@@ -53,6 +53,15 @@ jobs:
           python -m compileall -q mcp_server.py backend mcp_core tests
           echo "[+] Bytecode compilation passed."
 
+      - name: Python Bug-Catching Lint Gate (Ruff)
+        shell: bash
+        run: |
+          echo "[*] Installing Ruff dev linter..."
+          python -m pip install -r requirements-dev.txt
+          echo "[*] Running focused bug-catching lint rules..."
+          python -m ruff check .
+          echo "[+] Ruff bug-catching lint passed."
+
       - name: Frontend JS Syntax Gate
         shell: bash
         run: |

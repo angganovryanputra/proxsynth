@@ -257,6 +257,17 @@ def run_dynamic(
     package = str(package or "").strip() or "unknown.package"
 
     live_used = False
+    # Fail-closed scope/package/device gate BEFORE any adb/frida invocation.
+    pre_scope = scope_policy.check(
+        proj, package, "mobile_dynamic", package=package, device_serial=serial
+    )
+    if not pre_scope.get("allowed"):
+        return {
+            "status": "OUT_OF_SCOPE",
+            "reason": pre_scope.get("reason", "OUT_OF_SCOPE"),
+            "package": package,
+            "serial": serial or "",
+        }
     if fixture is None:
         from backend.worker_exec import is_live_mode
         if not is_live_mode(domain="mobile"):
@@ -287,6 +298,17 @@ def run_dynamic(
             "package": package,
             "serial": effective_serial or "",
         }
+    if live_used and effective_serial != serial:
+        post_scope = scope_policy.check(
+            proj, package, "mobile_dynamic", package=package, device_serial=effective_serial
+        )
+        if not post_scope.get("allowed"):
+            return {
+                "status": "OUT_OF_SCOPE",
+                "reason": post_scope.get("reason", "OUT_OF_SCOPE"),
+                "package": package,
+                "serial": effective_serial or "",
+            }
 
     am_output = str(fx.get("am_start_output") or "")
     logcat = str(fx.get("logcat") or "")

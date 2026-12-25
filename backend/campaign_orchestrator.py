@@ -636,7 +636,7 @@ async def _execute_campaign_pipeline(
                 report["phases_executed"].append("gateway_audit")
 
                 # Monitor responses for 5xx circuit trip and WAF-blocked responses
-                for p in gw_res.get("probes_evaluated", []):
+                for p in (gw_res.get("probe_results") or []):
                     sc = p.get("status_code")
                     circuit_breaker.record_response_code(sc)
                     try:
@@ -806,7 +806,7 @@ async def _execute_campaign_pipeline(
                 for oa_url in openapi_candidates[:2]:
                     logger.info(f"[Campaign {campaign_id}] Track 10: Ingesting OpenAPI schema from {oa_url}...")
                     try:
-                        oa_res = await import_api_schema(schema_content_or_url=oa_url, project=project, auto_register=True)
+                        oa_res = await import_api_schema(spec_source=oa_url, project=project)
                         report["phases_executed"].append("openapi_import")
                         report["metrics"]["endpoints_mapped"] += oa_res.get("endpoints_count", 0)
                         report["autonomous_decisions"].append({

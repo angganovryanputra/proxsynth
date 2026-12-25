@@ -313,6 +313,23 @@ async def crawl_and_map_target(
     and automatically ingest everything into the Target Knowledge Graph.
     Uses hybrid mode: fast HTTP crawler + Playwright SPA engine if dynamic DOM is detected.
     """
+    try:
+        from backend.scope_policy import check_outbound_scope
+        _scope_ok, _scope_reason = await check_outbound_scope(project or "default", root_url)
+    except Exception as ex:
+        _scope_ok, _scope_reason = False, f"Scope evaluation error: {ex}"
+    if not _scope_ok:
+        return {
+            "status": "OUT_OF_SCOPE",
+            "blocked": True,
+            "root_url": root_url,
+            "project": project,
+            "reason": _scope_reason,
+            "discovered_endpoints": [],
+            "endpoints_discovered_count": 0,
+            "error": _scope_reason,
+        }
+
     parsed_root = urllib.parse.urlparse(root_url)
     root_domain = parsed_root.netloc
 
@@ -343,7 +360,7 @@ async def crawl_and_map_target(
 
     async with httpx.AsyncClient(
         verify=False,
-        follow_redirects=True,
+        follow_redirects=False,
         timeout=httpx.Timeout(4.0, connect=1.0)
     ) as client:
         # Seed the queue with robots.txt / sitemap.xml paths before BFS link crawling.

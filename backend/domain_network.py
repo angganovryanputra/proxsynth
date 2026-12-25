@@ -42,6 +42,89 @@ from backend.evidence_store import EVIDENCE_ROOT, store_blob, store_exchange, ve
 from backend.finding_store import record_finding
 from backend.target_manager import add_or_update_service, upsert_target_asset
 
+_NMAP_SAFE_FLAGS = {
+    "-Pn", "-sn", "-sV", "-sT", "-sU", "-sS", "-n", "-A", "-O",
+    "--open", "--traceroute", "-vv", "--version-light", "--reason",
+}
+_NMAP_SAFE_VALUE_OPTS = {
+    "-p", "--top-ports", "--max-retries", "--host-timeout",
+    "--min-rate", "--max-rate", "--script-timeout",
+}
+_NMAP_PORT_SPEC_RE = re.compile(r"^[0-9,\-]+$")
+_NMAP_INT_RE = re.compile(r"^[0-9]+[smhd]?$")
+
+
+def _nmap_option_value_ok(opt: str, value: str) -> bool:
+    val = str(value or "").strip()
+    if not val or val.startswith("-"):
+        return False
+    if opt == "-p":
+        return bool(_NMAP_PORT_SPEC_RE.match(val))
+    if opt in ("--top-ports", "--max-retries", "--min-rate", "--max-rate"):
+        return val.isdigit()
+    if opt in ("--host-timeout", "--script-timeout"):
+        return bool(_NMAP_INT_RE.match(val))
+    return False
+
+
+def _sanitize_nmap_args(raw_args: Any) -> List[str]:
+    """Strict allowlist for optional nmap flags; drops targets/scripts/output/file flags."""
+    if not raw_args:
+        return ["-Pn", "-sV", "--top-ports", "100", "--traceroute"]
+    tokens = [str(a) for a in raw_args] if isinstance(raw_args, (list, tuple)) else str(raw_args).split()
+    out: List[str] = []
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i].strip()
+        if not tok:
+            i += 1
+            continue
+        if tok in _NMAP_SAFE_FLAGS:
+            out.append(tok)
+            i += 1
+            continue
+        if tok in _NMAP_SAFE_VALUE_OPTS and i + 1 < len(tokens) and _nmap_option_value_ok(tok, tokens[i + 1]):
+            out.extend([tok, tokens[i + 1].strip()])
+            i += 2
+            continue
+        matched_attached = False
+        for opt in ("-p", "--top-ports", "--host-timeout", "-T"):
+            if tok.startswith(opt) and len(tok) > len(opt):
+                val = tok[len(opt):]
+                if opt == "-T":
+                    if val in {"0", "1", "2", "3", "4", "5"}:
+                        out.append("-T" + val)
+                        matched_attached = True
+                        break
+                elif _nmap_option_value_ok(opt, val):
+                    out.extend([opt, val])
+                    matched_attached = True
+                    break
+        if matched_attached:
+            i += 1
+            continue
+        # Drop everything else (positional targets, --script, -iL, -o*, shell metachars).
+        i += 1
+    return out
+
+
+def _strip_nmap_port_args(args: List[str]) -> List[str]:
+    """Removes caller-supplied port-selection flags before applying scope allowed_ports."""
+    out: List[str] = []
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        if tok in ("-p", "--top-ports", "--exclude-ports"):
+            i += 2
+            continue
+        if tok.startswith("-p") and len(tok) > 2:
+            i += 1
+            continue
+        out.append(tok)
+        i += 1
+    return out
+
+
 # Ensure NETWORK oracles are registered before verify_finding is called.
 try:
     from backend.oracles import network_oracle as _network_oracle  # noqa: F401
@@ -2207,18 +2290,32 @@ async def execute_role(
                 target = str(inputs.get("host") or inputs.get("target") or (inputs.get("fixture") or {}).get("host") or "").strip()
             if target:
                 try:
-                    scope_res = scope_policy.check(proj, target, "network_discover")
+                    allowed_ports_cfg = [
+                        int(p) for p in (scope_policy.load_scope(proj).get("allowed_ports") or [])
+                        if str(p).isdigit()
+                    ]
+                    if allowed_ports_cfg:
+                        port_checks = [
+                            scope_policy.check(proj, target, "network_discover", port=p)
+                            for p in allowed_ports_cfg
+                        ]
+                        scope_res = next((r for r in port_checks if r.get("allowed")), port_checks[0])
+                    else:
+                        scope_res = scope_policy.check(proj, target, "network_discover")
                     if scope_res.get("allowed"):
                         from backend.tool_provisioner import ensure as ensure_cap
                         from backend import worker_exec
                         cap = ensure_cap("net.port_scan", project=proj)
                         if cap.get("status") in ("ready", "installed"):
-                            if inputs.get("nmap_args"):
-                                nmap_args = [str(a) for a in inputs.get("nmap_args") or []]
-                                if target not in nmap_args:
-                                    nmap_args.append(target)
-                            else:
-                                nmap_args = ["-oX", "-", "-Pn", "-sV", "--top-ports", "100", "--traceroute", target]
+                            nmap_args = _sanitize_nmap_args(inputs.get("nmap_args"))
+                            if allowed_ports_cfg:
+                                # Port allowlist is authoritative: override any caller-supplied port flags.
+                                nmap_args = _strip_nmap_port_args(nmap_args)
+                                nmap_args += ["-p", ",".join(str(p) for p in allowed_ports_cfg[:100])]
+                            nmap_args = ["-oX", "-"] + nmap_args
+                            if allowed_ports_cfg and not nmap_args:
+                                nmap_args += ["-Pn", "-sV"]
+                            nmap_args.append(target)
                             nres = worker_exec.run(["nmap"] + [str(a) for a in nmap_args], timeout=int(inputs.get("timeout", 120)))
                             if nres.get("ok") and (nres.get("stdout") or "").strip():
                                 xml_text = nres.get("stdout")

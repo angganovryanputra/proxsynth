@@ -5,7 +5,7 @@ Exports testing traffic to standard HAR format (for Burp/ZAP) and generates exec
 
 import json
 from datetime import datetime, timezone
-from typing import Dict, Any
+from typing import Dict, Any, List
 
 from sqlalchemy.orm import Session
 from backend.database import HttpLog, Finding, Project, AgentCommandLog, CapturedPayload, TargetAsset, TargetService, TargetEndpoint, OastEvent

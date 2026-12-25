@@ -131,35 +131,63 @@ async def scoped_request(
     """Scope-checked HTTP request for autonomous probes.
 
     Raises ScopeBlockedError before any packet leaves the process when the URL is
-    blocked. Network errors propagate as httpx exceptions to the caller.
+    blocked. Every redirect hop is re-validated against scope and route-reality
+    rules; network errors propagate as httpx exceptions to the caller.
     """
     await assert_probe_allowed(project, url, require_observed=require_observed)
 
     try:
-        from backend.custom_headers import apply_custom_headers
+        from backend.custom_headers import apply_custom_headers, request_with_safe_redirects
         out_headers = apply_custom_headers(dict(headers or {}), project, url)
     except Exception:
+        apply_custom_headers = None  # type: ignore[assignment]
+        request_with_safe_redirects = None  # type: ignore[assignment]
         out_headers = headers or {}
 
-    kwargs: Dict[str, Any] = {
+    request_kwargs: Dict[str, Any] = {
         "method": (method or "GET").upper(),
         "url": url,
         "headers": out_headers,
     }
     if params:
-        kwargs["params"] = params
+        request_kwargs["params"] = params
     if content is not None:
-        kwargs["content"] = content
+        request_kwargs["content"] = content
     if json_body is not None:
-        kwargs["json"] = json_body
+        request_kwargs["json"] = json_body
     if data is not None:
-        kwargs["data"] = data
+        request_kwargs["data"] = data
+
+    async def _hop_scope_checker(proj: str, target_url: str, db: Any):
+        return await ensure_probe_allowed(
+            proj, target_url, db=db, require_observed=require_observed
+        )
+
+    async def _send_with(http_client: httpx.AsyncClient) -> httpx.Response:
+        if request_with_safe_redirects is not None:
+            return await request_with_safe_redirects(
+                http_client,
+                request_kwargs["method"],
+                request_kwargs["url"],
+                headers=request_kwargs["headers"],
+                content=request_kwargs.get("content"),
+                params=request_kwargs.get("params"),
+                json_body=request_kwargs.get("json"),
+                data=request_kwargs.get("data"),
+                project=project,
+                follow_redirects=follow_redirects,
+                scope_checker=_hop_scope_checker,
+                check_initial_scope=False,
+                timeout=timeout,
+            )
+        # Fail closed if the redirect-safe helper cannot be imported.
+        raise ScopeBlockedError(url, "Redirect-safe scope helper unavailable")
 
     if client is not None:
-        return await client.request(**kwargs)
+        return await _send_with(client)
     async with httpx.AsyncClient(
         verify=False,
-        follow_redirects=follow_redirects,
+        follow_redirects=False,
         timeout=timeout,
     ) as local_client:
-        return await local_client.request(**kwargs)
+        return await _send_with(local_client)

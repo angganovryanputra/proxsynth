@@ -104,8 +104,9 @@ class ProxynthDNSProtocol(asyncio.DatagramProtocol):
                     break
 
             if not detected_token:
-                match = _HEX_TOKEN_REGEX.search(qname)
-                detected_token = match.group(1).lower() if match else None
+                # Only registry-issued OAST tokens are correlated; arbitrary DNS labels
+                # must not synthesize verified findings or pollute the event store.
+                detected_token = None
 
             if detected_token:
                 # Correlate with OAST engine

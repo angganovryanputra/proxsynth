@@ -2040,6 +2040,7 @@ def _run_migrations():
                     CREATE TABLE IF NOT EXISTS findings_new (
                         id INTEGER PRIMARY KEY AUTOINCREMENT,
                         log_id INTEGER,
+                        project VARCHAR(100) DEFAULT '',
                         evidence_id VARCHAR(64),
                         platform VARCHAR(24) DEFAULT 'WEB',
                         control_ref VARCHAR(128) DEFAULT '',
@@ -2064,7 +2065,7 @@ def _run_migrations():
                 """)
                 old_cols = [r[1] for r in f_info]
                 common = [c for c in (
-                    "id", "log_id", "evidence_id", "platform", "control_ref", "mitre_attack_id",
+                    "id", "log_id", "project", "evidence_id", "platform", "control_ref", "mitre_attack_id",
                     "iec62443_ref", "title", "severity", "category", "evidence", "description",
                     "remediation", "verification_status", "oracle_name", "parameter", "payload",
                     "request_snapshot", "oracle_meta", "oracle_verdict", "verified_at",

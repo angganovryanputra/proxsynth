@@ -113,15 +113,12 @@ async def _ping_session(session_record: ActiveSession) -> bool:
     if bearer_token:
         headers["Authorization"] = f"Bearer {bearer_token}"
 
+    # Never downgrade to http:// on failure: that would leak session cookies/Authorization
+    # in cleartext and mask a TLS interception/expiry failure. Fail the heartbeat instead.
     try:
         return await _send_heartbeat(session_record, data, url, headers)
     except Exception:
-        # Fallback to http:// if https failed
-        try:
-            url_http = f"http://{domain}/"
-            return await _send_heartbeat(session_record, data, url_http, headers)
-        except Exception:
-            return False
+        return False
 
 
 async def _keepalive_loop():
@@ -133,7 +130,7 @@ async def _keepalive_loop():
         while _is_running:
             db = SessionLocal()
             try:
-                sessions = db.query(ActiveSession).all()
+                sessions = db.query(ActiveSession).filter(ActiveSession.is_active == True).all()
                 if sessions:
                     ping_tasks = [_ping_session(s) for s in sessions]
                     results = await asyncio.gather(*ping_tasks, return_exceptions=True)

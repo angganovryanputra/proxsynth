@@ -38,13 +38,11 @@ def _project_findings(db, project: str, platform: Optional[str] = None) -> List[
     else:
         ev_ids = [r[0] for r in db.query(EvidenceRecord.evidence_id).filter(EvidenceRecord.project == project).all()]
         log_ids = [r[0] for r in db.query(HttpLog.id).filter(HttpLog.project == project).all()]
-    conds = []
+    conds = [Finding.project == project]
     if ev_ids:
         conds.append(Finding.evidence_id.in_(ev_ids))
     if log_ids:
         conds.append(Finding.log_id.in_(log_ids))
-    if not conds:
-        return []
     q = db.query(Finding).filter(or_(*conds))
     if platform:
         q = q.filter(Finding.platform == platform.upper())

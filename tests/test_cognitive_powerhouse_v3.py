@@ -20,7 +20,11 @@ from backend.payload_database import seed_github_payload_vault, query_context_pa
 from backend.js_miner import categorize_js_parameter
 from backend.bola_matrix import classify_bac_vectors, is_candidate_for_bola, execute_bola_shadow_replay
 from backend.interception_engine import evaluate_dynamic_variables, apply_waf_evasion_preset, apply_request_rules
-from backend.oast_engine import record_oast_hit, correlate_pending_oast_events
+from backend.oast_engine import (
+    record_oast_hit,
+    correlate_pending_oast_events,
+    _token_registry,
+)
 
 
 class TestCognitivePowerhouseV3(unittest.TestCase):
@@ -144,14 +148,22 @@ class TestCognitivePowerhouseV3(unittest.TestCase):
             db.refresh(outbound_log)
             orig_id = outbound_log.id
 
-            # Simulate incoming OAST hit callback
-            hit_event = record_oast_hit(
-                token=canary,
-                client_ip="198.51.100.25",
-                protocol="HTTP",
-                project=proj,
-                description="Simulated Out-of-Band SSRF confirmation"
-            )
+            # Simulate incoming OAST hit callback for a registry-issued token
+            _token_registry[canary] = {
+                "project": proj,
+                "vuln_type": "SSRF",
+                "description": "Simulated Out-of-Band SSRF confirmation",
+            }
+            try:
+                hit_event = record_oast_hit(
+                    token=canary,
+                    client_ip="198.51.100.25",
+                    protocol="HTTP",
+                    project=proj,
+                    description="Simulated Out-of-Band SSRF confirmation"
+                )
+            finally:
+                _token_registry.pop(canary, None)
             self.assertIsNotNone(hit_event)
 
             # Check correlated finding

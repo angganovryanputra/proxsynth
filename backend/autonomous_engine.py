@@ -1191,26 +1191,30 @@ class AutonomousPentestEngine:
             probe_headers: Dict[str, str] = {}
             probe_body: str = ""
             probe_status: Optional[int] = None
+            _probe_ok = False
+            _probe_reason = ""
             try:
+                from backend.scope_policy import check_outbound_scope
+                _probe_ok, _probe_reason = await check_outbound_scope(self.project, target_web_url)
+            except Exception as _scope_ex:
+                _probe_ok, _probe_reason = False, str(_scope_ex)
+            if not _probe_ok:
+                await self._emit_telemetry(f"Initial tech probe blocked by scope guard: {_probe_reason}", "WARN")
+            else:
                 try:
                     from backend.custom_headers import apply_custom_headers, request_with_safe_redirects
                     _probe_req_headers = apply_custom_headers({}, self.project, target_web_url)
-                except Exception:
-                    request_with_safe_redirects = None
-                    _probe_req_headers = {}
-                async with httpx.AsyncClient(verify=False, timeout=5.0, follow_redirects=False) as probe_client:
-                    if request_with_safe_redirects is not None:
+                    async with httpx.AsyncClient(verify=False, timeout=5.0, follow_redirects=False) as probe_client:
                         probe_resp = await request_with_safe_redirects(
-                            probe_client, "GET", target_web_url, headers=_probe_req_headers, project=self.project
+                            probe_client, "GET", target_web_url, headers=_probe_req_headers,
+                            project=self.project, check_initial_scope=True,
                         )
-                    else:
-                        probe_resp = await probe_client.get(target_web_url, headers=_probe_req_headers)
-                    probe_headers = dict(probe_resp.headers)
-                    probe_body = probe_resp.text
-                    probe_status = probe_resp.status_code
-                    self.circuit_breaker.record_response_code(probe_status)
-            except Exception as probe_ex:
-                await self._emit_telemetry(f"Initial tech probe notice for {target_web_url}: {probe_ex}", "WARN")
+                        probe_headers = dict(probe_resp.headers)
+                        probe_body = probe_resp.text
+                        probe_status = probe_resp.status_code
+                        self.circuit_breaker.record_response_code(probe_status)
+                except Exception as probe_ex:
+                    await self._emit_telemetry(f"Initial tech probe notice for {target_web_url}: {probe_ex}", "WARN")
 
             fp_res = fingerprint_tech_stack(
                 url=target_web_url,

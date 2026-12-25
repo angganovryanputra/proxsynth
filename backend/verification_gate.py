@@ -222,15 +222,14 @@ def _auth_context_available(db, project: str, url: str, headers: Dict[str, str])
         return False
     try:
         from backend.database import ActiveSession
+        from backend.security_utils import domain_matches
         sessions = db.query(ActiveSession).filter(ActiveSession.project == project).all()
         for s in sessions:
-            sd = (s.domain or "").lower().split(":")[0].strip("/")
-            if not sd:
+            if not domain_matches(domain, s.domain or ""):
                 continue
-            if domain == sd or domain.endswith("." + sd) or sd.endswith("." + domain) or (sd in domain and len(sd) > 3):
-                state = s.get_decrypted_state()
-                if state.get("cookies") or state.get("bearer_token") or state.get("auth_headers"):
-                    return True
+            state = s.get_decrypted_state()
+            if state.get("cookies") or state.get("bearer_token") or state.get("auth_headers") or state.get("headers"):
+                return True
     except Exception:
         pass
     return False
@@ -255,9 +254,9 @@ def _extract_bearer_token(db, project: str, url: str, headers: Dict[str, str]) -
     domain = (urllib.parse.urlparse(url).hostname or "").lower()
     try:
         from backend.database import ActiveSession
+        from backend.security_utils import domain_matches
         for s in db.query(ActiveSession).filter(ActiveSession.project == project).all():
-            sd = (s.domain or "").lower().split(":")[0].strip("/")
-            if sd and domain and (domain == sd or domain.endswith("." + sd) or sd in domain):
+            if domain and domain_matches(domain, s.domain or ""):
                 state = s.get_decrypted_state()
                 tok = state.get("bearer_token")
                 if isinstance(tok, str) and tok.count(".") == 2:
@@ -1213,6 +1212,25 @@ async def verify_vulnerability_candidate(
                 "status": "error",
                 "message": "Neither Finding nor HttpLog found for the specified ID"
             }
+
+        # Enforce project ownership on raw ID lookups (prevent cross-project oracle mutation/probing).
+        requested_project = (project or "").strip().lower()
+        if requested_project and requested_project not in ("all", "*", "any", "global"):
+            from backend.finding_store import resolve_finding_project
+            if log is not None and (log.project or "").strip().lower() not in ("", requested_project):
+                return {
+                    "status": "error",
+                    "blocked": True,
+                    "message": f"OUT_OF_SCOPE: HttpLog #{log.id} does not belong to project '{requested_project}'",
+                }
+            if finding is not None:
+                fp = (resolve_finding_project(db, finding) or "").strip().lower()
+                if fp not in ("", requested_project):
+                    return {
+                        "status": "error",
+                        "blocked": True,
+                        "message": f"OUT_OF_SCOPE: Finding #{finding.id} does not belong to project '{requested_project}'",
+                    }
 
         target_url = log.url if log is not None else (getattr(finding, "url", "") or "")
         target_category = (vuln_type or (finding.category if finding is not None else "GENERIC") or "GENERIC").upper()

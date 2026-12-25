@@ -64,8 +64,9 @@ async def _handle_ldap_client(reader: asyncio.StreamReader, writer: asyncio.Stre
                 break
 
         if not detected_token:
-            match = _HEX_TOKEN_REGEX.search(all_text)
-            detected_token = match.group(1).lower() if match else None
+            # Only registry-issued OAST tokens are correlated; arbitrary LDAP strings
+            # (e.g. cn=administrator) must not synthesize verified findings.
+            detected_token = None
 
         if detected_token:
             record_oast_hit(

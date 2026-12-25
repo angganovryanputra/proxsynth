@@ -309,9 +309,6 @@ def _catalog_capability_for_package(package_name: str, source: str) -> Optional[
             return cid
         if source == "pipx" and str(spec.get("pipx_pkg") or "") == package_name:
             return cid
-    for cid, spec in CAPABILITIES.items():
-        if package_name and package_name in (str(spec.get("apt_pkg") or ""), str(spec.get("pipx_pkg") or "")):
-            return cid
     return None
 
 
@@ -357,8 +354,22 @@ def _find_custom_install_approval(
             if row.status == "APPROVED":
                 consumed = False
                 if consume:
-                    row.status = "CONSUMED"
-                    row.consumed_at = now
+                    # Atomic single-use claim: only one concurrent caller can flip
+                    # APPROVED -> CONSUMED; the loser re-evaluates remaining rows.
+                    updated = (
+                        db.query(HitlApproval)
+                        .filter(
+                            HitlApproval.id == row.id,
+                            HitlApproval.status == "APPROVED",
+                        )
+                        .update(
+                            {HitlApproval.status: "CONSUMED", HitlApproval.consumed_at: now},
+                            synchronize_session=False,
+                        )
+                    )
+                    if updated != 1:
+                        db.rollback()
+                        continue
                     consumed = True
                     try:
                         from backend.audit_log import append_entry

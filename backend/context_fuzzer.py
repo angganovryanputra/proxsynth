@@ -18,6 +18,17 @@ from backend.tech_fingerprinter import fingerprint_tech_stack
 
 logger = logging.getLogger("proxsynth.context_fuzzer")
 
+# Fuzzer marker delimiter (kept literal in URLs; other characters are percent-encoded).
+_MARKER_CHAR = "\u00a7"
+
+
+def _encode_query_component(value: Any) -> str:
+    """Percent-encode a query key/value while preserving fuzzer §...§ marker delimiters."""
+    return _MARKER_CHAR.join(
+        urllib.parse.quote_plus(part, safe="")
+        for part in str(value).split(_MARKER_CHAR)
+    )
+
 # ==============================================================================
 # PARAMETER SEMANTIC CLASSIFICATION RULES
 # ==============================================================================
@@ -122,7 +133,7 @@ def infer_parameter_context(param_name: str, sample_value: Any = None) -> Dict[s
             return {
                 "param_name": clean_name,
                 "param_context": ctx,
-                "priority_vulns": priority_vulns,
+                "priority_vulns": list(priority_vulns),
                 "reason": f"Parameter name '{clean_name}' matches {ctx} naming convention"
             }
 
@@ -230,10 +241,10 @@ async def fuzz_endpoint_contextual(
     total_anomalies_detected = 0
 
     for param_name, param_val in target_params.items():
-        # Infer parameter context
+        # Infer parameter context (copy list: callers append stack-specific categories)
         ctx_info = infer_parameter_context(param_name, param_val)
         param_ctx = ctx_info["param_context"]
-        priority_vulns = ctx_info["priority_vulns"]
+        priority_vulns = list(ctx_info["priority_vulns"])
 
         # If stack is known (e.g. NODE), add stack-specific categories
         if stack == "NODE" and "PROTOTYPE_POLLUTION" not in priority_vulns and param_ctx in ("JSON_OBJECT", "STRING"):
@@ -287,7 +298,9 @@ async def fuzz_endpoint_contextual(
             query_items = []
             for qk, qvs in qs_dict.items():
                 for qv in qvs:
-                    query_items.append(f"{qk}={qv}")
+                    query_items.append(
+                        f"{_encode_query_component(qk)}={_encode_query_component(qv)}"
+                    )
             parts[4] = "&".join(query_items)
             marked_url = urllib.parse.urlunparse(parts)
         else:
