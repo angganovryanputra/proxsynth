@@ -92,6 +92,15 @@ def _load_json_dict(raw: Optional[str]) -> Dict[str, Any]:
         return {}
 
 
+def _replay_headers(project: Optional[str], url: str, headers: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Rehydrates redacted log headers and applies project custom headers for a replay URL."""
+    try:
+        from backend.custom_headers import apply_custom_headers
+        return apply_custom_headers(dict(headers or {}), project or "default", url or "")
+    except Exception:
+        return dict(headers or {})
+
+
 async def persist_synthetic_finding(
     project: str,
     url: str,
@@ -182,6 +191,7 @@ async def _probe_open_redirect(url: str, method: str, base_headers: Dict[str, st
     """Probes for open redirects via common redirect parameters."""
     if project:
         await assert_probe_allowed(project, url, require_observed=True)
+        base_headers = _replay_headers(project, url, base_headers)
     parsed = urllib.parse.urlparse(url)
     existing_q = dict(urllib.parse.parse_qsl(parsed.query, keep_blank_values=True))
     candidate_params = list(existing_q.keys())
@@ -211,6 +221,7 @@ async def _probe_cors(url: str, method: str, base_headers: Dict[str, str], proje
     """Probes for permissive CORS misconfiguration by reflecting an arbitrary Origin."""
     if project:
         await assert_probe_allowed(project, url, require_observed=True)
+        base_headers = _replay_headers(project, url, base_headers)
     origin = "https://evil.example"
     hdrs = dict(base_headers or {})
     hdrs["Origin"] = origin
@@ -239,6 +250,7 @@ async def _probe_xxe(url: str, method: str, base_headers: Dict[str, str], projec
     """Sends local-file and OAST-tokenized blind XXE probes to detect XXE."""
     if project:
         await assert_probe_allowed(project, url, require_observed=True)
+        base_headers = _replay_headers(project, url, base_headers)
     payloads = [
         ('<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><foo>&xxe;</foo>', ("root:x:0:",)),
         ('<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///c:/windows/win.ini">]><foo>&xxe;</foo>', ("[extensions]", "[fonts]")),
@@ -307,6 +319,7 @@ async def _probe_request_smuggling(url: str, base_headers: Dict[str, str], proje
     """Sends raw conflicting Content-Length / Transfer-Encoding requests to detect TE.CL / CL.TE anomalies."""
     if project:
         await assert_probe_allowed(project, url, require_observed=True)
+        base_headers = _replay_headers(project, url, base_headers)
     import ssl as _ssl
     parsed = urllib.parse.urlparse(url)
     host = parsed.hostname
@@ -418,6 +431,7 @@ async def _probe_lfi(
     """Probes parameters for local file inclusion / path traversal."""
     if project:
         await assert_probe_allowed(project, url, require_observed=True)
+        base_headers = _replay_headers(project, url, base_headers)
     parsed = urllib.parse.urlparse(url)
     query_params = dict(urllib.parse.parse_qsl(parsed.query, keep_blank_values=True))
     candidates = list(params.keys()) if params else list(query_params.keys())
@@ -601,6 +615,11 @@ class AutonomousPentestEngine:
                                 req_hdrs = json.loads(matched_log.request_headers)
                             except Exception:
                                 pass
+                        try:
+                            from backend.custom_headers import sanitize_headers
+                            req_hdrs = sanitize_headers(req_hdrs, rehydrate=False)
+                        except Exception:
+                            req_hdrs = {k: v for k, v in (req_hdrs or {}).items() if v != "***"}
                         b_res = await execute_bola_shadow_replay(
                             log_id=matched_log.id,
                             project=self.project,
@@ -633,7 +652,7 @@ class AutonomousPentestEngine:
 
                 elif cat == "BFLA_ACCESS":
                     # Check verb tampering & function-level access control
-                    req_hdrs = json.loads(matched_log.request_headers) if (matched_log and matched_log.request_headers) else None
+                    req_hdrs = _replay_headers(self.project, ep_url, json.loads(matched_log.request_headers)) if (matched_log and matched_log.request_headers) else None
                     req_body = matched_log.request_body if matched_log else None
                     bfla_res = await audit_bfla_endpoint(
                         url=ep_url,
@@ -731,7 +750,7 @@ class AutonomousPentestEngine:
                     token_candidate = active_token
                     if not token_candidate and matched_log and matched_log.request_headers:
                         try:
-                            mhdrs = json.loads(matched_log.request_headers)
+                            mhdrs = _replay_headers(self.project, ep_url, json.loads(matched_log.request_headers))
                             for hk, hv in mhdrs.items():
                                 if hk.lower() in ("authorization", "x-auth-token") and hv:
                                     cleaned = str(hv).replace("Bearer ", "").strip()
@@ -785,7 +804,7 @@ class AutonomousPentestEngine:
                     cache_res = await audit_cache_poisoning_engine(
                         url=ep_url,
                         param=None,
-                        headers=(_load_json_dict(matched_log.request_headers) if matched_log else None),
+                        headers=(_replay_headers(self.project, ep_url, _load_json_dict(matched_log.request_headers)) if matched_log else None),
                         project=self.project,
                     )
                     vulns = (cache_res or {}).get("vulnerabilities") or []
@@ -816,7 +835,7 @@ class AutonomousPentestEngine:
                         race_res = await run_race_attack(
                             url=ep_url,
                             method=ep_method,
-                            headers=_load_json_dict(matched_log.request_headers) if matched_log else {},
+                            headers=_replay_headers(self.project, ep_url, _load_json_dict(matched_log.request_headers)) if matched_log else {},
                             body=(matched_log.request_body if matched_log else ""),
                             concurrency=10,
                             project=self.project,
@@ -847,7 +866,7 @@ class AutonomousPentestEngine:
                 elif cat == "CORS_MISCONFIG":
                     cors_res = await _probe_cors(
                         ep_url, ep_method,
-                        _load_json_dict(matched_log.request_headers) if matched_log else {},
+                        _replay_headers(self.project, ep_url, _load_json_dict(matched_log.request_headers)) if matched_log else {},
                         project=self.project,
                     )
                     if cors_res:
@@ -871,7 +890,7 @@ class AutonomousPentestEngine:
                 elif cat == "OPEN_REDIRECT":
                     redir_res = await _probe_open_redirect(
                         ep_url, ep_method,
-                        _load_json_dict(matched_log.request_headers) if matched_log else {},
+                        _replay_headers(self.project, ep_url, _load_json_dict(matched_log.request_headers)) if matched_log else {},
                         project=self.project,
                     )
                     if redir_res:
@@ -898,7 +917,7 @@ class AutonomousPentestEngine:
                     if ep_method in ("POST", "PUT", "PATCH"):
                         xxe_res = await _probe_xxe(
                             ep_url, ep_method,
-                            _load_json_dict(matched_log.request_headers) if matched_log else {},
+                            _replay_headers(self.project, ep_url, _load_json_dict(matched_log.request_headers)) if matched_log else {},
                             project=self.project,
                         )
                         if xxe_res:
@@ -925,7 +944,7 @@ class AutonomousPentestEngine:
                 elif cat == "REQUEST_SMUGGLING":
                     smug_res = await _probe_request_smuggling(
                         ep_url,
-                        _load_json_dict(matched_log.request_headers) if matched_log else {},
+                        _replay_headers(self.project, ep_url, _load_json_dict(matched_log.request_headers)) if matched_log else {},
                         project=self.project,
                     )
                     if smug_res:
@@ -949,7 +968,7 @@ class AutonomousPentestEngine:
                 elif cat == "LFI_PATH_TRAVERSAL":
                     lfi_res = await _probe_lfi(
                         ep_url, ep_method, ep_params,
-                        _load_json_dict(matched_log.request_headers) if matched_log else {},
+                        _replay_headers(self.project, ep_url, _load_json_dict(matched_log.request_headers)) if matched_log else {},
                         matched_log,
                         project=self.project,
                     )
@@ -1173,8 +1192,19 @@ class AutonomousPentestEngine:
             probe_body: str = ""
             probe_status: Optional[int] = None
             try:
-                async with httpx.AsyncClient(verify=False, timeout=5.0, follow_redirects=True) as probe_client:
-                    probe_resp = await probe_client.get(target_web_url)
+                try:
+                    from backend.custom_headers import apply_custom_headers, request_with_safe_redirects
+                    _probe_req_headers = apply_custom_headers({}, self.project, target_web_url)
+                except Exception:
+                    request_with_safe_redirects = None
+                    _probe_req_headers = {}
+                async with httpx.AsyncClient(verify=False, timeout=5.0, follow_redirects=False) as probe_client:
+                    if request_with_safe_redirects is not None:
+                        probe_resp = await request_with_safe_redirects(
+                            probe_client, "GET", target_web_url, headers=_probe_req_headers, project=self.project
+                        )
+                    else:
+                        probe_resp = await probe_client.get(target_web_url, headers=_probe_req_headers)
                     probe_headers = dict(probe_resp.headers)
                     probe_body = probe_resp.text
                     probe_status = probe_resp.status_code

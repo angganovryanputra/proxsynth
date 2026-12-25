@@ -570,10 +570,47 @@ async def run_fuzz_attack(
     Executes a multi-threaded parameter fuzzing attack with automatic baseline comparison,
     adaptive rate-limiting, randomized jitter, and smart multi-tier WAF auto-evasion.
     """
-    headers = headers or {}
     body = body or ""
     payloads = payloads or BUILTIN_PAYLOADS["sqli"]
     method = method.upper().strip()
+
+    # Determine baseline template by stripping markers and keeping inner default value
+    baseline_url = MARKER_REGEX.sub(r"\1", base_url)
+
+    async def _scope_check_url(target: str):
+        try:
+            from backend.scope_policy import check_outbound_scope
+            return await check_outbound_scope(project or "default", target)
+        except Exception as _scope_ex:
+            return False, f"OUT_OF_SCOPE: scope evaluation error: {_scope_ex}"
+
+    # Fail-closed unified scope gate BEFORE custom-header injection / baseline request.
+    _scope_ok, _scope_reason = await _scope_check_url(baseline_url)
+    if not _scope_ok:
+        _blocked_msg = f"Blocked by Proxynth Scope Guard: {_scope_reason}"
+        return {
+            "status": "OUT_OF_SCOPE",
+            "blocked": True,
+            "code": "OUT_OF_SCOPE",
+            "reason": _scope_reason,
+            "error": _scope_reason,
+            "message": _blocked_msg,
+            "baseline": {},
+            "total_payloads": 0,
+            "anomalies_detected": 0,
+            "aborted": False,
+            "results": [],
+            "vulnerabilities_confirmed": 0,
+            "anomalies": [],
+            "summary": _blocked_msg,
+        }
+
+    headers = headers or {}
+    try:
+        from backend.custom_headers import apply_custom_headers
+        headers = apply_custom_headers(headers, project, baseline_url)
+    except Exception:
+        pass
 
     # Determine effective rate limiting delay & jitter
     eff_delay = delay_ms
@@ -599,8 +636,7 @@ async def run_fuzz_attack(
         proxy_kwargs["proxy"] = None
         proxy_kwargs["trust_env"] = False
 
-    # Determine baseline template by stripping markers and keeping inner default value
-    baseline_url = MARKER_REGEX.sub(r"\1", base_url)
+    # Baseline template prepared above (baseline_url / baseline_body / baseline_headers)
     baseline_body = MARKER_REGEX.sub(r"\1", body)
     baseline_headers = {k: MARKER_REGEX.sub(r"\1", str(v)) for k, v in headers.items()}
     apply_rotating_user_agent(baseline_headers)
@@ -625,16 +661,21 @@ async def run_fuzz_attack(
 
     try:
         limits = httpx.Limits(max_keepalive_connections=concurrency, max_connections=concurrency * 2, keepalive_expiry=30.0)
-        async with httpx.AsyncClient(verify=False, follow_redirects=True, timeout=20.0, limits=limits, **proxy_kwargs) as client:
+        async with httpx.AsyncClient(verify=False, follow_redirects=False, timeout=20.0, limits=limits, **proxy_kwargs) as client:
+            from backend.custom_headers import request_with_safe_redirects
+            from backend.intercept_manager import async_check_scope as _fz_scope_check
             # 1. Baseline Request
             try:
                 t0 = time.time()
                 content_bytes = baseline_body.encode("utf-8") if baseline_body else None
-                res = await client.request(
-                    method=method,
-                    url=baseline_url,
+                res = await request_with_safe_redirects(
+                    client,
+                    method,
+                    baseline_url,
                     headers=baseline_headers,
-                    content=content_bytes
+                    content=content_bytes,
+                    project=project,
+                    scope_checker=_fz_scope_check,
                 )
                 dur = int((time.time() - t0) * 1000)
                 full_baseline_text = res.text or ""
@@ -656,7 +697,23 @@ async def run_fuzz_attack(
                     base_url, body, headers, payload, markers_present
                 )
                 apply_rotating_user_agent(req_headers)
-    
+
+                # Fail-closed scope check of the actual mutated request target BEFORE send.
+                _req_ok, _req_reason = await _scope_check_url(req_url)
+                if not _req_ok:
+                    results.append({
+                        "id": index + 1,
+                        "payload": payload,
+                        "status_code": None,
+                        "duration_ms": 0,
+                        "length": 0,
+                        "delta": 0,
+                        "anomalies": ["OUT_OF_SCOPE"],
+                        "error": f"Blocked by Proxynth Scope Guard: {_req_reason}",
+                        "preview": ""
+                    })
+                    return
+
                 async with sem:
                     if abort_event.is_set():
                         return
@@ -680,11 +737,14 @@ async def run_fuzz_attack(
                     try:
                         t0 = time.time()
                         b_bytes = req_body.encode("utf-8") if req_body else None
-                        resp = await client.request(
-                            method=method,
-                            url=req_url,
+                        resp = await request_with_safe_redirects(
+                            client,
+                            method,
+                            req_url,
                             headers=req_headers,
-                            content=b_bytes
+                            content=b_bytes,
+                            project=project,
+                            scope_checker=_fz_scope_check,
                         )
                         dur = int((time.time() - t0) * 1000)
                         resp_len = len(resp.content)
@@ -722,11 +782,17 @@ async def run_fuzz_attack(
                                         base_url, body, headers, pivot_p, markers_present
                                     )
                                     try:
-                                        p_resp = await client.request(
-                                            method=method,
-                                            url=pivot_url,
+                                        _pivot_ok, _ = await _scope_check_url(pivot_url)
+                                        if not _pivot_ok:
+                                            raise PermissionError("OUT_OF_SCOPE: pivot target blocked")
+                                        p_resp = await request_with_safe_redirects(
+                                            client,
+                                            method,
+                                            pivot_url,
                                             headers=req_headers,
-                                            content=pivot_body.encode("utf-8") if pivot_body else None
+                                            content=pivot_body.encode("utf-8") if pivot_body else None,
+                                            project=project,
+                                            scope_checker=_fz_scope_check,
                                         )
                                         p_text = p_resp.text or ""
                                         p_lower = p_text.lower()
@@ -782,11 +848,17 @@ async def run_fuzz_attack(
                                     ev_hdrs.update(ev.get("headers", {}))
                                     ev_strategy = (ev.get("strategy") or ev.get("type") or "UNKNOWN").upper()
                                     try:
-                                        ev_resp = await client.request(
-                                            method=method,
-                                            url=ev_url,
+                                        _ev_ok, _ = await _scope_check_url(ev_url)
+                                        if not _ev_ok:
+                                            raise PermissionError("OUT_OF_SCOPE: evasion target blocked")
+                                        ev_resp = await request_with_safe_redirects(
+                                            client,
+                                            method,
+                                            ev_url,
                                             headers=ev_hdrs,
-                                            content=ev_body.encode("utf-8") if ev_body else None
+                                            content=ev_body.encode("utf-8") if ev_body else None,
+                                            project=project,
+                                            scope_checker=_fz_scope_check,
                                         )
                                         succeeded = (
                                             ev_resp.status_code != 403

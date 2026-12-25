@@ -232,13 +232,28 @@ def auto_ingest_scope_targets(
     else:
         discovered_subs = query_crtsh_subdomains(clean_d)
 
+    # Unified EngagementScope gate: out-of-scope subdomains are never resolved, probed, or ingested.
+    in_scope_subs: List[str] = []
+    skipped_out_of_scope: List[str] = []
+    for sub in discovered_subs:
+        try:
+            from backend.scope_policy import check as _scope_check
+            _verdict = _scope_check(clean_proj, sub, "scope_recon")
+            _in_scope = bool(_verdict.get("allowed"))
+        except Exception:
+            _in_scope = False
+        if _in_scope:
+            in_scope_subs.append(sub)
+        else:
+            skipped_out_of_scope.append(sub)
+
     resolved_records = []
     alive_assets = []
     takeover_alerts = []
 
     db = SessionLocal()
     try:
-        for sub in discovered_subs:
+        for sub in in_scope_subs:
             dns_res = resolve_domain_dns(sub)
             resolved_records.append(dns_res)
 
@@ -312,9 +327,13 @@ def auto_ingest_scope_targets(
                         f"Provider: {takeover_result['provider']}"
                     )
 
-                    existing = db.query(Finding).filter(Finding.title == title).first()
+                    existing = db.query(Finding).filter(
+                        Finding.project == clean_proj,
+                        Finding.title == title,
+                    ).first()
                     if not existing:
                         finding = Finding(
+                            project=clean_proj,
                             title=title,
                             severity=takeover_result["severity"],
                             category="Subdomain Takeover",
@@ -330,6 +349,8 @@ def auto_ingest_scope_targets(
             "root_domain": clean_d,
             "project": clean_proj,
             "total_subdomains_discovered": len(discovered_subs),
+            "skipped_out_of_scope": skipped_out_of_scope,
+            "skipped_out_of_scope_count": len(skipped_out_of_scope),
             "alive_assets_count": len(alive_assets),
             "alive_assets": alive_assets,
             "takeover_alerts_count": len(takeover_alerts),

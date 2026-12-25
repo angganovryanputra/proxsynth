@@ -92,6 +92,7 @@ async def audit_file_upload_engine(
     target_project = (project or "default").strip().lower()
     target_url = url_or_log_id.strip()
     headers = {"User-Agent": "Proxsynth-Upload-Auditor/1.0"}
+    log_project = ""
 
     # Resolve if log_id was provided
     if target_url.isdigit():
@@ -101,6 +102,7 @@ async def audit_file_upload_engine(
             log_obj = db.query(HttpLog).filter(HttpLog.id == log_id).first()
             if log_obj:
                 target_url = log_obj.url
+                log_project = (getattr(log_obj, "project", "") or "").strip().lower()
                 try:
                     stored_hdrs = json.loads(log_obj.request_headers) if log_obj.request_headers else {}
                     for k, v in stored_hdrs.items():
@@ -113,6 +115,45 @@ async def audit_file_upload_engine(
 
     if not target_url.startswith(("http://", "https://")):
         target_url = "http://" + target_url
+
+    # Fail-closed unified scope gate BEFORE custom-header injection / any outbound request.
+    scope_projects = [target_project]
+    if log_project and log_project not in scope_projects:
+        scope_projects.append(log_project)
+    _scope_ok, _scope_reason = True, None
+    for _scope_project in scope_projects:
+        try:
+            from backend.scope_policy import check_outbound_scope
+            _scope_ok, _scope_reason = await check_outbound_scope(_scope_project, target_url)
+        except Exception as _scope_ex:
+            _scope_ok, _scope_reason = False, f"OUT_OF_SCOPE: scope evaluation error: {_scope_ex}"
+        if not _scope_ok:
+            break
+    if not _scope_ok:
+        return {
+            "status": "OUT_OF_SCOPE",
+            "blocked": True,
+            "code": "OUT_OF_SCOPE",
+            "reason": _scope_reason,
+            "error": _scope_reason,
+            "message": f"Blocked by Proxynth Scope Guard: {_scope_reason}",
+            "target_url": target_url,
+            "field_name": field_name,
+            "project": target_project,
+            "allow_exploit": allow_exploit,
+            "guardrail_status": "OUT_OF_SCOPE",
+            "tests_executed": [],
+            "vulnerabilities": [],
+            "findings_count": 0,
+            "verdict": "BLOCKED",
+        }
+
+    # Same-context upload probe: rehydrate redacted auth headers / inject missing project headers.
+    try:
+        from backend.custom_headers import apply_custom_headers
+        headers = apply_custom_headers(dict(headers or {}), target_project, target_url)
+    except Exception:
+        headers = {k: v for k, v in dict(headers or {}).items() if v != "***"}
 
     parsed = urllib.parse.urlparse(target_url)
     hostname = parsed.netloc

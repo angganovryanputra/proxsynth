@@ -833,6 +833,11 @@ async def _execute_campaign_pipeline(
                             orig_log = db.query(HttpLog).filter(HttpLog.id == m_id).first()
                             if orig_log and is_candidate_for_bola(orig_log.url, orig_log.method, orig_log.request_body):
                                 req_hdrs = json.loads(orig_log.request_headers) if orig_log.request_headers else {}
+                                try:
+                                    from backend.custom_headers import sanitize_headers
+                                    req_hdrs = sanitize_headers(dict(req_hdrs or {}), rehydrate=False)
+                                except Exception:
+                                    req_hdrs = {k: v for k, v in dict(req_hdrs or {}).items() if v != "***"}
                                 b_res = await execute_bola_shadow_replay(
                                     log_id=orig_log.id,
                                     project=project,

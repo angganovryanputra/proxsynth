@@ -57,12 +57,48 @@ async def audit_numeric_business_logic(
         req_body = log.request_body or ""
         parsed = urllib.parse.urlparse(url)
 
+        # Fail-closed unified scope gate BEFORE custom-header injection / any outbound request.
+        # Enforce both the explicit project and the source log's project if they differ.
+        scope_projects = [clean_project]
+        _log_proj = (getattr(log, "project", "") or "").strip().lower()
+        if _log_proj and _log_proj not in scope_projects:
+            scope_projects.append(_log_proj)
+        _scope_ok, _scope_reason = True, None
+        for _sp in scope_projects:
+            try:
+                from backend.scope_policy import check_outbound_scope
+                _scope_ok, _scope_reason = await check_outbound_scope(_sp, url)
+            except Exception as _scope_ex:
+                _scope_ok, _scope_reason = False, f"OUT_OF_SCOPE: scope evaluation error: {_scope_ex}"
+            if not _scope_ok:
+                break
+        if not _scope_ok:
+            return {
+                "status": "OUT_OF_SCOPE",
+                "blocked": True,
+                "code": "OUT_OF_SCOPE",
+                "reason": _scope_reason,
+                "error": _scope_reason,
+                "message": f"Blocked by Proxynth Scope Guard: {_scope_reason}",
+                "log_id": log_id,
+                "url": url,
+                "params_tested": 0,
+                "tests_executed": 0,
+                "findings_detected": 0,
+                "findings": [],
+            }
+
         req_headers = {}
         if log.request_headers:
             try:
                 req_headers = json.loads(log.request_headers)
             except Exception:
                 pass
+        try:
+            from backend.custom_headers import apply_custom_headers
+            req_headers = apply_custom_headers(dict(req_headers or {}), clean_project, url)
+        except Exception:
+            req_headers = {k: v for k, v in dict(req_headers or {}).items() if v != "***"}
 
         upstream_p = _get_upstream_proxy(clean_project)
         proxy_kwargs = {"proxy": upstream_p} if upstream_p else {"proxy": None, "trust_env": False}
@@ -125,6 +161,18 @@ async def audit_numeric_business_logic(
 
                 probe_headers = dict(req_headers)
                 probe_headers, _ = apply_rotating_user_agent(probe_headers)
+
+                # Scope-check every mutated request target before it can be sent.
+                _probe_ok = True
+                for _sp in scope_projects:
+                    try:
+                        _probe_ok, _ = await check_outbound_scope(_sp, test_url)
+                    except Exception:
+                        _probe_ok = False
+                    if not _probe_ok:
+                        break
+                if not _probe_ok:
+                    continue
 
                 try:
                     async with httpx.AsyncClient(verify=False, follow_redirects=False, timeout=httpx.Timeout(3.0, connect=0.8), **proxy_kwargs) as client:

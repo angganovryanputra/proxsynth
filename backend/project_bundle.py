@@ -125,9 +125,9 @@ def import_bundle(bundle: Any, project_override: Optional[str] = None, db=None, 
                 sc_row = EngagementScope(project=proj)
                 db.add(sc_row)
             for k in ("allowed_cidrs", "denied_cidrs", "allowed_ports", "allowed_domains",
-                      "allowed_sid_prefixes", "allowed_packages", "allowed_package_cert_hashes",
-                      "allowed_firmware_hashes", "allowed_ot_endpoints", "ot_register_ranges",
-                      "device_serials"):
+                      "denied_domains", "allowed_sid_prefixes", "allowed_packages",
+                      "allowed_package_cert_hashes", "allowed_firmware_hashes",
+                      "allowed_ot_endpoints", "ot_register_ranges", "device_serials"):
                 if k in sc:
                     val = sc.get(k)
                     if not isinstance(val, list):

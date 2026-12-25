@@ -1246,6 +1246,8 @@
                           'bg-slate-800 text-slate-300': !['GET','POST','PUT','PATCH','DELETE'].includes(selectedLogDetail.method)
                         }"
                         x-text="selectedLogDetail.method"></span>
+                      <span x-show="selectedLogDetail.http_version === 'HTTP/2'" class="px-1 py-0.5 rounded text-[9px] font-bold shrink-0 bg-indigo-950/70 border border-indigo-800/60 text-indigo-300">HTTP/2</span>
+                      <span x-show="selectedLogDetail.grpc_detected" class="px-1 py-0.5 rounded text-[9px] font-bold shrink-0 bg-purple-950 border border-purple-800 text-purple-300">gRPC</span>
                       <span class="text-slate-200 font-mono truncate select-text" :title="selectedLogDetail.url" x-text="selectedLogDetail.url"></span>
                     </div>
                     <div class="flex items-center space-x-1 shrink-0 ml-2">
@@ -1848,7 +1850,7 @@
 
               <!-- Method & URL -->
               <div class="flex space-x-2">
-                <select x-model="activeInterceptItem.method"
+                <select x-model="activeInterceptItem.method" @change="interceptEdited = true"
                   class="ds-bg-void border ds-border-line rounded px-3 py-1.5 text-sky-400 font-bold focus:outline-none">
                   <option value="GET">GET</option>
                   <option value="POST">POST</option>
@@ -1856,7 +1858,7 @@
                   <option value="DELETE">DELETE</option>
                   <option value="PATCH">PATCH</option>
                 </select>
-                <input type="text" x-model="activeInterceptItem.url"
+                <input type="text" x-model="activeInterceptItem.url" @input="interceptEdited = true"
                   class="flex-1 ds-bg-void border ds-border-line rounded px-3 py-1.5 text-slate-100 focus:outline-none focus:border-rose-500 font-mono">
               </div>
 
@@ -1897,7 +1899,7 @@
                     </label>
                     <span class="text-[10px] text-slate-500" x-text="(interceptRawHeaders ? interceptRawHeaders.split('\n').filter(Boolean).length : 0) + ' headers'"></span>
                   </div>
-                  <textarea x-model="interceptRawHeaders"
+                  <textarea x-model="interceptRawHeaders" @input="interceptEdited = true"
                     placeholder="Host: target.com&#10;Authorization: Bearer token&#10;X-Forwarded-For: 127.0.0.1"
                     class="flex-1 ds-bg-void border ds-border-line rounded p-2.5 text-slate-100 font-mono text-xs focus:outline-none focus:border-rose-500 resize-none leading-relaxed"></textarea>
                 </div>
@@ -1919,14 +1921,14 @@
                             'bg-slate-800 text-slate-400': !['JSON', 'HTML', 'XML', 'FORM'].includes(detectContentType(activeInterceptItem.body))
                           }" x-text="detectContentType(activeInterceptItem.body)"></span>
                     </div>
-                    <button @click="activeInterceptItem.body = beautifyText(activeInterceptItem.body)"
+                    <button @click="activeInterceptItem.body = beautifyText(activeInterceptItem.body); interceptEdited = true"
                       class="px-2 py-0.5 rounded bg-emerald-950/80 hover:bg-emerald-900 text-emerald-300 border border-emerald-700/60 transition flex items-center font-bold text-[10px]"
                       title="Beautify paused request body">
                       <i data-lucide="sparkles" class="w-2.5 h-2.5 mr-1 text-emerald-400"></i>
                       <span>✨ Beautify Body</span>
                     </button>
                   </div>
-                  <textarea x-model="activeInterceptItem.body"
+                  <textarea x-model="activeInterceptItem.body" @input="interceptEdited = true"
                     class="flex-1 ds-bg-void border ds-border-line rounded p-2.5 text-slate-100 font-mono text-xs focus:outline-none focus:border-rose-500 resize-none leading-relaxed"></textarea>
                 </div>
               </div>
@@ -2635,6 +2637,8 @@
     <template x-if="currentAppTab === 'scope'">
 <div class="flex-1 p-6 overflow-y-auto ds-bg-void">
       <div id="scopeAllProjectBanner" class="max-w-3xl mx-auto"></div>
+      <!-- Bug Bounty Custom Headers: /headers customHeaders -->
+      <div id="scopeBountyMount"></div>
       <div class="max-w-3xl mx-auto ds-card p-6 space-y-6 font-mono text-xs">
         <div class="border-b ds-border-line pb-4 flex items-center justify-between">
           <div>
@@ -2762,6 +2766,69 @@
             systems (e.g. `logout`, `delete.*user`, `payment`, `stripe`).</p>
           <textarea x-model="scopeForm.blockedRaw" rows="3"
             class="w-full ds-bg-void border ds-border-line rounded p-3 text-slate-100 focus:outline-none focus:border-rose-500 font-mono"></textarea>
+        </div>
+
+        <!-- Strict Engagement Scope (Fail-Closed) -->
+        <div class="p-4 ds-bg-void border ds-border-line rounded-xl space-y-3">
+          <div class="flex items-center justify-between gap-3">
+            <div>
+              <h3 class="text-xs font-bold text-emerald-300">Strict Engagement Scope (Fail-Closed)</h3>
+              <p class="text-slate-500 text-[11px]">Unified policy enforced on proxy, repeater, MCP traffic, recon and autonomous probes.</p>
+            </div>
+            <button type="button" @click="engagementScopeForm.strict_mode = !engagementScopeForm.strict_mode; engagementScopeForm.default_policy = engagementScopeForm.strict_mode ? 'deny' : 'allow'"
+              :class="engagementScopeForm.strict_mode ? 'bg-emerald-600 text-white' : 'bg-slate-800 text-slate-400'"
+              class="px-3 py-1.5 rounded font-bold transition shrink-0">
+              <span x-text="engagementScopeForm.strict_mode ? 'STRICT' : 'PERMISSIVE'"></span>
+            </button>
+          </div>
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div class="space-y-1">
+              <label class="block font-bold text-sky-400">Allowed Domains (one per line, supports *.example.com):</label>
+              <textarea x-model="engagementScopeForm.allowed_domains" rows="2"
+                class="w-full ds-bg-void border ds-border-line rounded p-2 text-slate-100 focus:outline-none focus:border-sky-500 font-mono text-[11px]"></textarea>
+            </div>
+            <div class="space-y-1">
+              <label class="block font-bold text-rose-400">Denied Domains (always win):</label>
+              <textarea x-model="engagementScopeForm.denied_domains" rows="2"
+                class="w-full ds-bg-void border ds-border-line rounded p-2 text-slate-100 focus:outline-none focus:border-rose-500 font-mono text-[11px]"></textarea>
+            </div>
+            <div class="space-y-1">
+              <label class="block font-bold text-sky-400">Allowed CIDRs:</label>
+              <textarea x-model="engagementScopeForm.allowed_cidrs" rows="2"
+                class="w-full ds-bg-void border ds-border-line rounded p-2 text-slate-100 focus:outline-none focus:border-sky-500 font-mono text-[11px]"></textarea>
+            </div>
+            <div class="space-y-1">
+              <label class="block font-bold text-rose-400">Denied CIDRs:</label>
+              <textarea x-model="engagementScopeForm.denied_cidrs" rows="2"
+                class="w-full ds-bg-void border ds-border-line rounded p-2 text-slate-100 focus:outline-none focus:border-rose-500 font-mono text-[11px]"></textarea>
+            </div>
+            <div class="space-y-1">
+              <label class="block font-bold text-amber-400">Allowed Ports (comma-separated):</label>
+              <input type="text" x-model="engagementScopeForm.allowed_ports" placeholder="80,443,8443"
+                class="w-full ds-bg-void border ds-border-line rounded p-2 text-slate-100 focus:outline-none focus:border-amber-500 font-mono text-[11px]">
+            </div>
+            <div class="space-y-1">
+              <label class="block font-bold text-amber-400">OT Write Policy:</label>
+              <select x-model="engagementScopeForm.ot_write_policy"
+                class="w-full ds-bg-void border ds-border-line rounded p-2 text-slate-100 focus:outline-none focus:border-amber-500 font-mono text-[11px]">
+                <option value="read_only">read_only</option>
+                <option value="allowlist">allowlist</option>
+              </select>
+            </div>
+            <div class="space-y-1">
+              <label class="block font-bold text-purple-400">Allowed OT Endpoints (host:port per line):</label>
+              <textarea x-model="engagementScopeForm.allowed_ot_endpoints" rows="2"
+                class="w-full ds-bg-void border ds-border-line rounded p-2 text-slate-100 focus:outline-none focus:border-purple-500 font-mono text-[11px]"></textarea>
+            </div>
+            <div class="space-y-1">
+              <label class="block font-bold text-slate-300">Default Policy:</label>
+              <select x-model="engagementScopeForm.default_policy" @change="engagementScopeForm.strict_mode = engagementScopeForm.default_policy === 'deny'"
+                class="w-full ds-bg-void border ds-border-line rounded p-2 text-slate-100 focus:outline-none focus:border-emerald-500 font-mono text-[11px]">
+                <option value="allow">allow</option>
+                <option value="deny">deny</option>
+              </select>
+            </div>
+          </div>
         </div>
 
         <!-- REAL-TIME INTERACTIVE SCOPE & DANGEROUS ROUTE TESTER SANDBOX -->
@@ -7747,6 +7814,7 @@
           activeInterceptItem: null,
           interceptActiveSubTab: 'split', // 'split' | 'headers' | 'body'
           interceptRawHeaders: '',
+          interceptEdited: false,
 
           // Repeater Resizable Splitter & Follow Redirects
           repeaterSplitRatio: 50,
@@ -7882,6 +7950,17 @@
             verify_ssl: false,
             delay_ms: 0,
             upstream_proxy: ''
+          },
+          engagementScopeForm: {
+            strict_mode: false,
+            default_policy: 'allow',
+            allowed_domains: '',
+            denied_domains: '',
+            allowed_cidrs: '',
+            denied_cidrs: '',
+            allowed_ports: '',
+            allowed_ot_endpoints: '',
+            ot_write_policy: 'read_only'
           },
           keepaliveRunning: true,
 
@@ -9272,7 +9351,7 @@
                 this.interceptEnabled = data.enabled;
                 this.interceptPending = data.pending || [];
                 if (this.interceptPending.length > 0 && !this.activeInterceptItem) {
-                  this.activeInterceptItem = this.interceptPending[0];
+                  this.selectInterceptItem(this.interceptPending[0]);
                 }
               }
             } catch (e) { }
@@ -9295,6 +9374,7 @@
 
           selectInterceptItem(item) {
             this.activeInterceptItem = item;
+            this.interceptEdited = false;
             if (!item) {
               this.interceptRawHeaders = '';
               return;
@@ -9312,7 +9392,11 @@
 
           async resolveIntercept(interceptId, action) {
             try {
-              if (this.activeInterceptItem && this.interceptRawHeaders) {
+              const payload = { action: action };
+              const active = this.activeInterceptItem;
+              const sameItem = active && String(active.id) === String(interceptId);
+              if (action !== 'drop' && this.interceptEdited && sameItem) {
+                const modified = Object.assign({}, active);
                 const parsed = {};
                 this.interceptRawHeaders.split('\n').forEach(line => {
                   const colonIdx = line.indexOf(':');
@@ -9322,18 +9406,18 @@
                     if (k) parsed[k] = v;
                   }
                 });
-                this.activeInterceptItem.headers = parsed;
+                modified.headers = parsed;
+                modified.headers_full = true;
+                payload.modified_data = modified;
               }
               await fetch(`/api/intercept/${interceptId}/action`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                  action: action,
-                  modified_data: this.activeInterceptItem
-                })
+                body: JSON.stringify(payload)
               });
               this.activeInterceptItem = null;
               this.interceptRawHeaders = '';
+              this.interceptEdited = false;
               await this.fetchInterceptStatus();
             } catch (e) { }
           },
@@ -9930,6 +10014,59 @@
                 this.scopeForm.delay_ms = data.delay_ms || 0;
                 this.scopeForm.upstream_proxy = data.upstream_proxy || '';
               }
+              await this.fetchEngagementScope(p);
+            } catch (e) { }
+          },
+
+          async fetchEngagementScope(project) {
+            try {
+              const res = await fetch(`/api/projects/${encodeURIComponent(project || this.selectedProject || 'default')}/engagement-scope`);
+              if (res.ok) {
+                const data = await res.json();
+                const s = (data && data.scope) || {};
+                const f = this.engagementScopeForm;
+                f.strict_mode = Boolean(s.strict_mode);
+                f.default_policy = s.default_policy || (f.strict_mode ? 'deny' : 'allow');
+                f.allowed_domains = (s.allowed_domains || []).join('\n');
+                f.denied_domains = (s.denied_domains || []).join('\n');
+                f.allowed_cidrs = (s.allowed_cidrs || []).join('\n');
+                f.denied_cidrs = (s.denied_cidrs || []).join('\n');
+                f.allowed_ports = (s.allowed_ports || []).join(',');
+                f.allowed_ot_endpoints = (s.allowed_ot_endpoints || []).join('\n');
+                f.ot_write_policy = s.ot_write_policy || 'read_only';
+              }
+            } catch (e) { }
+          },
+
+          async saveEngagementScopeConfig(project) {
+            let p = project || this.selectedProject;
+            if (p === 'ALL' || !p) {
+              p = this.resolveConcreteProject("Select target project to update strict engagement scope:");
+              if (!p) return;
+            }
+            const lines = v => (v || '').split(/[\n,]+/).map(s => s.trim()).filter(Boolean);
+            const f = this.engagementScopeForm;
+            const strict = Boolean(f.strict_mode);
+            const ports = lines(f.allowed_ports).map(v => parseInt(v, 10)).filter(v => !isNaN(v));
+            try {
+              const res = await fetch(`/api/projects/${encodeURIComponent(p)}/engagement-scope`, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  strict_mode: strict,
+                  default_policy: strict ? 'deny' : 'allow',
+                  allowed_domains: lines(f.allowed_domains),
+                  denied_domains: lines(f.denied_domains),
+                  allowed_cidrs: lines(f.allowed_cidrs),
+                  denied_cidrs: lines(f.denied_cidrs),
+                  allowed_ports: ports,
+                  allowed_ot_endpoints: lines(f.allowed_ot_endpoints),
+                  ot_write_policy: f.ot_write_policy || 'read_only'
+                })
+              });
+              if (res.ok) {
+                this.showToast({ title: 'Strict Scope Saved', message: `EngagementScope updated for project '${p}'!` });
+              }
             } catch (e) { }
           },
 
@@ -9958,6 +10095,7 @@
               });
               if (res.ok) {
                 this.showToast({ title: 'Configuration Saved', message: `Guardrails & proxy settings updated for project '${p}'!` });
+                await this.saveEngagementScopeConfig(p);
               }
             } catch (e) { }
           },
@@ -12374,6 +12512,7 @@
     <script src="/static/js/views/fuzzer.js?v=1.0.0"></script>
     <script src="/static/js/views/campaigns.js?v=1.0.0"></script>
     <script src="/static/js/views/scope.js?v=1.0.0"></script>
+    <script src="/static/js/bounty_ui.js?v=1.0.0"></script>
     <script src="/static/js/views/audit.js?v=1.0.0"></script>
     <script src="/static/js/views/settings.js?v=1.0.0"></script>
     <script src="/static/js/modals/wizard.js?v=1.0.0"></script>

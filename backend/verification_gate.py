@@ -49,7 +49,15 @@ def _parse_request_headers(log: Optional[HttpLog]) -> Dict[str, str]:
         return {}
     data = _safe_json(log.request_headers, {})
     if isinstance(data, dict):
-        return {str(k): str(v) for k, v in data.items()}
+        hdrs = {str(k): str(v) for k, v in data.items()}
+        try:
+            from backend.custom_headers import apply_custom_headers
+            proj = getattr(log, "project", "") or "default"
+            url = getattr(log, "url", "") or ""
+            hdrs = {str(k): str(v) for k, v in apply_custom_headers(hdrs, proj, url).items()}
+        except Exception:
+            pass
+        return hdrs
     return {}
 
 

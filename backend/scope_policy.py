@@ -12,22 +12,62 @@ from __future__ import annotations
 import ipaddress
 import json
 import urllib.parse
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from backend.database import SessionLocal, EngagementScope
 
 _FIELDS = (
-    "allowed_cidrs", "denied_cidrs", "allowed_ports", "allowed_domains",
+    "allowed_cidrs", "denied_cidrs", "allowed_ports", "allowed_domains", "denied_domains",
     "allowed_sid_prefixes", "allowed_packages", "allowed_package_cert_hashes",
     "allowed_firmware_hashes", "allowed_ot_endpoints", "ot_register_ranges",
     "device_serials",
 )
 _BOOL_FIELDS = ("strict_mode",)
+_DOMAIN_FIELDS = ("allowed_domains", "denied_domains")
 
 
 def _norm(project: Optional[str]) -> str:
     p = (project or "default").strip().lower()
     return p if p and p not in ("all", "*", "any", "global") else "default"
+
+
+def _norm_domain_token(value: Any) -> str:
+    """Normalize a domain token: lowercase, no scheme/port/path, no leading wildcard/dot.
+
+    ``*.example.com`` / ``.example.com`` / ``https://example.com:8443/x`` all normalize to
+    ``example.com`` and match the apex plus every subdomain via suffix logic. A bare ``*``
+    is preserved as the wildcard token.
+    """
+    t = str(value or "").strip().lower()
+    if not t:
+        return ""
+    if t == "*":
+        return "*"
+    if "://" in t:
+        try:
+            t = urllib.parse.urlparse(t).hostname or ""
+        except Exception:
+            return ""
+    else:
+        t = t.split("/")[0].split("?")[0].split("#")[0].strip()
+        if t.startswith("["):
+            end = t.find("]")
+            t = t[1:end] if end != -1 else t
+        elif t.count(":") == 1:
+            t = t.split(":", 1)[0]
+    t = t.strip().lstrip(".").rstrip(".")
+    if t.startswith("*."):
+        t = t[2:].lstrip(".")
+    return t.strip()
+
+
+def _norm_domain_list(values: Any) -> List[str]:
+    out: List[str] = []
+    for item in _to_list(values):
+        tok = _norm_domain_token(item)
+        if tok and tok not in out:
+            out.append(tok)
+    return out
 
 
 def load_scope(project: str) -> Dict[str, Any]:
@@ -39,7 +79,7 @@ def load_scope(project: str) -> Dict[str, Any]:
             out = {
                 "project": proj,
                 "allowed_cidrs": [], "denied_cidrs": [], "allowed_ports": [],
-                "allowed_domains": [], "allowed_sid_prefixes": [], "allowed_packages": [],
+                "allowed_domains": [], "denied_domains": [], "allowed_sid_prefixes": [], "allowed_packages": [],
                 "allowed_package_cert_hashes": [], "allowed_firmware_hashes": [],
                 "allowed_ot_endpoints": [], "ot_write_policy": "read_only",
                 "ot_register_ranges": [], "device_serials": [],
@@ -56,6 +96,8 @@ def load_scope(project: str) -> Dict[str, Any]:
                 pass
             return out
         out = row.to_dict()
+        out["allowed_domains"] = _norm_domain_list(out.get("allowed_domains"))
+        out["denied_domains"] = _norm_domain_list(out.get("denied_domains"))
         try:
             from backend.database import Project
             prow = db.query(Project).filter(Project.name == proj).first()
@@ -94,7 +136,10 @@ def upsert_scope(project: str, **fields) -> Dict[str, Any]:
             db.add(row)
         for key, val in fields.items():
             if key in _FIELDS:
-                setattr(row, key, json.dumps(_to_list(val)))
+                if key in _DOMAIN_FIELDS:
+                    setattr(row, key, json.dumps(_norm_domain_list(val)))
+                else:
+                    setattr(row, key, json.dumps(_to_list(val)))
             elif key in _BOOL_FIELDS:
                 setattr(row, key, bool(val))
                 if key == "strict_mode":
@@ -120,10 +165,75 @@ def _host_of(target: str) -> str:
     t = (target or "").strip()
     if "://" in t:
         try:
-            return (urllib.parse.urlparse(t).hostname or "").lower()
+            return (urllib.parse.urlparse(t).hostname or "").lower().rstrip(".")
         except Exception:
             return ""
-    return t.split("/")[0].split(":")[0].lower()
+    return t.split("/")[0].split(":")[0].lower().rstrip(".")
+
+
+def _valid_port(value: Any) -> Optional[int]:
+    try:
+        p = int(value)
+    except Exception:
+        return None
+    return p if 1 <= p <= 65535 else None
+
+
+def _parse_port(target: str) -> Tuple[Optional[int], bool]:
+    """Returns (port, invalid_explicit_port).
+
+    Derives ports from http/https URLs or host:port targets; bare hostnames return
+    (None, False). A malformed or out-of-range explicit port returns (None, True) so
+    callers fail closed instead of silently skipping port allowlists.
+    """
+    t = (target or "").strip()
+    if not t:
+        return None, False
+    if "://" in t:
+        try:
+            parsed = urllib.parse.urlparse(t)
+        except Exception:
+            return None, t.lower().startswith(("http://", "https://"))
+        scheme = (parsed.scheme or "").lower()
+        if scheme not in ("http", "https"):
+            return None, False
+        netloc = parsed.netloc or ""
+        if netloc.endswith(":"):
+            # Explicit empty port (e.g. https://host:/) is malformed.
+            return None, True
+        try:
+            raw_port = parsed.port
+        except Exception:
+            return None, True
+        if raw_port is None:
+            return (443 if scheme == "https" else 80), False
+        p = _valid_port(raw_port)
+        return (p, False) if p is not None else (None, True)
+    if "/" in t or "\\" in t:
+        # Filesystem paths (Windows drive letters / directories) are not host:port targets.
+        return None, False
+    if t.startswith("["):
+        end = t.find("]")
+        if end != -1 and len(t) > end + 1 and t[end + 1] == ":":
+            part = t[end + 2:].strip()
+            if not part.isdigit():
+                return None, True
+            p = _valid_port(part)
+            return (p, False) if p is not None else (None, True)
+        return None, False
+    if t.count(":") == 1:
+        hostpart, portpart = t.rsplit(":", 1)
+        if hostpart:
+            if not portpart.isdigit():
+                return None, True
+            p = _valid_port(portpart)
+            return (p, False) if p is not None else (None, True)
+    return None, False
+
+
+def _port_of(target: str) -> Optional[int]:
+    """Backward-compatible port helper; invalid explicit ports return None."""
+    return _parse_port(target)[0]
 
 
 def _ip_in(ip_str: str, cidrs: Iterable[str]) -> bool:
@@ -171,12 +281,30 @@ def check(
             cidr_net = ipaddress.ip_network(raw_target.split()[0], strict=False)
         except Exception:
             cidr_net = None
-    host = (domain or _host_of(raw_target) or "").lower()
+    host = (domain or _host_of(raw_target) or "").strip().lower().rstrip(".")
     act = (action or "").lower()
+    invalid_port = False
+    if port is not None:
+        eff_port = _valid_port(port)
+        if eff_port is None:
+            eff_port = port
+            invalid_port = True
+    else:
+        eff_port, invalid_port = _parse_port(raw_target)
+
+    # 0. Denied domains always win (before strict mode / allowlists)
+    denied_domains = _norm_domain_list(scope.get("denied_domains"))
+    if host and denied_domains:
+        if "*" in denied_domains or any(host == d or host.endswith("." + d) for d in denied_domains):
+            return {"allowed": False, "reason": "OUT_OF_SCOPE: denied_domain", "project": proj}
 
     # 1. Denied CIDRs always win
     if host and _looks_like_ip(host) and _ip_in(host, scope.get("denied_cidrs") or []):
         return {"allowed": False, "reason": "OUT_OF_SCOPE: denied_cidr", "project": proj}
+
+    # 1a. Malformed / out-of-range explicit ports fail closed.
+    if invalid_port:
+        return {"allowed": False, "reason": "OUT_OF_SCOPE: invalid_port", "project": proj}
 
     # 1b. Strict / fail-closed mode: empty allowlists deny non-loopback targets.
     strict = bool(scope.get("strict_mode")) or str(scope.get("default_policy") or "allow").lower() == "deny"
@@ -226,8 +354,8 @@ def check(
         if policy != "allowlist":
             return {"allowed": False, "reason": "OUT_OF_SCOPE: ot_write_policy_read_only", "project": proj}
         allowed_eps = scope.get("allowed_ot_endpoints") or []
-        if allowed_eps and host and port is not None:
-            if not any(str(e).lower() in (f"{host}:{port}".lower(), f"{host}".lower()) for e in allowed_eps):
+        if allowed_eps and host and eff_port is not None:
+            if not any(str(e).lower() in (f"{host}:{eff_port}".lower(), f"{host}".lower()) for e in allowed_eps):
                 return {"allowed": False, "reason": "OUT_OF_SCOPE: ot_endpoint_not_allowlisted", "project": proj}
         return {"allowed": True, "reason": "OK", "project": proj}
 
@@ -236,7 +364,7 @@ def check(
         allowed_eps = scope.get("allowed_ot_endpoints") or []
         if allowed_eps and host:
             ok = any(
-                str(e).lower() in (f"{host}:{port}".lower() if port is not None else "", host.lower())
+                str(e).lower() in (f"{host}:{eff_port}".lower() if eff_port is not None else "", host.lower())
                 for e in allowed_eps
             )
             if not ok:
@@ -267,13 +395,14 @@ def check(
         if allowed_nets and not any(cidr_net.subnet_of(n) for n in allowed_nets):
             return {"allowed": False, "reason": "OUT_OF_SCOPE: cidr_not_allowlisted", "project": proj}
         cidr_allowed_ports = [int(p) for p in (scope.get("allowed_ports") or []) if str(p).isdigit()]
-        if cidr_allowed_ports and port is not None and int(port) not in cidr_allowed_ports:
+        if cidr_allowed_ports and eff_port is not None and int(eff_port) not in cidr_allowed_ports:
             return {"allowed": False, "reason": "OUT_OF_SCOPE: port_not_allowlisted", "project": proj}
         return {"allowed": True, "reason": "OK", "project": proj}
 
     # 6. Host-based checks (network/AD/web)
     allowed_cidrs = scope.get("allowed_cidrs") or []
-    allowed_domains = [str(d).lower() for d in (scope.get("allowed_domains") or [])]
+    allowed_domains = _norm_domain_list(scope.get("allowed_domains"))
+    allow_all_domains = "*" in allowed_domains
     allowed_ports = [int(p) for p in (scope.get("allowed_ports") or []) if str(p).isdigit()]
 
     if allowed_cidrs or allowed_domains:
@@ -281,16 +410,18 @@ def check(
             if _looks_like_ip(host):
                 if allowed_cidrs and not _ip_in(host, allowed_cidrs):
                     return {"allowed": False, "reason": "OUT_OF_SCOPE: cidr_not_allowlisted", "project": proj}
-                if not allowed_cidrs and allowed_domains:
+                if not allowed_cidrs and allowed_domains and not allow_all_domains:
                     return {"allowed": False, "reason": "OUT_OF_SCOPE: ip_not_allowed_when_only_domains_allowlisted", "project": proj}
             else:
                 if allowed_domains:
-                    if not any(host == d or host.endswith("." + d) for d in allowed_domains):
+                    if not allow_all_domains and not any(
+                        host == d or host.endswith("." + d) for d in allowed_domains if d != "*"
+                    ):
                         return {"allowed": False, "reason": "OUT_OF_SCOPE: domain_not_allowlisted", "project": proj}
                 elif allowed_cidrs:
                     return {"allowed": False, "reason": "OUT_OF_SCOPE: hostname_not_allowed_when_only_cidrs_allowlisted", "project": proj}
 
-    if allowed_ports and port is not None and int(port) not in allowed_ports:
+    if allowed_ports and eff_port is not None and int(eff_port) not in allowed_ports:
         return {"allowed": False, "reason": "OUT_OF_SCOPE: port_not_allowlisted", "project": proj}
 
     return {"allowed": True, "reason": "OK", "project": proj}
@@ -338,3 +469,39 @@ def assert_allowed(project, target="", action="", **kwargs) -> Dict[str, Any]:
     if not res.get("allowed"):
         raise PermissionError(res.get("reason") or "OUT_OF_SCOPE")
     return res
+
+
+def _normalize_out_of_scope_reason(reason: Any) -> str:
+    text = str(reason or "Blocked by EngagementScope policy.").strip()
+    if not text.upper().startswith("OUT_OF_SCOPE"):
+        text = f"OUT_OF_SCOPE: {text}"
+    return text
+
+
+async def check_outbound_scope(project: Optional[str], url: str, *, db=None):
+    """Fail-closed unified scope gate for engines/endpoints that issue outbound HTTP.
+
+    Delegates to ``intercept_manager.async_check_scope`` so the unified EngagementScope
+    policy AND legacy project guardrails (plus anti-self-loop protection) are enforced.
+    A broken evaluator fails closed. Returns ``(allowed, reason)`` with ``reason``
+    normalized to start with ``OUT_OF_SCOPE`` on denial.
+    """
+    from backend.database import SessionLocal
+    from backend.intercept_manager import async_check_scope
+
+    own_db = db is None
+    if own_db:
+        db = SessionLocal()
+    try:
+        allowed, reason = await async_check_scope(project or "default", url, db)
+        if not allowed:
+            return False, _normalize_out_of_scope_reason(reason)
+        return True, None
+    except Exception as ex:
+        return False, f"OUT_OF_SCOPE: scope evaluation error: {ex}"
+    finally:
+        if own_db:
+            try:
+                db.close()
+            except Exception:
+                pass

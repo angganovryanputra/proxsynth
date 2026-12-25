@@ -226,13 +226,19 @@ async def _get_outbound_client(proxy_cfg: str = "") -> httpx.AsyncClient:
     if _outbound_loop != current_loop:
         _outbound_clients.clear()
         _outbound_loop = current_loop
-    key = proxy_cfg.strip() if proxy_cfg else "direct"
     verify_ssl = os.getenv("PROXSYNTH_VERIFY_SSL", "false").lower() == "true"
+    try:
+        from backend.http2_support import http2_outbound_enabled
+        _http2 = bool(http2_outbound_enabled())
+    except Exception:
+        _http2 = False
+    key = f"{proxy_cfg.strip() if proxy_cfg else 'direct'}|http2={int(_http2)}"
     if key not in _outbound_clients or _outbound_clients[key].is_closed:
         kwargs = {
             "verify": verify_ssl,
             "follow_redirects": True,
             "timeout": 30.0,
+            "http2": _http2,
             "limits": httpx.Limits(max_keepalive_connections=30, max_connections=100, keepalive_expiry=60.0)
         }
         if proxy_cfg and proxy_cfg.strip():
@@ -253,6 +259,22 @@ async def _persist_and_stream_log(
     Dispatches log to running FastAPI dashboard via HTTP POST so it broadcasts over WebSockets.
     Falls back to direct SQLite database write if dashboard is offline.
     """
+    # Redact secret project custom header values before persisting/streaming.
+    try:
+        from backend.custom_headers import redact_headers, redact_secret_values
+        _proj = (log_payload.get("project") or DEFAULT_PROJECT).strip().lower()
+        log_payload = dict(log_payload)
+        _raw_hdrs = log_payload.get("request_headers")
+        if isinstance(_raw_hdrs, dict) and _raw_hdrs:
+            log_payload["request_headers"] = redact_headers(_proj, _raw_hdrs, log_payload.get("url"))
+        _raw_resp_hdrs = log_payload.get("response_headers")
+        if isinstance(_raw_resp_hdrs, dict) and _raw_resp_hdrs:
+            log_payload["response_headers"] = redact_headers(_proj, _raw_resp_hdrs, log_payload.get("url"))
+        if isinstance(log_payload.get("response_body"), str):
+            log_payload["response_body"] = redact_secret_values(_proj, log_payload["response_body"])
+    except Exception:
+        pass
+
     try:
         client = await _get_dashboard_client()
         resp = await client.post(f"{get_backend_url()}/api/logs", json=log_payload)
@@ -290,6 +312,9 @@ async def _persist_and_stream_log(
             response_headers=json.dumps(log_payload.get("response_headers", {})),
             response_body=(log_payload.get("response_body") or "")[:5242880],
             reasoning=log_payload.get("reasoning", "") or "",
+            http_version=log_payload.get("http_version", "HTTP/1.1") or "HTTP/1.1",
+            grpc_detected=bool(log_payload.get("grpc_detected", False)),
+            h2_upgrade_requested=bool(log_payload.get("h2_upgrade_requested", False)),
             flag_status="CLEAN"
         )
         effective_flag = flag_status

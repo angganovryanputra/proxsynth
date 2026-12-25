@@ -35,6 +35,7 @@ dependencies = [
     "requests>=2.31.0",
     "socksio>=1.0.0",
     "pyyaml>=6.0",
+    "h2>=4.1.0",
     "watchdog>=4.0.0",
 ]
 

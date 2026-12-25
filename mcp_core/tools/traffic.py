@@ -290,6 +290,13 @@ async def send_http_request(
         else:
             outbound_headers["Cookie"] = cookie_header
 
+    # Inject missing project custom headers (caller/session auth win).
+    try:
+        from backend.custom_headers import apply_custom_headers
+        outbound_headers = apply_custom_headers(outbound_headers, target_project, url)
+    except Exception:
+        pass
+
     # --------------------------------------------------------------------------
     # 4. REQUEST EXECUTION (With Upstream Proxy Chaining)
     # --------------------------------------------------------------------------
@@ -305,11 +312,15 @@ async def send_http_request(
     try:
         client = await _get_outbound_client(proxy_cfg)
         content_bytes = body.encode("utf-8") if body else None
-        response = await client.request(
-            method=method,
-            url=url,
+        from backend.custom_headers import request_with_safe_redirects
+        response = await request_with_safe_redirects(
+            client,
+            method,
+            url,
             headers=outbound_headers,
-            content=content_bytes
+            content=content_bytes,
+            project=target_project,
+            scope_checker=async_check_scope,
         )
         status_code = response.status_code
         res_headers = dict(response.headers)
@@ -323,11 +334,14 @@ async def send_http_request(
                     creds = get_active_credentials(target_project)
                     if creds and creds.get("headers"):
                         outbound_headers.update(creds["headers"])
-                        response = await client.request(
-                            method=method,
-                            url=url,
+                        response = await request_with_safe_redirects(
+                            client,
+                            method,
+                            url,
                             headers=outbound_headers,
-                            content=content_bytes
+                            content=content_bytes,
+                            project=target_project,
+                            scope_checker=async_check_scope,
                         )
                         status_code = response.status_code
                         res_headers = dict(response.headers)

@@ -119,6 +119,12 @@ class AccessControlOrchestrator:
             method = (ep.get("method") or "GET").upper().strip()
             body = ep.get("body") or ""
             headers = ep.get("headers") or {}
+            try:
+                from backend.custom_headers import sanitize_headers
+                # Drop redacted sentinels; identity-specific application happens at replay time.
+                headers = sanitize_headers(dict(headers or {}), rehydrate=False)
+            except Exception:
+                headers = {k: v for k, v in dict(headers or {}).items() if v != "***"}
 
             parsed = urllib.parse.urlparse(raw_url)
             path = parsed.path or "/"
@@ -327,6 +333,21 @@ class AccessControlOrchestrator:
             if h.lower() in ["cookie", "authorization", "x-access-token", "x-auth-token", "session-id"]:
                 del headers_u[h]
         headers_u, _ = apply_rotating_user_agent(headers_u, force_rotate=False)
+        try:
+            from backend.custom_headers import apply_custom_headers
+            # Primary baseline/session_a may apply project custom headers.
+            headers_a = apply_custom_headers(headers_a, self.project, target.url)
+        except Exception:
+            headers_a = {k: v for k, v in headers_a.items() if v != "***"}
+        try:
+            from backend.custom_headers import sanitize_headers
+            # Secondary (headers_b) and unauthenticated (headers_u) only drop sentinels
+            # and NEVER receive project custom Authorization/Cookie headers.
+            headers_b = sanitize_headers(headers_b, rehydrate=False)
+            headers_u = sanitize_headers(headers_u, rehydrate=False)
+        except Exception:
+            headers_b = {k: v for k, v in headers_b.items() if v != "***"}
+            headers_u = {k: v for k, v in headers_u.items() if v != "***"}
 
         async def _req(c: httpx.AsyncClient, h: Dict[str, str]) -> Dict[str, Any]:
             try:

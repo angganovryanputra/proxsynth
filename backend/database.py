@@ -1264,6 +1264,7 @@ class EngagementScope(Base):
     denied_cidrs = Column(Text, default="[]")
     allowed_ports = Column(Text, default="[]")
     allowed_domains = Column(Text, default="[]")
+    denied_domains = Column(Text, default="[]")
     allowed_sid_prefixes = Column(Text, default="[]")
     allowed_packages = Column(Text, default="[]")
     allowed_package_cert_hashes = Column(Text, default="[]")
@@ -1284,6 +1285,7 @@ class EngagementScope(Base):
             "denied_cidrs": _loads(self.denied_cidrs, []),
             "allowed_ports": _loads(self.allowed_ports, []),
             "allowed_domains": _loads(self.allowed_domains, []),
+            "denied_domains": _loads(self.denied_domains, []),
             "allowed_sid_prefixes": _loads(self.allowed_sid_prefixes, []),
             "allowed_packages": _loads(self.allowed_packages, []),
             "allowed_package_cert_hashes": _loads(self.allowed_package_cert_hashes, []),
@@ -1839,6 +1841,103 @@ class EngagementAuditLog(Base):
         }
 
 
+class ProjectHeader(Base):
+    """Per-project custom HTTP header injected into outbound requests (encrypted at rest)."""
+    __tablename__ = "project_headers"
+    __table_args__ = (
+        UniqueConstraint("project", "name", name="uq_project_headers_project_name"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    project = Column(String(100), index=True, nullable=False)
+    name = Column(String(128), nullable=False)
+    value_enc = Column(Text, default="")
+    match_patterns_json = Column(Text, default="[]")
+    is_secret = Column(Boolean, default=False)
+    enabled = Column(Boolean, default=True)
+    priority = Column(Integer, default=50)
+    created_at = Column(DateTime, default=datetime.now)
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
+
+    def to_dict(self, include_value: bool = False) -> dict:
+        try:
+            plaintext = decrypt_secret(self.value_enc or "")
+        except Exception:
+            plaintext = ""
+        has_value = bool(self.value_enc)
+        patterns = _loads(self.match_patterns_json, [])
+        if not isinstance(patterns, list):
+            patterns = []
+        is_secret = bool(self.is_secret)
+        if is_secret and not include_value:
+            value_preview = "***" if has_value else ""
+        else:
+            value_preview = plaintext
+        data = {
+            "id": self.id,
+            "project": self.project or "default",
+            "name": self.name,
+            "value_preview": value_preview,
+            "has_value": has_value,
+            "host_patterns": patterns,
+            "match_patterns": patterns,
+            "is_secret": is_secret,
+            "enabled": bool(self.enabled) if self.enabled is not None else True,
+            "priority": self.priority if self.priority is not None else 50,
+            "created_at": self.created_at.isoformat() if self.created_at else "",
+            "updated_at": self.updated_at.isoformat() if self.updated_at else "",
+        }
+        if include_value:
+            data["value"] = plaintext
+        return data
+
+
+class BountyProgram(Base):
+    """Imported bug bounty program scope (one row per project)."""
+    __tablename__ = "bounty_programs"
+    __table_args__ = (
+        Index("ix_bounty_programs_project", "project"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    project = Column(String(100), unique=True, nullable=False)
+    platform = Column(String(32), default="generic")
+    program_name = Column(String(255), default="")
+    program_url = Column(Text, default="")
+    in_scope_json = Column(Text, default="[]")
+    out_of_scope_json = Column(Text, default="[]")
+    metadata_json = Column(Text, default="{}")
+    created_at = Column(DateTime, default=datetime.now)
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
+
+    def to_dict(self) -> dict:
+        in_scope = _loads(self.in_scope_json, [])
+        if not isinstance(in_scope, list):
+            in_scope = []
+        out_of_scope = _loads(self.out_of_scope_json, [])
+        if not isinstance(out_of_scope, list):
+            out_of_scope = []
+        metadata = _loads(self.metadata_json, {})
+        if not isinstance(metadata, dict):
+            metadata = {}
+        counts = metadata.get("counts", {})
+        if not isinstance(counts, dict):
+            counts = {}
+        return {
+            "id": self.id,
+            "project": self.project or "default",
+            "platform": self.platform or "generic",
+            "program_name": self.program_name or "",
+            "program_url": self.program_url or "",
+            "in_scope": in_scope,
+            "out_of_scope": out_of_scope,
+            "metadata": metadata,
+            "counts": counts,
+            "created_at": self.created_at.isoformat() if self.created_at else "",
+            "updated_at": self.updated_at.isoformat() if self.updated_at else "",
+        }
+
+
 def _run_migrations():
     """Safely adds newly introduced columns and high-performance indexes to existing SQLite tables."""
     import sqlite3
@@ -1874,6 +1973,8 @@ def _run_migrations():
                 cur.execute("ALTER TABLE engagement_scopes ADD COLUMN default_policy VARCHAR(16) DEFAULT 'allow'")
             if es_cols and "strict_mode" not in es_cols:
                 cur.execute("ALTER TABLE engagement_scopes ADD COLUMN strict_mode BOOLEAN DEFAULT 0")
+            if es_cols and "denied_domains" not in es_cols:
+                cur.execute("ALTER TABLE engagement_scopes ADD COLUMN denied_domains TEXT DEFAULT '[]'")
         except Exception:
             pass
 
@@ -2081,6 +2182,11 @@ def _run_migrations():
         cur.execute("CREATE INDEX IF NOT EXISTS ix_hitl_proj_status ON hitl_approvals(project, status)")
         cur.execute("CREATE INDEX IF NOT EXISTS ix_hitl_fingerprint ON hitl_approvals(project, action_fingerprint, status)")
         cur.execute("CREATE INDEX IF NOT EXISTS ix_audit_log_proj_id ON engagement_audit_logs(project, id)")
+        cur.execute("CREATE INDEX IF NOT EXISTS ix_project_headers_project ON project_headers(project)")
+        try:
+            cur.execute("CREATE INDEX IF NOT EXISTS ix_bounty_programs_project ON bounty_programs(project)")
+        except Exception:
+            pass
         con.commit()
     except Exception:
         pass

@@ -135,10 +135,16 @@ async def scoped_request(
     """
     await assert_probe_allowed(project, url, require_observed=require_observed)
 
+    try:
+        from backend.custom_headers import apply_custom_headers
+        out_headers = apply_custom_headers(dict(headers or {}), project, url)
+    except Exception:
+        out_headers = headers or {}
+
     kwargs: Dict[str, Any] = {
         "method": (method or "GET").upper(),
         "url": url,
-        "headers": headers or {},
+        "headers": out_headers,
     }
     if params:
         kwargs["params"] = params

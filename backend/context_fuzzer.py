@@ -159,6 +159,31 @@ async def fuzz_endpoint_contextual(
     clean_proj = (project or "default").strip().lower()
     req_headers = dict(headers or {})
 
+    # Fail-closed unified scope gate BEFORE fingerprinting / custom-header injection / fuzzing.
+    try:
+        from backend.scope_policy import check_outbound_scope
+        _scope_ok, _scope_reason = await check_outbound_scope(clean_proj, clean_url)
+    except Exception as _scope_ex:
+        _scope_ok, _scope_reason = False, f"OUT_OF_SCOPE: scope evaluation error: {_scope_ex}"
+    if not _scope_ok:
+        _blocked_msg = f"Blocked by Proxynth Scope Guard: {_scope_reason}"
+        return {
+            "status": "OUT_OF_SCOPE",
+            "blocked": True,
+            "code": "OUT_OF_SCOPE",
+            "reason": _scope_reason,
+            "error": _scope_reason,
+            "message": _blocked_msg,
+            "url": clean_url,
+            "method": clean_method,
+            "project": clean_proj,
+            "tech_stack": tech_stack or "AUTO",
+            "total_parameters_audited": 0,
+            "total_anomalies_confirmed": 0,
+            "parameter_audits": [],
+            "summary": _blocked_msg,
+        }
+
     # Step 1: Detect Tech Stack if not explicitly provided
     detected_profile = None
     stack = tech_stack
@@ -269,6 +294,14 @@ async def fuzz_endpoint_contextual(
             # Append as query param
             sep = "&" if "?" in marked_url else "?"
             marked_url = f"{marked_url}{sep}{param_name}=§test§"
+
+        # Scope-check the parameter-mutated URL before dispatching the fuzzer (fail-closed).
+        try:
+            _marked_ok, _ = await check_outbound_scope(clean_proj, marked_url)
+        except Exception:
+            _marked_ok = False
+        if not _marked_ok:
+            continue
 
         # Execute parameter fuzzing using run_fuzz_attack
         fuzz_res = await run_fuzz_attack(

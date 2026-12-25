@@ -65,6 +65,26 @@ async def audit_access_and_logic_chain(
     logic = await audit_business_logic_flow(
         log_id=log_id, project=project, ws_broadcast_callback=ws_broadcast_callback,
     )
+    if bac.get("status") == "OUT_OF_SCOPE" and logic.get("status") == "OUT_OF_SCOPE":
+        return {
+            "status": "OUT_OF_SCOPE",
+            "blocked": True,
+            "code": "OUT_OF_SCOPE",
+            "log_id": log_id,
+            "decision": "BLOCKED_OUT_OF_SCOPE",
+            "confidence": 0.0,
+            "confidence_gate": CONFIDENCE_GATE,
+            "vectors_tested": [],
+            "engines_run": ["access_control_bac_flow", "business_logic_flow_auditor"],
+            "sub_decisions": {"access_control": bac.get("decision"), "business_logic": logic.get("decision")},
+            "confirmed_count": 0,
+            "candidate_count": 0,
+            "findings": [],
+            "review_candidates": [],
+            "idor_enumeration": [],
+            "reason": bac.get("reason") or logic.get("reason") or "OUT_OF_SCOPE",
+            "recommendation": "Blocked by scope policy — no outbound audit requests were issued for this out-of-scope target.",
+        }
 
     merged = _tag(bac.get("findings"), "access_control") + _tag(logic.get("findings"), "business_logic")
     confirmed = [f for f in merged if _conf(f) >= CONFIDENCE_GATE]

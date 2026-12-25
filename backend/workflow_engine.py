@@ -116,7 +116,12 @@ async def run_workflow_sequence(
     anomalies: List[Dict[str, Any]] = []
 
     limits = httpx.Limits(max_keepalive_connections=10, max_connections=20, keepalive_expiry=30.0)
-    async with httpx.AsyncClient(verify=False, follow_redirects=True, timeout=25.0, limits=limits, **proxy_kwargs) as client:
+    try:
+        from backend.http2_support import http2_outbound_enabled
+        _http2_out = bool(http2_outbound_enabled())
+    except Exception:
+        _http2_out = False
+    async with httpx.AsyncClient(verify=False, follow_redirects=False, timeout=25.0, limits=limits, http2=_http2_out, **proxy_kwargs) as client:
         for idx, step in enumerate(steps):
             step_name = step.get("name", f"step_{idx + 1}")
 
@@ -144,6 +149,13 @@ async def run_workflow_sequence(
             elif not isinstance(step_body, str):
                 step_body = str(step_body) if step_body is not None else ""
 
+            # Inject missing project custom headers (caller/step headers win)
+            try:
+                from backend.custom_headers import apply_custom_headers
+                step_headers = apply_custom_headers(step_headers or {}, project, step_url)
+            except Exception:
+                pass
+
             # Ensure legitimate browser User-Agent
             apply_rotating_user_agent(step_headers)
 
@@ -169,11 +181,15 @@ async def run_workflow_sequence(
 
             try:
                 b_bytes = step_body.encode("utf-8") if step_body else None
-                resp = await client.request(
-                    method=raw_method,
-                    url=step_url,
+                from backend.custom_headers import request_with_safe_redirects
+                resp = await request_with_safe_redirects(
+                    client,
+                    raw_method,
+                    step_url,
                     headers=step_headers,
-                    content=b_bytes
+                    content=b_bytes,
+                    project=project,
+                    scope_checker=async_check_scope,
                 )
                 res_status = resp.status_code
                 res_headers = dict(resp.headers)

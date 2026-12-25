@@ -105,8 +105,38 @@ async def audit_business_logic_flow(log_id: int, project: str = "default", ws_br
         method = (log.method or "GET").upper()
         path = log.path or urllib.parse.urlparse(url).path
         req_body = log.request_body or ""
+        log_project = (getattr(log, "project", "") or "").strip().lower()
     finally:
         db.close()
+
+    # Fail-closed unified scope gate BEFORE dispatching any engine / outbound probe.
+    scope_projects = [(project or "default").strip().lower()]
+    if log_project and log_project not in scope_projects:
+        scope_projects.append(log_project)
+    _scope_ok, _scope_reason = True, None
+    for _sp in scope_projects:
+        try:
+            from backend.scope_policy import check_outbound_scope
+            _scope_ok, _scope_reason = await check_outbound_scope(_sp, url)
+        except Exception as _scope_ex:
+            _scope_ok, _scope_reason = False, f"OUT_OF_SCOPE: scope evaluation error: {_scope_ex}"
+        if not _scope_ok:
+            break
+    if not _scope_ok:
+        return {
+            "status": "OUT_OF_SCOPE",
+            "blocked": True,
+            "code": "OUT_OF_SCOPE",
+            "reason": _scope_reason,
+            "error": _scope_reason,
+            "message": f"Blocked by Proxynth Scope Guard: {_scope_reason}",
+            "log_id": log_id,
+            "decision": "BLOCKED_OUT_OF_SCOPE",
+            "vectors_tested": [],
+            "engines_run": [],
+            "findings_count": 0,
+            "findings": [],
+        }
 
     vectors = classify_business_logic_vectors(url, method, path, req_body)
     if not vectors:

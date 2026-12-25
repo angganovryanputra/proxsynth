@@ -39,13 +39,22 @@ def get_intercept_status() -> Dict[str, Any]:
     pending_list = []
     for i_id, item in list(_pending_intercepts.items()):
         req = item["request_data"]
+        project = req.get("project", "default") or "default"
+        req_headers = req.get("headers", {}) or {}
+        req_body = req.get("body", "")
+        try:
+            from backend.custom_headers import redact_headers, redact_secret_values
+            req_headers = redact_headers(project, req_headers)
+            req_body = redact_secret_values(project, req_body)
+        except Exception:
+            pass
         pending_list.append({
             "id": i_id,
-            "project": req.get("project", "default"),
+            "project": project,
             "method": req.get("method", "GET"),
             "url": req.get("url", ""),
-            "headers": req.get("headers", {}),
-            "body": req.get("body", ""),
+            "headers": req_headers,
+            "body": req_body,
             "reasoning": req.get("reasoning", ""),
             "timestamp": item.get("created_at", "")
         })
@@ -54,6 +63,168 @@ def get_intercept_status() -> Dict[str, Any]:
         "pending_count": len(pending_list),
         "pending": pending_list
     }
+
+
+_REDACTION_SENTINEL = "***"
+
+
+def _secret_values_for_project(project: str):
+    try:
+        from backend.custom_headers import _secret_values_for_project as _vals
+        return list(_vals(project) or [])
+    except Exception:
+        return []
+
+
+def _restore_redacted_placeholders(original_text: str, edited_text: str, secret_values) -> str:
+    """Restores ``***`` placeholders in edited text from secret values in original text."""
+    if not isinstance(edited_text, str) or _REDACTION_SENTINEL not in edited_text:
+        return edited_text
+    if not isinstance(original_text, str) or not original_text or not secret_values:
+        return edited_text
+    try:
+        pattern = re.compile("|".join(re.escape(v) for v in secret_values))
+        occurrences = [m.group(0) for m in pattern.finditer(original_text)]
+    except Exception:
+        occurrences = []
+    if not occurrences:
+        return edited_text
+    count = edited_text.count(_REDACTION_SENTINEL)
+    if count == len(occurrences):
+        parts = edited_text.split(_REDACTION_SENTINEL)
+        out = parts[0]
+        for val, tail in zip(occurrences, parts[1:]):
+            out += val + tail
+        return out
+    if len(set(occurrences)) == 1:
+        return edited_text.replace(_REDACTION_SENTINEL, occurrences[0])
+    return edited_text
+
+
+def reconcile_intercept_modified_data(
+    project: str,
+    original_request_data: Optional[Dict[str, Any]],
+    modified_data: Optional[Dict[str, Any]],
+) -> Optional[Dict[str, Any]]:
+    """Reconciles operator edits against the original unredacted trap data.
+
+    The UI receives redacted headers/body via ``/api/intercept/status``. Operators
+    may post back the full displayed projection (with ``***`` sentinels) or a
+    partial edit. This function treats original unredacted pending data as source
+    of truth: redacted projections/sentinels are restored to original values,
+    genuine edits override them, edited secrets are honored, and literal redaction
+    sentinels are never allowed to reach upstream forwarding.
+    """
+    if not isinstance(modified_data, dict) or not modified_data:
+        return None
+    orig = original_request_data if isinstance(original_request_data, dict) else {}
+    proj = (project or orig.get("project") or "default").strip().lower() or "default"
+    orig_method = str(orig.get("method") or "GET")
+    orig_url = str(orig.get("url") or "")
+    orig_headers = orig.get("headers") if isinstance(orig.get("headers"), dict) else {}
+    orig_body = orig.get("body")
+    if orig_body is None:
+        orig_body = ""
+    elif not isinstance(orig_body, str):
+        orig_body = str(orig_body)
+
+    mod_url = str(modified_data.get("url") or orig_url)
+    mod_method = str(modified_data.get("method") or orig_method)
+    secret_values = _secret_values_for_project(proj)
+
+    try:
+        from backend.custom_headers import redact_headers, redact_secret_values, rehydrate_headers
+    except Exception:
+        redact_headers = None
+        redact_secret_values = None
+        rehydrate_headers = None
+
+    try:
+        redacted_orig_headers = redact_headers(proj, orig_headers, orig_url) if redact_headers else {}
+    except Exception:
+        redacted_orig_headers = {}
+    redacted_low = {str(k).lower(): v for k, v in (redacted_orig_headers or {}).items()}
+    orig_low = {str(k).lower(): (k, v) for k, v in orig_headers.items()}
+
+    incoming_headers = modified_data.get("headers", None)
+    if not isinstance(incoming_headers, dict):
+        result_headers = dict(orig_headers)
+    elif not incoming_headers:
+        result_headers = {}
+    else:
+        inc_low = {str(k).lower() for k in incoming_headers.keys()}
+        # Frontend sends the full displayed header list (headers_full=True). For
+        # API callers without that hint, overlapping names imply a full projection
+        # (omitted originals may be intentional removals); disjoint names are
+        # treated as additive/partial edits merged over original headers.
+        full_projection = bool(modified_data.get("headers_full")) or bool(inc_low & set(orig_low))
+        result_headers = {} if full_projection else dict(orig_headers)
+        for k, v in incoming_headers.items():
+            key = str(k)
+            kl = key.lower()
+            orig_pair = orig_low.get(kl)
+            orig_val = orig_pair[1] if orig_pair is not None else None
+            red_display = redacted_low.get(kl, orig_val)
+            new_val = v
+            if isinstance(v, str) and orig_pair is not None:
+                if v == _REDACTION_SENTINEL or (isinstance(red_display, str) and v == red_display):
+                    new_val = orig_val
+                elif _REDACTION_SENTINEL in v:
+                    restored = _restore_redacted_placeholders(str(orig_val), v, secret_values)
+                    new_val = orig_val if _REDACTION_SENTINEL in restored else restored
+            for old_key in [ek for ek in list(result_headers.keys()) if str(ek).lower() == kl]:
+                result_headers.pop(old_key, None)
+            result_headers[key] = new_val
+
+    # Rehydrate any remaining project secret sentinel for enabled matching headers
+    # (e.g. new secret header line supplied as "***") and drop unresolved sentinels.
+    if rehydrate_headers is not None:
+        try:
+            result_headers = rehydrate_headers(result_headers, proj, mod_url)
+        except Exception:
+            pass
+    final_headers: Dict[str, Any] = {}
+    for hk, hv in result_headers.items():
+        hk_s = str(hk)
+        hv_s = hv if isinstance(hv, str) else str(hv)
+        if _REDACTION_SENTINEL in hv_s:
+            orig_pair = orig_low.get(hk_s.lower())
+            orig_val = orig_pair[1] if orig_pair is not None else None
+            if isinstance(orig_val, str) and _REDACTION_SENTINEL not in orig_val:
+                final_headers[hk_s] = orig_val
+                continue
+            # Never forward a literal redaction sentinel upstream.
+            continue
+        final_headers[hk_s] = hv_s
+    result_headers = final_headers
+
+    if "body" not in modified_data or modified_data.get("body") is None:
+        result_body = orig_body
+    else:
+        incoming_body = modified_data.get("body")
+        if not isinstance(incoming_body, str):
+            incoming_body = str(incoming_body)
+        try:
+            redacted_orig_body = redact_secret_values(proj, orig_body) if redact_secret_values else orig_body
+        except Exception:
+            redacted_orig_body = orig_body
+        if incoming_body == orig_body or incoming_body == redacted_orig_body:
+            result_body = orig_body
+        elif _REDACTION_SENTINEL in incoming_body:
+            restored = _restore_redacted_placeholders(orig_body, incoming_body, secret_values)
+            result_body = orig_body if _REDACTION_SENTINEL in restored else restored
+        else:
+            result_body = incoming_body
+
+    result = dict(modified_data)
+    result["method"] = mod_method
+    result["url"] = mod_url
+    result["headers"] = result_headers
+    result["body"] = result_body
+    result.pop("headers_full", None)
+    if "project" not in result and orig.get("project"):
+        result["project"] = orig.get("project")
+    return result
 
 
 def create_intercept_trap(request_data: Dict[str, Any]) -> Tuple[str, asyncio.Event]:
@@ -80,8 +251,20 @@ def resolve_intercept_trap(
         return False
 
     item = _pending_intercepts[intercept_id]
-    item["decision"] = action.lower()
-    item["modified_data"] = modified_data
+    act = (action or "").lower()
+    item["decision"] = act
+    if act == "drop":
+        item["modified_data"] = None
+    else:
+        original = item.get("request_data") if isinstance(item.get("request_data"), dict) else {}
+        try:
+            item["modified_data"] = reconcile_intercept_modified_data(
+                original.get("project") or "default", original, modified_data
+            )
+        except Exception:
+            # Fail safe: forward the original unredacted request rather than risk
+            # leaking redaction sentinels upstream.
+            item["modified_data"] = None
     item["event"].set()
     return True
 
@@ -240,16 +423,37 @@ def _evaluate_scope_rules(project_name: str, url: str, scope_data: Optional[Dict
     return True, None
 
 
+def _engagement_scope_gate(project_name: str, url: str) -> Tuple[bool, Optional[str]]:
+    """Enforces the unified EngagementScope policy (fail-closed on evaluation errors)."""
+    clean_project = (project_name or "default").strip().lower()
+    if clean_project in ("", "all", "*", "any", "global"):
+        clean_project = "default"
+    try:
+        from backend.scope_policy import check as _engagement_scope_check
+        res = _engagement_scope_check(clean_project, url, "web")
+        if not res.get("allowed"):
+            return False, res.get("reason") or "Blocked by EngagementScope policy."
+    except Exception as ex:
+        return False, f"EngagementScope evaluation error: {ex}"
+    return True, None
+
+
 def check_scope(project_name: str, url: str, db: Session) -> Tuple[bool, Optional[str]]:
     """
     Validates whether a URL is within authorized scope (Synchronous).
-    - If scope_enabled is False (DEFAULT): NO GUARDRAILS (all internal/external targets permitted).
-    - Only anti-self-loopback to Proxsynth's own proxy/backend port is prevented to avoid crash loops.
-    - When scope_enabled is True: enforces configured allowed hosts, blocked patterns, and SSRF policies.
+    - Anti-self-loopback to Proxsynth's own proxy/backend port is always enforced first.
+    - Unified EngagementScope (allowed/denied domains, CIDRs, ports, packages, strict mode)
+      is enforced for every project regardless of legacy scope_enabled.
+    - Legacy project guardrails (scope_enabled, allowed_hosts, blocked_patterns, SSRF) apply
+      after the EngagementScope check exactly as before.
     """
     is_loop, loop_reason = _is_self_loop(url)
     if is_loop:
         return False, loop_reason
+
+    es_allowed, es_reason = _engagement_scope_gate(project_name, url)
+    if not es_allowed:
+        return False, es_reason
 
     scope_data = _get_project_scope_data(project_name, db)
     # Default: Guardrails OFF unless manually enabled
@@ -268,13 +472,19 @@ def check_scope(project_name: str, url: str, db: Session) -> Tuple[bool, Optiona
 async def async_check_scope(project_name: str, url: str, db: Session) -> Tuple[bool, Optional[str]]:
     """
     Asynchronously validates whether a URL is within authorized scope.
-    - If scope_enabled is False (DEFAULT): NO GUARDRAILS (all internal/external targets permitted).
-    - Only anti-self-loopback to Proxsynth's own proxy/backend port is prevented to avoid crash loops.
-    - When scope_enabled is True: enforces configured allowed hosts, blocked patterns, and SSRF policies.
+    - Anti-self-loopback to Proxsynth's own proxy/backend port is always enforced first.
+    - Unified EngagementScope (allowed/denied domains, CIDRs, ports, packages, strict mode)
+      is enforced for every project regardless of legacy scope_enabled.
+    - Legacy project guardrails (scope_enabled, allowed_hosts, blocked_patterns, SSRF) apply
+      after the EngagementScope check exactly as before.
     """
     is_loop, loop_reason = _is_self_loop(url)
     if is_loop:
         return False, loop_reason
+
+    es_allowed, es_reason = _engagement_scope_gate(project_name, url)
+    if not es_allowed:
+        return False, es_reason
 
     scope_data = _get_project_scope_data(project_name, db)
     # Default: Guardrails OFF unless manually enabled

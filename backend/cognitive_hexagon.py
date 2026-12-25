@@ -738,19 +738,37 @@ async def traffic_intent_router(
                     except Exception:
                         pass
 
+            try:
+                from backend.custom_headers import apply_custom_headers
+                req_headers = apply_custom_headers(req_headers, proj, url)
+            except Exception:
+                pass
+
             db.close()  # release the SQLite writer lock for the network phase
 
             # --- Network phase: no DB session held ---
             req_body_bytes = body.encode("utf-8") if body else None
-            async with httpx.AsyncClient(timeout=15.0, verify=False, follow_redirects=True) as client:
-                resp = await client.request(
-                    method=clean_method,
-                    url=url,
+            try:
+                from backend.http2_support import http2_outbound_enabled
+                _http2_outbound = bool(http2_outbound_enabled())
+            except Exception:
+                _http2_outbound = False
+            from backend.custom_headers import request_with_safe_redirects
+            async with httpx.AsyncClient(timeout=15.0, verify=False, follow_redirects=False, http2=_http2_outbound) as client:
+                resp = await request_with_safe_redirects(
+                    client,
+                    clean_method,
+                    url,
                     headers=req_headers,
-                    content=req_body_bytes
+                    content=req_body_bytes,
+                    project=proj,
+                    scope_checker=async_check_scope,
                 )
 
-            resp_body_text = resp.text
+            try:
+                resp_body_text = resp.text
+            except Exception:
+                resp_body_text = resp.content.decode("utf-8", errors="replace") if hasattr(resp, "content") else ""
             status = resp.status_code
 
             # WAF Auto-Heal: a retry that still returns any WAF-block code
@@ -770,18 +788,56 @@ async def traffic_intent_router(
                         mutated_body = mut_list[0]
 
                 if mutated_body != body or evasion_hdrs != req_headers:
-                    async with httpx.AsyncClient(timeout=15.0, verify=False, follow_redirects=True) as client:
-                        resp_retry = await client.request(
-                            method=clean_method,
-                            url=url,
+                    async with httpx.AsyncClient(timeout=15.0, verify=False, follow_redirects=False, http2=_http2_outbound) as client:
+                        resp_retry = await request_with_safe_redirects(
+                            client,
+                            clean_method,
+                            url,
                             headers=evasion_hdrs,
-                            content=mutated_body.encode("utf-8") if mutated_body else None
+                            content=mutated_body.encode("utf-8") if mutated_body else None,
+                            project=proj,
+                            scope_checker=async_check_scope,
                         )
                     if resp_retry.status_code not in (403, 406, 429):
                         resp = resp_retry
-                        resp_body_text = resp.text
+                        try:
+                            resp_body_text = resp.text
+                        except Exception:
+                            resp_body_text = resp.content.decode("utf-8", errors="replace") if hasattr(resp, "content") else ""
                         status = resp.status_code
                         waf_healed = True
+
+            # Protocol / gRPC detection (HTTP/2 status + structured summary for logs)
+            _resp_http_version = "HTTP/1.1"
+            try:
+                from backend.http2_support import response_http_version, get_response_trailers
+                from backend.grpc_codec import (
+                    is_grpc_content_type,
+                    summarize_grpc,
+                    format_grpc_log_summary,
+                )
+                _resp_http_version = response_http_version(resp)
+                _req_ct = ""
+                for _hk, _hv in (req_headers or {}).items():
+                    if str(_hk).lower() == "content-type":
+                        _req_ct = str(_hv)
+                        break
+                _resp_ct = str((resp.headers or {}).get("content-type", "") or "")
+                _grpc_detected = bool(is_grpc_content_type(_req_ct) or is_grpc_content_type(_resp_ct))
+                _grpc_summary_text = None
+                if _grpc_detected:
+                    try:
+                        _resp_bytes = resp.content if hasattr(resp, "content") else str(resp_body_text).encode("utf-8", "replace")
+                        if isinstance(_resp_bytes, str):
+                            _resp_bytes = _resp_bytes.encode("utf-8", "replace")
+                        _grpc_summary_text = format_grpc_log_summary(
+                            summarize_grpc(dict(resp.headers or {}), _resp_bytes, get_response_trailers(resp), _resp_ct)
+                        )
+                    except Exception:
+                        _grpc_summary_text = None
+            except Exception:
+                _grpc_detected = False
+                _grpc_summary_text = None
 
             # Passive auth token sniffing & workflow entity tracking
             try:
@@ -819,18 +875,33 @@ async def traffic_intent_router(
             # --- DB phase 2: persist on a FRESH short-lived session ---
             wdb = SessionLocal()
             try:
+                try:
+                    from backend.custom_headers import redact_headers, redact_secret_values
+                    logged_req_headers = redact_headers(proj, req_headers, url)
+                    logged_resp_headers = redact_headers(proj, dict(resp.headers), url)
+                    if _grpc_summary_text is not None:
+                        logged_resp_body = redact_secret_values(proj, _grpc_summary_text)
+                    else:
+                        logged_resp_body = redact_secret_values(proj, resp_body_text[:500000])
+                except Exception:
+                    logged_req_headers = req_headers
+                    logged_resp_headers = dict(resp.headers)
+                    logged_resp_body = _grpc_summary_text if _grpc_summary_text is not None else resp_body_text[:500000]
                 log_entry = HttpLog(
                     project=proj,
                     method=clean_method,
                     url=url,
                     host=host,
                     path=parsed_url.path or "/",
-                    request_headers=json.dumps(req_headers),
+                    request_headers=json.dumps(logged_req_headers),
                     request_body=body or "",
-                    response_headers=json.dumps(dict(resp.headers)),
-                    response_body=resp_body_text[:500000],
+                    response_headers=json.dumps(logged_resp_headers),
+                    response_body=logged_resp_body,
                     status_code=status,
-                    flag_status="UNFLAGGED"
+                    flag_status="UNFLAGGED",
+                    http_version=_resp_http_version,
+                    grpc_detected=bool(_grpc_detected),
+                    h2_upgrade_requested=False
                 )
                 wdb.add(log_entry)
                 wdb.commit()
@@ -870,6 +941,8 @@ async def traffic_intent_router(
                 "log_id": new_log_id,
                 "url": url,
                 "status_code": status,
+                "http_version": _resp_http_version,
+                "grpc_detected": bool(_grpc_detected),
                 "waf_auto_healed": waf_healed,
                 "response_body_length": len(resp_body_text),
                 "distilled_summary": distilled_summary,
@@ -941,6 +1014,48 @@ async def audit_intent_router(
                 parsed_params_url.fragment
             ))
 
+        # Fail-closed unified scope gate AFTER URL resolution and BEFORE custom-header
+        # injection / synthetic log creation / engine dispatch. No outbound engine may
+        # be invoked for an out-of-scope target (strict or legacy guardrails).
+        # Enforce against both the resolved project and the source log's project (when
+        # they differ) so a mismatched/omitted project argument cannot bypass strict scope.
+        scope_projects = [proj]
+        if log_id:
+            try:
+                row_proj = db.query(HttpLog.project).filter(HttpLog.id == log_id).first()
+                log_proj = (row_proj[0] or "").strip().lower() if row_proj else ""
+                if log_proj and log_proj not in scope_projects:
+                    scope_projects.append(log_proj)
+            except Exception:
+                pass
+        is_allowed, block_reason = True, None
+        for _scope_proj in scope_projects:
+            is_allowed, block_reason = await async_check_scope(_scope_proj, target_url, db)
+            if not is_allowed:
+                break
+        if not is_allowed:
+            norm_reason = str(block_reason or "Blocked by EngagementScope policy.").strip()
+            if not norm_reason.upper().startswith("OUT_OF_SCOPE"):
+                norm_reason = f"OUT_OF_SCOPE: {norm_reason}"
+            return {
+                "status": "error",
+                "facet": "audit",
+                "code": "OUT_OF_SCOPE",
+                "blocked": True,
+                "reason": norm_reason,
+                "message": f"Blocked by Proxynth Scope Guard: {norm_reason}",
+                "target_url": target_url,
+                "project": proj,
+            }
+
+        # Rehydrate redacted log headers (***) from current project headers before any replay.
+        if headers:
+            try:
+                from backend.custom_headers import apply_custom_headers
+                headers = apply_custom_headers(dict(headers), proj, target_url)
+            except Exception:
+                pass
+
         clean_focus = (vuln_focus or "auto").strip().lower()
         parsed_url = urllib.parse.urlparse(target_url)
         path = parsed_url.path or "/"
@@ -995,10 +1110,15 @@ async def audit_intent_router(
             # workflow-aware business-logic audit back-to-back, confidence-gated to >=80%.
             target_log_id = log_id
             if not target_log_id:
+                try:
+                    from backend.custom_headers import redact_headers
+                    synth_req_headers = redact_headers(proj, headers or {}, target_url)
+                except Exception:
+                    synth_req_headers = headers or {}
                 log_synth = HttpLog(
                     project=proj, method=method.upper(), url=target_url,
                     host=parsed_url.netloc or "default", path=path,
-                    request_headers=json.dumps(headers or {}), request_body=body or "",
+                    request_headers=json.dumps(synth_req_headers), request_body=body or "",
                     status_code=200, flag_status="UNFLAGGED",
                 )
                 db.add(log_synth)
@@ -1213,13 +1333,18 @@ async def audit_intent_router(
         elif clean_focus in ("logic", "numeric", "pricing", "business_logic", "workflow"):
             target_log_id = log_id
             if not target_log_id:
+                try:
+                    from backend.custom_headers import redact_headers
+                    synth_req_headers = redact_headers(proj, headers or {}, target_url)
+                except Exception:
+                    synth_req_headers = headers or {}
                 log_synth = HttpLog(
                     project=proj,
                     method=method.upper(),
                     url=target_url,
                     host=parsed_url.netloc or "default",
                     path=path,
-                    request_headers=json.dumps(headers or {}),
+                    request_headers=json.dumps(synth_req_headers),
                     request_body=body or "",
                     status_code=200,
                     flag_status="UNFLAGGED"

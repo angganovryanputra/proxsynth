@@ -6,6 +6,7 @@ Automated Playwright DOM rendering and interactive headed authentication handove
 import asyncio
 import json
 import logging
+import os
 import urllib.parse
 from datetime import datetime, timezone
 from typing import Dict, Any, Optional, List
@@ -14,6 +15,70 @@ from backend.database import SessionLocal, ActiveSession
 from backend.security_utils import check_ssrf_safety
 
 logger = logging.getLogger("proxsynth.browser")
+
+
+def _resolve_browser_project(project: Optional[str] = None) -> str:
+    p = (project or "").strip().lower()
+    if p and p not in ("all", "*", "any", "global"):
+        return p
+    try:
+        from backend.forward_proxy import get_current_active_context
+        ctx_proj = (get_current_active_context()[0] or "").strip().lower()
+        if ctx_proj and ctx_proj not in ("all", "*", "any", "global"):
+            return ctx_proj
+    except Exception:
+        pass
+    env_proj = (os.getenv("PROXSYNTH_PROJECT", "default") or "default").strip().lower()
+    if env_proj in ("", "all", "*", "any", "global"):
+        return "default"
+    return env_proj
+
+
+def browser_extra_headers(project: Optional[str], url: str) -> Dict[str, str]:
+    """Returns project custom headers formatted for Playwright extra_http_headers."""
+    proj = _resolve_browser_project(project)
+    try:
+        from backend.custom_headers import extra_http_headers
+        return extra_http_headers(proj, url)
+    except Exception:
+        return {}
+
+
+def browser_route_headers(
+    project: Optional[str],
+    url: str,
+    existing_headers: Optional[Dict[str, Any]] = None,
+) -> Dict[str, str]:
+    """Merges URL-matched project custom headers into existing request headers (caller wins)."""
+    proj = _resolve_browser_project(project)
+    base = {str(k): str(v) for k, v in (existing_headers or {}).items()}
+    try:
+        from backend.custom_headers import apply_custom_headers
+        merged = apply_custom_headers(base, proj, url)
+        return {str(k): str(v) for k, v in merged.items()}
+    except Exception:
+        return base
+
+
+async def install_custom_header_route(context: Any, project: Optional[str]) -> None:
+    """Installs a Playwright route handler that injects project headers per request URL only."""
+    proj = _resolve_browser_project(project)
+
+    async def _route_handler(route):
+        try:
+            req = route.request
+            merged = browser_route_headers(proj, req.url, dict(req.headers or {}))
+            await route.continue_(headers=merged)
+        except Exception:
+            try:
+                await route.continue_()
+            except Exception:
+                pass
+
+    try:
+        await context.route("**/*", _route_handler)
+    except Exception as ex:
+        logger.debug("Could not install custom header route: %s", ex)
 
 # Active interactive login tracking: domain -> asyncio.Event
 active_login_events: Dict[str, asyncio.Event] = {}
@@ -106,7 +171,8 @@ async def render_page(
     click_selector: Optional[str] = None,
     fill_inputs: Optional[Dict[str, str]] = None,
     wait_time_ms: int = 2000,
-    upstream_proxy: Optional[str] = None
+    upstream_proxy: Optional[str] = None,
+    project: Optional[str] = None
 ) -> Dict[str, Any]:
     """
     Renders a URL headlessly using Playwright, intercepts sub-requests, and returns DOM content.
@@ -130,11 +196,15 @@ async def render_page(
 
     intercepted_requests: List[Dict[str, Any]] = []
 
+    resolved_project = _resolve_browser_project(project)
     browser = await PlaywrightPoolManager.get_browser(upstream_proxy)
-    context = await browser.new_context(
-        user_agent=get_random_user_agent(),
-        ignore_https_errors=True
-    )
+    context_kwargs: Dict[str, Any] = {
+        "user_agent": get_random_user_agent(),
+        "ignore_https_errors": True,
+    }
+    context = await browser.new_context(**context_kwargs)
+    # Per-request route filtering prevents host-scoped headers leaking to third-party origins.
+    await install_custom_header_route(context, resolved_project)
 
     # Inject existing active session cookies if available
     db = SessionLocal()
@@ -163,11 +233,16 @@ async def render_page(
 
     def on_req(req):
         request_timings[req.url] = _time.time()
+        try:
+            from backend.custom_headers import redact_headers
+            req_hdrs = redact_headers(resolved_project, dict(req.headers), req.url)
+        except Exception:
+            req_hdrs = dict(req.headers)
         intercepted_requests.append({
             "url": req.url,
             "method": req.method,
             "resource_type": req.resource_type,
-            "headers": dict(req.headers),
+            "headers": req_hdrs,
             "status_code": None,
             "duration_ms": 0,
             "synthetic": False
@@ -376,6 +451,7 @@ async def spawn_interactive_login(
     import webbrowser
     from playwright.async_api import async_playwright
 
+    project = _resolve_browser_project(project)
     clean_url = (login_url or "").strip()
     if not clean_url.startswith("http://") and not clean_url.startswith("https://"):
         clean_url = "https://" + clean_url
@@ -463,11 +539,13 @@ async def spawn_interactive_login(
             if not browser:
                 raise RuntimeError(f"Could not launch browser (tried: {channels_to_try}): {last_err}")
 
-            context = await browser.new_context(
-                viewport={"width": 1280, "height": 850},
-                user_agent=get_random_user_agent(),
-                ignore_https_errors=True
-            )
+            login_ctx_kwargs: Dict[str, Any] = {
+                "viewport": {"width": 1280, "height": 850},
+                "user_agent": get_random_user_agent(),
+                "ignore_https_errors": True,
+            }
+            context = await browser.new_context(**login_ctx_kwargs)
+            await install_custom_header_route(context, project)
             page = await context.new_page()
 
             # Active continuous cookie synchronization loop

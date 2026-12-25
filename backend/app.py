@@ -11,13 +11,14 @@ import time
 import secrets
 import hashlib
 import warnings
+import httpx
 from datetime import datetime, timezone
-from typing import List, Optional, Dict, Any, Tuple
+from typing import List, Optional, Dict, Any, Tuple, Union
 
 warnings.filterwarnings("ignore", message=r".*eof_received.*")
 warnings.filterwarnings("ignore", message=r".*Duplicate Operation ID.*")
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Depends, Query, HTTPException, BackgroundTasks, Response, Request, UploadFile, File, Form
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Depends, Query, HTTPException, BackgroundTasks, Response, Request, UploadFile, File, Form, Body
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
@@ -31,7 +32,7 @@ import urllib.parse
 from sqlalchemy.orm import Session, defer
 from sqlalchemy import desc, func, or_
 
-from backend.database import init_db, get_db, SessionLocal, HttpLog, Finding, ActiveSession, Project, AgentCommandLog, CapturedPayload, TargetAsset, TargetService, TargetEndpoint, OastEvent
+from backend.database import init_db, get_db, SessionLocal, HttpLog, Finding, ActiveSession, Project, ProjectHeader, BountyProgram, AgentCommandLog, CapturedPayload, TargetAsset, TargetService, TargetEndpoint, OastEvent
 from backend.analyzer import analyze_traffic
 from backend.browser_handler import (
     spawn_interactive_login,
@@ -584,6 +585,18 @@ async def record_and_broadcast_log(log_data: dict, db: Session) -> HttpLog:
     res_body = (log_data.get("response_body") or "")[:PROXSYNTH_MAX_BODY]
     agent_id = (log_data.get("agent_id") or "primary_agent").strip()
 
+    # Never persist secret custom-header values in captured traffic logs.
+    raw_request_headers = log_data.get("request_headers", {}) or {}
+    raw_response_headers = log_data.get("response_headers", {}) or {}
+    try:
+        from backend.custom_headers import redact_headers, redact_secret_values
+        raw_request_headers = redact_headers(project_name, raw_request_headers, log_data.get("url"))
+        if isinstance(raw_response_headers, dict):
+            raw_response_headers = redact_headers(project_name, raw_response_headers, log_data.get("url"))
+        res_body = redact_secret_values(project_name, res_body)
+    except Exception:
+        pass
+
     cmd_id = log_data.get("command_id")
     if not cmd_id:
         try:
@@ -609,9 +622,9 @@ async def record_and_broadcast_log(log_data: dict, db: Session) -> HttpLog:
         status_code=log_data.get("status_code"),
         duration_ms=log_data.get("duration_ms", 0),
         command_id=cmd_id,
-        request_headers=json.dumps(log_data.get("request_headers", {})),
+        request_headers=json.dumps(raw_request_headers),
         request_body=req_body,
-        response_headers=json.dumps(log_data.get("response_headers", {})),
+        response_headers=json.dumps(raw_response_headers),
         response_body=res_body,
         reasoning=log_data.get("reasoning", "") or "",
         http_version=(log_data.get("http_version") or "HTTP/1.1"),
@@ -738,6 +751,11 @@ async def record_and_broadcast_log(log_data: dict, db: Session) -> HttpLog:
                 req_hdrs = json.loads(log_entry.request_headers) if log_entry.request_headers else {}
             except Exception:
                 pass
+            try:
+                from backend.custom_headers import sanitize_headers
+                req_hdrs = sanitize_headers(req_hdrs, rehydrate=False)
+            except Exception:
+                req_hdrs = {k: v for k, v in (req_hdrs or {}).items() if v != "***"}
             asyncio.create_task(execute_bola_shadow_replay(
                 log_id=log_entry.id,
                 project=project_name,
@@ -1013,6 +1031,8 @@ async def delete_project(name: str, db: Session = Depends(get_db)):
         db.query(HttpLog).filter(HttpLog.project == clean_name).delete(synchronize_session=False)
 
     db.query(ActiveSession).filter(ActiveSession.project == clean_name).delete(synchronize_session=False)
+    db.query(ProjectHeader).filter(ProjectHeader.project == clean_name).delete(synchronize_session=False)
+    db.query(BountyProgram).filter(BountyProgram.project == clean_name).delete(synchronize_session=False)
     db.query(CapturedPayload).filter(CapturedPayload.project == clean_name).delete(synchronize_session=False)
     db.query(AgentCommandLog).filter(AgentCommandLog.project == clean_name).delete(synchronize_session=False)
     db.query(OastEvent).filter(OastEvent.project == clean_name).delete(synchronize_session=False)
@@ -1084,6 +1104,125 @@ async def update_project_scope(name: str, req: UpdateScopeRequest, db: Session =
     return proj.to_dict()
 
 
+# ==============================================================================
+# Per-Project Custom Headers (Bug Bounty / Program Headers)
+# ==============================================================================
+
+class ProjectHeaderCreateRequest(BaseModel):
+    name: str
+    value: str
+    host_patterns: Optional[Union[List[str], str]] = None
+    match_patterns: Optional[Union[List[str], str]] = None
+    is_secret: Optional[bool] = None
+    enabled: Optional[bool] = None
+    priority: Optional[int] = None
+
+
+class ProjectHeaderUpdateRequest(BaseModel):
+    name: Optional[str] = None
+    value: Optional[str] = None
+    host_patterns: Optional[Union[List[str], str]] = None
+    match_patterns: Optional[Union[List[str], str]] = None
+    is_secret: Optional[bool] = None
+    enabled: Optional[bool] = None
+    priority: Optional[int] = None
+
+
+def _audit_header_metadata(header: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "id": header.get("id"),
+        "name": header.get("name"),
+        "host_patterns": header.get("host_patterns", []),
+        "is_secret": bool(header.get("is_secret")),
+        "enabled": bool(header.get("enabled")),
+        "priority": header.get("priority"),
+    }
+
+
+@app.get("/api/projects/{name}/headers")
+def list_project_headers_endpoint(name: str):
+    from backend.custom_headers import list_project_headers, normalize_project
+    proj = normalize_project(name)
+    return {"status": "success", "project": proj, "headers": list_project_headers(proj)}
+
+
+@app.post("/api/projects/{name}/headers")
+async def upsert_project_header_endpoint(name: str, req: ProjectHeaderCreateRequest):
+    from backend.custom_headers import upsert_project_header, normalize_project
+    proj = normalize_project(name)
+    patterns = req.host_patterns if req.host_patterns is not None else req.match_patterns
+    try:
+        header = upsert_project_header(
+            proj,
+            req.name,
+            req.value,
+            match_patterns=patterns,
+            is_secret=req.is_secret,
+            enabled=req.enabled,
+            priority=req.priority,
+        )
+    except ValueError as ex:
+        raise HTTPException(status_code=400, detail=str(ex))
+    try:
+        from backend.audit_log import append_entry
+        append_entry(proj, "OPERATOR", "api", "CUSTOM_HEADER_UPDATED", "project_header",
+                     str(header.get("id") or ""), _audit_header_metadata(header))
+    except Exception:
+        pass
+    return {"status": "success", "project": proj, "header": header}
+
+
+@app.put("/api/projects/{name}/headers/{header_id}")
+async def update_project_header_endpoint(name: str, header_id: int, req: ProjectHeaderUpdateRequest):
+    from backend.custom_headers import update_project_header
+    fields: Dict[str, Any] = {}
+    if req.name is not None:
+        fields["name"] = req.name
+    if req.value is not None:
+        fields["value"] = req.value
+    if req.host_patterns is not None:
+        fields["host_patterns"] = req.host_patterns
+    elif req.match_patterns is not None:
+        fields["host_patterns"] = req.match_patterns
+    if req.is_secret is not None:
+        fields["is_secret"] = req.is_secret
+    if req.enabled is not None:
+        fields["enabled"] = req.enabled
+    if req.priority is not None:
+        fields["priority"] = req.priority
+    try:
+        header = update_project_header(name, header_id, **fields)
+    except ValueError as ex:
+        raise HTTPException(status_code=400, detail=str(ex))
+    if header is None:
+        raise HTTPException(status_code=404, detail="Header not found for project")
+    try:
+        from backend.audit_log import append_entry
+        append_entry(header["project"], "OPERATOR", "api", "CUSTOM_HEADER_UPDATED", "project_header",
+                     str(header.get("id") or ""), _audit_header_metadata(header))
+    except Exception:
+        pass
+    return {"status": "success", "project": header["project"], "header": header}
+
+
+@app.delete("/api/projects/{name}/headers/{header_id}")
+async def delete_project_header_endpoint(name: str, header_id: int):
+    from backend.custom_headers import delete_project_header, list_project_headers, normalize_project
+    proj = normalize_project(name)
+    existing = next((h for h in list_project_headers(proj) if h.get("id") == header_id), None)
+    deleted = delete_project_header(proj, header_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Header not found for project")
+    try:
+        from backend.audit_log import append_entry
+        meta = _audit_header_metadata(existing or {"id": header_id})
+        append_entry(proj, "OPERATOR", "api", "CUSTOM_HEADER_DELETED", "project_header",
+                     str(header_id), meta)
+    except Exception:
+        pass
+    return {"status": "deleted", "id": header_id, "project": proj}
+
+
 @app.post("/api/scope/test")
 def test_scope_endpoint(req: ScopeTestRequest, db: Session = Depends(get_db)):
     """Tests a target URL against active or draft scope guardrail rules and dangerous route blacklist in real-time."""
@@ -1099,10 +1238,21 @@ def test_scope_endpoint(req: ScopeTestRequest, db: Session = Depends(get_db)):
             "allowed_hosts": req.allowed_hosts or ["*"],
             "blocked_patterns": req.blocked_patterns or []
         }
+        in_scope, reason = evaluate_scope_url(req.url, scope_data)
     else:
-        scope_data = _get_project_scope_data(req.project or "default", db)
-
-    in_scope, reason = evaluate_scope_url(req.url, scope_data)
+        clean_proj = (req.project or "default").strip().lower()
+        if clean_proj in ("", "all", "*", "any", "global"):
+            clean_proj = "default"
+        try:
+            from backend.scope_policy import check as _engagement_scope_check
+            _es = _engagement_scope_check(clean_proj, req.url, "web")
+            if not _es.get("allowed"):
+                in_scope, reason = False, _es.get("reason") or "Blocked by EngagementScope policy."
+            else:
+                scope_data = _get_project_scope_data(clean_proj, db)
+                in_scope, reason = evaluate_scope_url(req.url, scope_data)
+        except Exception as ex:
+            in_scope, reason = False, f"EngagementScope evaluation error: {ex}"
 
     return {
         "url": req.url,
@@ -1169,12 +1319,18 @@ async def _get_repeater_client(proxy_cfg: str = "", verify_ssl: bool = False, fo
     import httpx
     verify_env = os.getenv("PROXSYNTH_VERIFY_SSL", "false").lower() == "true"
     final_verify = verify_ssl or verify_env
-    key = f"{proxy_cfg.strip() if proxy_cfg else 'direct'}_{final_verify}_{follow_redirects}"
+    try:
+        from backend.http2_support import http2_outbound_enabled
+        _http2_out = bool(http2_outbound_enabled())
+    except Exception:
+        _http2_out = False
+    key = f"{proxy_cfg.strip() if proxy_cfg else 'direct'}_{final_verify}_{follow_redirects}_{int(_http2_out)}"
     if key not in _repeater_clients or _repeater_clients[key].is_closed:
         kwargs = {
             "verify": final_verify,
             "follow_redirects": follow_redirects,
             "timeout": 30.0,
+            "http2": _http2_out,
             "limits": httpx.Limits(max_keepalive_connections=20, max_connections=50, keepalive_expiry=60.0)
         }
         if proxy_cfg and proxy_cfg.strip():
@@ -1214,28 +1370,69 @@ async def repeater_send_request(req: RepeaterSendRequest, db: Session = Depends(
     status_code = 502
     res_headers = {}
     res_body = ""
+    res_http_version = "HTTP/1.1"
+    grpc_detected = False
 
     # Ensure valid headers dict and legitimate rotating browser User-Agent
     from backend.user_agents import apply_rotating_user_agent
     req_headers = {str(k): str(v) for k, v in (req.headers or {}).items()}
+    try:
+        from backend.custom_headers import apply_custom_headers
+        req_headers = apply_custom_headers(req_headers, req.project, req.url)
+    except Exception:
+        pass
     apply_rotating_user_agent(req_headers)
 
     try:
         follow_redir = req.follow_redirects is not False
-        client = await _get_repeater_client(proxy_cfg or "", verify_ssl=verify_ssl, follow_redirects=follow_redir)
+        client = await _get_repeater_client(proxy_cfg or "", verify_ssl=verify_ssl, follow_redirects=False)
         content_bytes = req.body.encode("utf-8") if req.body else None
-        response = await client.request(
-            method=req.method.upper(),
-            url=req.url,
+        from backend.custom_headers import request_with_safe_redirects
+        response = await request_with_safe_redirects(
+            client,
+            req.method.upper(),
+            req.url,
             headers=req_headers,
-            content=content_bytes
+            content=content_bytes,
+            project=req.project,
+            follow_redirects=follow_redir,
+            scope_checker=async_check_scope,
         )
         status_code = response.status_code
         res_headers = dict(response.headers)
         try:
             res_body = response.text[:5242880]
         except Exception:
-            res_body = f"<Binary data: {len(response.content)} bytes>"
+            try:
+                res_body = response.content[:5242880].decode("utf-8", errors="replace")
+            except Exception:
+                res_body = f"<Binary data: {len(getattr(response, 'content', b'') or b'')} bytes>"
+        try:
+            from backend.http2_support import response_http_version, get_response_trailers
+            from backend.grpc_codec import is_grpc_content_type, summarize_grpc, format_grpc_log_summary
+            res_http_version = response_http_version(response)
+            req_ct = ""
+            for _hk, _hv in req_headers.items():
+                if str(_hk).lower() == "content-type":
+                    req_ct = str(_hv)
+                    break
+            res_ct = ""
+            for _hk, _hv in res_headers.items():
+                if str(_hk).lower() == "content-type":
+                    res_ct = str(_hv)
+                    break
+            grpc_detected = bool(is_grpc_content_type(req_ct) or is_grpc_content_type(res_ct))
+            if grpc_detected:
+                _raw_content = getattr(response, "content", None)
+                if isinstance(_raw_content, str):
+                    _raw_content = _raw_content.encode("utf-8", "replace")
+                if _raw_content is None:
+                    _raw_content = (res_body or "").encode("utf-8", "replace")
+                res_body = format_grpc_log_summary(
+                    summarize_grpc(res_headers, _raw_content, get_response_trailers(response), res_ct)
+                )[:5242880]
+        except Exception:
+            pass
     except Exception as ex:
         status_code = 502
         res_body = f"Transport Error: {str(ex)}"
@@ -1256,7 +1453,10 @@ async def repeater_send_request(req: RepeaterSendRequest, db: Session = Depends(
         "request_body": req.body or "",
         "response_headers": res_headers,
         "response_body": res_body,
-        "reasoning": "Manual operator Repeater replay"
+        "reasoning": "Manual operator Repeater replay",
+        "http_version": res_http_version,
+        "grpc_detected": bool(grpc_detected),
+        "h2_upgrade_requested": False,
     }
 
     log_entry = await record_and_broadcast_log(log_payload, db)
@@ -1351,6 +1551,7 @@ async def run_fuzzer_attack_endpoint(req: RunFuzzRequest, request: Request, db: 
         payloads=payloads,
         concurrency=req_concurrency,
         upstream_proxy=proxy,
+        project=req.project,
         payload_type=(req.category if not req.custom_payloads else None)
     )
 
@@ -2998,6 +3199,11 @@ async def trigger_bola_test_endpoint(log_id: int):
         if not log:
             raise HTTPException(status_code=404, detail="Log entry not found")
         req_hdrs = json.loads(log.request_headers) if log.request_headers else {}
+        try:
+            from backend.custom_headers import sanitize_headers
+            req_hdrs = sanitize_headers(req_hdrs, rehydrate=False)
+        except Exception:
+            req_hdrs = {k: v for k, v in (req_hdrs or {}).items() if v != "***"}
         finding = await execute_bola_shadow_replay(
             log_id=log.id,
             project=log.project,
@@ -4352,17 +4558,37 @@ class OpenApiSandboxRequest(BaseModel):
 @app.post("/api/openapi/sandbox-execute")
 async def execute_openapi_sandbox_request(req: OpenApiSandboxRequest):
     """Executes live API request in sandbox explorer with timing and headers."""
+    import httpx
     from backend.forward_proxy import _get_upstream_proxy
+    from backend.custom_headers import request_with_safe_redirects, ScopeBlockedRedirectError
     start_time = time.time()
-    upstream_p = _get_upstream_proxy(req.project or "default")
+    project = (req.project or "default").strip().lower() or "default"
+
+    # Fail-closed unified scope gate BEFORE custom-header injection / any outbound request.
+    try:
+        from backend.scope_policy import check_outbound_scope
+        is_allowed, block_reason = await check_outbound_scope(project, req.url)
+    except Exception as _scope_ex:
+        is_allowed, block_reason = False, f"OUT_OF_SCOPE: scope evaluation error: {_scope_ex}"
+    if not is_allowed:
+        norm_reason = str(block_reason or "OUT_OF_SCOPE").strip()
+        if not norm_reason.upper().startswith("OUT_OF_SCOPE"):
+            norm_reason = f"OUT_OF_SCOPE: {norm_reason}"
+        raise HTTPException(status_code=403, detail=norm_reason)
+
+    upstream_p = _get_upstream_proxy(project)
     proxy_kwargs = {"proxy": upstream_p} if upstream_p else {"proxy": None, "trust_env": False}
     try:
         async with httpx.AsyncClient(verify=False, follow_redirects=False, timeout=15.0, **proxy_kwargs) as client:
-            res = await client.request(
-                method=req.method.upper(),
-                url=req.url,
-                headers=req.headers or {},
-                content=req.body.encode("utf-8") if req.body else None
+            res = await request_with_safe_redirects(
+                client,
+                req.method.upper(),
+                req.url,
+                headers=dict(req.headers or {}),
+                content=req.body.encode("utf-8") if req.body else None,
+                project=project,
+                follow_redirects=True,
+                scope_checker=async_check_scope,
             )
             duration_ms = int((time.time() - start_time) * 1000)
             return {
@@ -4373,6 +4599,10 @@ async def execute_openapi_sandbox_request(req: OpenApiSandboxRequest):
                 "url": req.url,
                 "method": req.method.upper()
             }
+    except ScopeBlockedRedirectError as ex:
+        raise HTTPException(status_code=403, detail=str(ex))
+    except HTTPException:
+        raise
     except Exception as ex:
         duration_ms = int((time.time() - start_time) * 1000)
         return {
@@ -4995,6 +5225,7 @@ class EngagementScopeUpdateRequest(BaseModel):
     denied_cidrs: Optional[List[str]] = None
     allowed_ports: Optional[List[int]] = None
     allowed_domains: Optional[List[str]] = None
+    denied_domains: Optional[List[str]] = None
     allowed_sid_prefixes: Optional[List[str]] = None
     allowed_packages: Optional[List[str]] = None
     allowed_package_cert_hashes: Optional[List[str]] = None
@@ -5032,6 +5263,144 @@ async def put_engagement_scope_endpoint(name: str, req: EngagementScopeUpdateReq
         pass
     await ws_manager.broadcast({"type": "ENGAGEMENT_SCOPE_UPDATED", "project": name.strip().lower(), "scope": scope})
     return {"status": "success", "project": name.strip().lower(), "scope": scope}
+
+
+# ==============================================================================
+# Bug Bounty Program Scope Importer, Duplicate Detection & Program Reports
+# ==============================================================================
+
+def _bounty_project_name(name: Optional[str]) -> str:
+    p = (name or "default").strip().lower()
+    if not p or p in ("all", "*", "any", "global"):
+        return "default"
+    return p
+
+
+def _parse_bounty_threshold(raw: Any, default: float = 0.62) -> float:
+    import math
+    if raw is None:
+        return default
+    if isinstance(raw, bool):
+        raise HTTPException(status_code=400, detail="Invalid threshold")
+    if isinstance(raw, (int, float)):
+        val = float(raw)
+    elif isinstance(raw, str):
+        s = raw.strip().lower()
+        if not s or s in ("true", "false", "yes", "no"):
+            raise HTTPException(status_code=400, detail="Invalid threshold")
+        try:
+            val = float(s)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid threshold")
+    else:
+        raise HTTPException(status_code=400, detail="Invalid threshold")
+    if not math.isfinite(val) or val <= 0 or val > 1:
+        raise HTTPException(status_code=400, detail="threshold must be finite and 0 < threshold <= 1")
+    return val
+
+
+class BountyProgramImportRequest(BaseModel):
+    data: Any = None
+    platform: str = "auto"
+    program_name: str = ""
+    program_url: str = ""
+    filename: str = ""
+    merge: bool = False
+    strict_mode: bool = True
+
+
+@app.get("/api/projects/{name}/program")
+def get_bounty_program_endpoint(name: str):
+    from backend.bounty_program import get_program
+    proj = _bounty_project_name(name)
+    return {"status": "success", "project": proj, "program": get_program(proj)}
+
+
+@app.post("/api/projects/{name}/program/import")
+def import_bounty_program_endpoint(name: str, req: BountyProgramImportRequest):
+    from backend.bounty_program import import_program_scope
+    proj = _bounty_project_name(name)
+    try:
+        result = import_program_scope(
+            proj,
+            req.data,
+            platform=req.platform or "auto",
+            program_name=req.program_name or "",
+            program_url=req.program_url or "",
+            filename=req.filename or "",
+            merge=bool(req.merge),
+            strict_mode=bool(req.strict_mode),
+        )
+    except ValueError as ex:
+        raise HTTPException(status_code=400, detail=str(ex))
+    return result
+
+
+@app.get("/api/projects/{name}/program/report")
+def get_bounty_program_report_endpoint(
+    name: str,
+    finding_ids: Optional[str] = None,
+    format: str = "markdown",
+):
+    from backend.bounty_program import build_program_report
+    proj = _bounty_project_name(name)
+    ids: Optional[List[int]] = None
+    if finding_ids is not None and str(finding_ids).strip():
+        ids = []
+        for token in str(finding_ids).split(","):
+            tok = token.strip()
+            if not tok:
+                continue
+            try:
+                ids.append(int(tok))
+            except ValueError:
+                raise HTTPException(status_code=400, detail=f"Invalid finding_id: {tok}")
+    result = build_program_report(proj, finding_ids=ids, fmt=format)
+    fmt_norm = (format or "markdown").strip().lower()
+    if fmt_norm in ("markdown", "text"):
+        media = "text/markdown" if fmt_norm == "markdown" else "text/plain"
+        return PlainTextResponse(result["markdown"], media_type=media)
+    return result
+
+
+@app.get("/api/findings/{finding_id}/duplicates")
+def get_finding_duplicates_endpoint(
+    finding_id: int,
+    project: Optional[str] = None,
+    threshold: str = Query(default="0.62"),
+    db: Session = Depends(get_db),
+):
+    from backend.bounty_program import find_duplicate_findings, _finding_belongs_to_project
+    threshold_val = _parse_bounty_threshold(threshold)
+    finding = db.query(Finding).filter(Finding.id == finding_id).first()
+    if finding is None:
+        raise HTTPException(status_code=404, detail="Finding not found")
+    proj = _bounty_project_name(project) if project else _bounty_project_name(_finding_project(db, finding))
+    if project and not _finding_belongs_to_project(db, finding, proj):
+        raise HTTPException(status_code=404, detail="Finding not found for project")
+    duplicates = find_duplicate_findings(proj, finding_id, threshold=threshold_val)
+    return {
+        "status": "success",
+        "project": proj,
+        "finding_id": finding_id,
+        "threshold": threshold_val,
+        "duplicates": duplicates,
+    }
+
+
+@app.post("/api/projects/{name}/program/duplicates")
+def analyze_bounty_program_duplicates_endpoint(
+    name: str,
+    threshold: Optional[str] = Query(default=None),
+    body: Optional[Dict[str, Any]] = Body(default=None),
+):
+    from backend.bounty_program import analyze_project_duplicates
+    proj = _bounty_project_name(name)
+    raw_threshold: Any = threshold
+    if raw_threshold is None and isinstance(body, dict):
+        raw_threshold = body.get("threshold")
+    effective = _parse_bounty_threshold(raw_threshold)
+    return analyze_project_duplicates(proj, threshold=effective)
 
 
 class ManualFindingRequest(BaseModel):

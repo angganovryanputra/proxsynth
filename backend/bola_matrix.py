@@ -252,6 +252,24 @@ async def execute_bola_shadow_replay(
     if not domain:
         return None
 
+    # Fail-closed unified scope gate BEFORE any shadow-identity/neighbor replay request.
+    try:
+        from backend.scope_policy import check_outbound_scope
+        _scope_ok, _ = await check_outbound_scope(project or "default", url)
+    except Exception:
+        _scope_ok = False
+    if not _scope_ok:
+        return None
+
+    raw_req_headers = dict(req_headers or {})
+    try:
+        from backend.custom_headers import sanitize_headers
+        # Alternate-identity baseline: never forward literal "***" sentinels and
+        # never add project custom headers into secondary/unauthenticated replays.
+        req_headers = sanitize_headers(raw_req_headers, rehydrate=False)
+    except Exception:
+        req_headers = {k: v for k, v in raw_req_headers.items() if v != "***"}
+
     # Resource id under test (for the echo check in the similarity oracle)
     _rid_match = _RESOURCE_ID_PATH_REGEX.search(parsed.path)
     res_id = _rid_match.group(2) if _rid_match else ""
@@ -456,9 +474,23 @@ async def execute_bola_shadow_replay(
             if target_url == url and target_body == req_body:
                 continue
 
-            # Execute authenticated replay with candidate target URL/body
+            # Scope-check the permuted neighbor target before sending (fail-closed).
             try:
-                auth_test_headers = dict(req_headers)
+                from backend.scope_policy import check_outbound_scope
+                _target_ok, _ = await check_outbound_scope(project or "default", target_url)
+            except Exception:
+                _target_ok = False
+            if not _target_ok:
+                continue
+
+            # Execute authenticated replay with candidate target URL/body (primary identity).
+            try:
+                try:
+                    from backend.custom_headers import apply_custom_headers
+                    primary_headers = apply_custom_headers(dict(raw_req_headers), project, target_url)
+                except Exception:
+                    primary_headers = dict(raw_req_headers)
+                auth_test_headers = dict(primary_headers)
                 auth_test_headers, _ = apply_rotating_user_agent(auth_test_headers, force_rotate=True)
 
                 async with httpx.AsyncClient(verify=False, follow_redirects=False, timeout=8.0, proxy=None, trust_env=False) as client:
@@ -682,7 +714,23 @@ def _bac_identities(project: str, domain: str) -> List[tuple]:
     return out
 
 
-async def _replay_once(method: str, url: str, headers: Dict[str, Any], body: str) -> tuple:
+async def _replay_once(method: str, url: str, headers: Dict[str, Any], body: str, project: str = "default") -> tuple:
+    # Fail-closed unified scope gate BEFORE any identity replay request leaves the process.
+    try:
+        from backend.scope_policy import check_outbound_scope
+        _scope_ok, _ = await check_outbound_scope(project or "default", url)
+    except Exception:
+        _scope_ok = False
+    if not _scope_ok:
+        return 0, ""
+
+    # Identity replay: only drop redaction sentinels; NEVER inject project custom headers
+    # (would re-add owner Authorization/Cookie into secondary/unauthenticated identities).
+    try:
+        from backend.custom_headers import sanitize_headers
+        headers = sanitize_headers(dict(headers or {}), rehydrate=False)
+    except Exception:
+        headers = {k: v for k, v in dict(headers or {}).items() if v != "***"}
     async with httpx.AsyncClient(verify=False, follow_redirects=False, timeout=8.0, proxy=None, trust_env=False) as client:
         res = await client.request(method=method, url=url, headers=headers, content=body if body else None)
         return res.status_code, (res.text or "")
@@ -728,12 +776,51 @@ async def audit_bac_flow(log_id: int, project: str = "default", enumerate_idor: 
         req_body = log.request_body or ""
         orig_status = log.status_code or 0
         orig_body = log.response_body or ""
+        log_project = (getattr(log, "project", "") or "").strip().lower()
         try:
             req_headers = json.loads(log.request_headers) if log.request_headers else {}
         except Exception:
             req_headers = {}
     finally:
         db.close()
+
+    # Fail-closed unified scope gate BEFORE any replay headers/requests are built.
+    # Enforce both the explicit project and the source log's project if they differ.
+    scope_projects = [(project or "default").strip().lower()]
+    if log_project and log_project not in scope_projects:
+        scope_projects.append(log_project)
+    _scope_ok, _scope_reason = True, None
+    for _sp in scope_projects:
+        try:
+            from backend.scope_policy import check_outbound_scope
+            _scope_ok, _scope_reason = await check_outbound_scope(_sp, url)
+        except Exception as _scope_ex:
+            _scope_ok, _scope_reason = False, f"OUT_OF_SCOPE: scope evaluation error: {_scope_ex}"
+        if not _scope_ok:
+            break
+    if not _scope_ok:
+        return {
+            "status": "OUT_OF_SCOPE",
+            "blocked": True,
+            "code": "OUT_OF_SCOPE",
+            "reason": _scope_reason,
+            "error": _scope_reason,
+            "message": f"Blocked by Proxynth Scope Guard: {_scope_reason}",
+            "log_id": log_id,
+            "decision": "BLOCKED_OUT_OF_SCOPE",
+            "vectors_tested": [],
+            "identities_tested": [],
+            "findings_count": 0,
+            "findings": [],
+            "idor_enumeration": [],
+        }
+
+    try:
+        from backend.custom_headers import sanitize_headers
+        # All audited identities are secondary/unauthenticated: drop sentinels only.
+        req_headers = sanitize_headers(dict(req_headers or {}), rehydrate=False)
+    except Exception:
+        req_headers = {k: v for k, v in dict(req_headers or {}).items() if v != "***"}
 
     vectors = classify_bac_vectors(url, method, path, req_body)
     domain = (urllib.parse.urlparse(url).hostname or "").lower()
@@ -764,7 +851,7 @@ async def audit_bac_flow(log_id: int, project: str = "default", enumerate_idor: 
     for role, cookies, auth_hdrs, bearer in identities:
         headers = _apply_identity_headers(req_headers, cookies, auth_hdrs, bearer)
         try:
-            st, body = await _replay_once(method, url, headers, req_body)
+            st, body = await _replay_once(method, url, headers, req_body, project=project)
         except Exception:
             continue
         tested.append(role)
@@ -824,7 +911,7 @@ async def audit_bac_flow(log_id: int, project: str = "default", enumerate_idor: 
                     if cand_url == url and cand_body == req_body:
                         continue
                     try:
-                        st, body = await _replay_once(method, cand_url, headers, cand_body)
+                        st, body = await _replay_once(method, cand_url, headers, cand_body, project=project)
                     except Exception:
                         continue
                     if 200 <= st < 300 and len(body) > 30 and not any(k in body.lower() for k in _ERROR_DENIAL_KEYWORDS):

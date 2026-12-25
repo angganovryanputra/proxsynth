@@ -120,7 +120,8 @@ async def browser_navigate_and_render(
             url=url,
             click_selector=click_selector,
             fill_inputs=fill_inputs,
-            upstream_proxy=proxy_cfg if proxy_cfg else None
+            upstream_proxy=proxy_cfg if proxy_cfg else None,
+            project=target_project
         )
         
         log_payload = {

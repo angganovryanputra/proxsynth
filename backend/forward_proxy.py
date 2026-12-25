@@ -40,6 +40,10 @@ from backend.analyzer import analyze_traffic
 from backend.target_manager import auto_ingest_url_to_target_graph
 from backend.user_agents import apply_rotating_user_agent
 from backend.cache_manager import http_cache
+from backend import http2_support as _h2support
+from backend import grpc_codec as _grpc_codec
+
+_H2_CLIENT_PREFACE = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
 
 _proxy_server: Optional[asyncio.Server] = None
 _is_proxy_running: bool = False
@@ -183,9 +187,11 @@ def _ensure_ca() -> Tuple[Any, Any]:
 
 def get_ssl_context_for_host(hostname: str) -> ssl.SSLContext:
     clean_host = hostname.split(":")[0].strip().lower()
-    if clean_host in _cert_cache:
-        _cert_cache.move_to_end(clean_host)
-        return _cert_cache[clean_host]
+    _alpn = list(_h2support.alpn_protocols())
+    _cache_key = f"{clean_host}|{','.join(_alpn)}"
+    if _cache_key in _cert_cache:
+        _cert_cache.move_to_end(_cache_key)
+        return _cert_cache[_cache_key]
 
     ca_cert, ca_key = _ensure_ca()
     certs_dir = os.path.join(get_ca_dir(), "certs")
@@ -224,15 +230,15 @@ def get_ssl_context_for_host(hostname: str) -> ssl.SSLContext:
 
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.load_cert_chain(cert_path, key_path)
-    # HTTP/2 ALPN readiness: explicitly advertise HTTP/1.1 only so clients fall back cleanly
-    # instead of upgrading to h2 (which would require HTTP/2 framing in the MITM loop).
+    # HTTP/2 ALPN is opt-in (PROXSYNTH_HTTP2_MITM=1): advertise ["h2","http/1.1"]
+    # only when enabled, otherwise keep HTTP/1.1-only fallback behavior.
     try:
-        ctx.set_alpn_protocols(["http/1.1"])
+        ctx.set_alpn_protocols(_alpn)
     except Exception:
         pass
     if len(_cert_cache) >= _MAX_CERT_CACHE:
         _cert_cache.popitem(last=False)
-    _cert_cache[clean_host] = ctx
+    _cert_cache[_cache_key] = ctx
     return ctx
 
 _current_active_projects = []
@@ -508,6 +514,60 @@ def _is_grpc_headers(headers: Any) -> bool:
     return False
 
 
+def _header_content_type(headers: Any) -> str:
+    try:
+        items = headers.items() if hasattr(headers, "items") else []
+        for k, v in items:
+            if str(k).lower() == "content-type":
+                return str(v)
+    except Exception:
+        pass
+    return ""
+
+
+def _grpc_trailer_headers(res_headers: Any) -> Dict[str, Any]:
+    trailers: Dict[str, Any] = {}
+    try:
+        items = res_headers.items() if hasattr(res_headers, "items") else []
+        for k, v in items:
+            if str(k).lower().startswith("grpc-"):
+                trailers[str(k)] = v
+    except Exception:
+        pass
+    return trailers
+
+
+def _build_grpc_log_summary(
+    req_headers: Any,
+    res_headers: Any,
+    res_bytes: bytes,
+    content_type: str = "",
+    trailers: Optional[Dict[str, Any]] = None,
+) -> str:
+    """Builds a compact JSON gRPC summary for HttpLog.response_body (raw bytes untouched)."""
+    try:
+        ct = content_type or _header_content_type(res_headers) or _header_content_type(req_headers)
+        trailer_meta: Dict[str, Any] = dict(trailers or {})
+        if not trailer_meta:
+            trailer_meta = _grpc_trailer_headers(res_headers)
+        summary = _grpc_codec.summarize_grpc(res_headers, res_bytes or b"", trailer_meta, ct)
+        return _grpc_codec.format_grpc_log_summary(summary)
+    except Exception:
+        status = "?"
+        try:
+            for k, v in (res_headers or {}).items():
+                if str(k).lower() == "grpc-status":
+                    status = v
+                    break
+        except Exception:
+            pass
+        try:
+            n = len(res_bytes or b"")
+        except Exception:
+            n = 0
+        return f"<gRPC response status={status} bytes={n}>"
+
+
 _ws_interceptors: List[Any] = []
 
 # ------------------------------------------------------------------------------
@@ -676,20 +736,16 @@ def protocol_metadata(headers: Any = None, method: str = "", url: str = "") -> D
 
 
 def get_proxy_capabilities() -> Dict[str, Any]:
-    """Reports protocol readiness; optional h2 is detected, never required."""
-    h2_available = False
+    """Reports protocol readiness; outbound h2 is used when h2 is installed, inbound MITM is opt-in."""
+    h2_available = _h2support.h2_available()
     h2_version = ""
-    try:
-        spec = importlib.util.find_spec("h2")
-        h2_available = spec is not None
-        if h2_available:
-            try:
-                import h2 as _h2
-                h2_version = str(getattr(_h2, "__version__", "") or "")
-            except Exception:
-                h2_version = ""
-    except Exception:
-        h2_available = False
+    if h2_available:
+        try:
+            import h2 as _h2
+            h2_version = str(getattr(_h2, "__version__", "") or "")
+        except Exception:
+            h2_version = ""
+    _proxy_h2 = _h2support.proxy_http2_enabled()
     return {
         "status": "success",
         "http_version": "HTTP/1.1",
@@ -697,15 +753,22 @@ def get_proxy_capabilities() -> Dict[str, Any]:
             "available": h2_available,
             "library": "h2",
             "version": h2_version,
-            "enabled": False,
+            "enabled": _proxy_h2,
             "opt_in": True,
-            "alpn_protocols": ["http/1.1"],
-            "note": "HTTP/1.1 MITM framing remains active; h2 library is optional",
+            "alpn_protocols": _h2support.alpn_protocols(),
+            "http2_mitm_enabled": _proxy_h2,
+            "grpc_detection": True,
+            "grpc_framing": True,
+            "note": (
+                "HTTP/1.1 MITM framing remains default; TLS ALPN h2 MITM and prior-knowledge H2C "
+                "are enabled with PROXSYNTH_HTTP2_MITM=1; outbound httpx uses h2 over TLS when installed"
+            ),
         },
-        "http2_mitm_enabled": False,
+        "http2_mitm_enabled": _proxy_h2,
         "h2_available": h2_available,
         "grpc_detection": True,
         "grpc_detected_support": True,
+        "grpc_framing": True,
         "ws_relay": True,
         "sse_streaming": True,
         "ws_intercept": get_ws_intercept_status(),
@@ -938,8 +1001,13 @@ async def _handle_ws_upgrade_plain(
             pass
         return True
     try:
+        try:
+            from backend.custom_headers import apply_custom_headers
+            ws_headers = apply_custom_headers(dict(sub_headers), project, url)
+        except Exception:
+            ws_headers = dict(sub_headers)
         req_lines = [f"GET {sub_path} HTTP/1.1"]
-        for k, v in sub_headers.items():
+        for k, v in ws_headers.items():
             if k.lower() in ("proxy-connection", "proxy-authorization"):
                 continue
             req_lines.append(f"{k}: {v}")
@@ -973,7 +1041,7 @@ async def _handle_ws_upgrade_plain(
             "project": project, "agent_id": agent, "source": "FORWARD_PROXY",
             "method": "GET", "url": url, "host": dest_host, "path": sub_path,
             "status_code": status_code, "duration_ms": 0,
-            "request_headers": sub_headers, "request_body": "",
+            "request_headers": ws_headers, "request_body": "",
             "response_headers": {"Upgrade": "websocket", "X-Proxsynth-Protocol": "WS"},
             "response_body": f"<WebSocket upgrade status={status_code}>",
             "reasoning": f"[PROTOCOL: WS] WebSocket MITM relay established for {sub_path}",
@@ -1023,8 +1091,13 @@ async def _handle_ws_upgrade_tls(
             pass
         return True
     try:
+        try:
+            from backend.custom_headers import apply_custom_headers
+            ws_headers = apply_custom_headers(dict(sub_headers), project, url)
+        except Exception:
+            ws_headers = dict(sub_headers)
         req_lines = [f"GET {sub_path} HTTP/1.1"]
-        for k, v in sub_headers.items():
+        for k, v in ws_headers.items():
             if k.lower() in ("proxy-connection", "proxy-authorization"):
                 continue
             req_lines.append(f"{k}: {v}")
@@ -1056,7 +1129,7 @@ async def _handle_ws_upgrade_tls(
             "project": project, "agent_id": agent, "source": "FORWARD_PROXY",
             "method": "GET", "url": url, "host": dest_host, "path": sub_path,
             "status_code": status_code, "duration_ms": 0,
-            "request_headers": sub_headers, "request_body": "",
+            "request_headers": ws_headers, "request_body": "",
             "response_headers": {"Upgrade": "websocket", "X-Proxsynth-Protocol": "WSS"},
             "response_body": f"<WebSocket upgrade status={status_code}>",
             "reasoning": f"[PROTOCOL: WSS] WebSocket MITM relay established for {sub_path}",
@@ -1192,6 +1265,23 @@ async def _proxy_sse_and_log(
 
 async def _dispatch_log(log_payload: Dict[str, Any]):
     """Dispatches log to running backend API or commits directly to SQLite database."""
+    try:
+        from backend.custom_headers import redact_headers, redact_secret_values
+        _log_proj = (log_payload.get("project") or "default").strip().lower()
+        _raw_req_headers = log_payload.get("request_headers")
+        if isinstance(_raw_req_headers, dict) and _raw_req_headers:
+            log_payload["request_headers"] = redact_headers(
+                _log_proj, _raw_req_headers, log_payload.get("url")
+            )
+        _raw_resp_headers = log_payload.get("response_headers")
+        if isinstance(_raw_resp_headers, dict) and _raw_resp_headers:
+            log_payload["response_headers"] = redact_headers(
+                _log_proj, _raw_resp_headers, log_payload.get("url")
+            )
+        if isinstance(log_payload.get("response_body"), str):
+            log_payload["response_body"] = redact_secret_values(_log_proj, log_payload["response_body"])
+    except Exception:
+        pass
     try:
         meta = protocol_metadata(
             log_payload.get("request_headers") or log_payload.get("response_headers"),
@@ -1446,13 +1536,31 @@ async def _handle_intercept_if_active(
             return True, method, url, headers, body
         elif res_data and res_data.get("modified_data"):
             mod = res_data["modified_data"]
-            return (
-                False,
-                mod.get("method", method),
-                mod.get("url", url),
-                mod.get("headers", headers),
-                mod.get("body", body)
-            )
+            # Defense in depth: reconcile operator edits against the original unredacted
+            # trap data so redacted projections/sentinels can never reach upstream.
+            try:
+                from backend.intercept_manager import reconcile_intercept_modified_data
+                mod = reconcile_intercept_modified_data(
+                    project,
+                    {
+                        "project": project,
+                        "method": method,
+                        "url": url,
+                        "headers": headers,
+                        "body": body,
+                    },
+                    mod,
+                )
+            except Exception:
+                mod = None
+            if isinstance(mod, dict):
+                return (
+                    False,
+                    mod.get("method", method),
+                    mod.get("url", url),
+                    mod.get("headers", headers),
+                    mod.get("body", body)
+                )
     except asyncio.TimeoutError:
         pop_intercept_result(trap_id)
 
@@ -1571,6 +1679,13 @@ async def _handle_decrypted_tls_session(
             for ah_k, ah_v in active_auth.items():
                 if ah_k not in fwd_headers and ah_k.lower() not in [k.lower() for k in fwd_headers.keys()]:
                     fwd_headers[ah_k] = ah_v
+
+            # Inject missing per-project custom headers (caller/session auth win)
+            try:
+                from backend.custom_headers import apply_custom_headers
+                fwd_headers = apply_custom_headers(fwd_headers, target_project, full_url)
+            except Exception:
+                pass
 
             # Apply Legitimate Rotating Browser User-Agent
             fwd_headers, _ = apply_rotating_user_agent(fwd_headers, force_rotate=False)
@@ -1732,11 +1847,15 @@ async def _handle_decrypted_tls_session(
                         res_body_text = f"Target Connection Error: {str(ex)}"
                         res_bytes = res_body_text.encode("utf-8")
 
-            # gRPC detection & tagging (preserve trailers/status headers)
+            # gRPC detection & tagging (preserve trailers/status headers and raw forwarded bytes)
             _is_grpc = _is_grpc_headers(fwd_headers) or _is_grpc_headers(res_headers)
             if _is_grpc:
                 res_headers["X-Proxsynth-Protocol"] = "GRPC"
-                _grpc_summary = f"<gRPC response status={res_headers.get('grpc-status', res_headers.get('Grpc-Status', '?'))} bytes={len(res_bytes)}>"
+                _grpc_summary = _build_grpc_log_summary(
+                    fwd_headers, res_headers, res_bytes,
+                    _header_content_type(res_headers) or _header_content_type(fwd_headers),
+                )
+                res_body_text = _grpc_summary
             # Apply Interception Response Modification Rules
             try:
                 from backend.interception_engine import apply_response_rules
@@ -1802,6 +1921,823 @@ async def _handle_decrypted_tls_session(
             pass
 
 
+_H2_RESP_SKIP_HEADERS = {
+    "connection", "keep-alive", "proxy-connection", "transfer-encoding",
+    "upgrade", "content-length", "content-encoding", "trailer", "te",
+}
+_H2_REQ_SKIP_HEADERS = {
+    "connection", "keep-alive", "proxy-connection", "proxy-authorization",
+    "transfer-encoding", "upgrade", "host", "content-length",
+}
+_H2_DEFAULT_MAX_REQUEST_BODY = 10 * 1024 * 1024  # 10 MiB default cap per H2 request stream
+_H2_HEADER_NAME_RE = re.compile(r"^[a-z0-9!#$%&'*+\-.^_`|~]+$")
+# Actual gRPC trailer metadata (initial-response headers like grpc-encoding must stay in HEADERS).
+_H2_GRPC_TRAILER_METADATA_NAMES = {
+    "grpc-status",
+    "grpc-message",
+    "grpc-status-details-bin",
+    "grpc-retry-pushback-ms",
+}
+_H2_FORBIDDEN_TRAILER_HEADERS = set(_H2_RESP_SKIP_HEADERS) | {"host", "proxy-authorization"}
+
+
+def _h2_max_request_body() -> int:
+    """Per-stream H2 request body cap (env override; 10 MiB default)."""
+    for env_name in ("PROXSYNTH_H2_MAX_BODY_SIZE", "PROXSYNTH_MAX_BODY_SIZE"):
+        raw = os.getenv(env_name)
+        if raw is None:
+            continue
+        try:
+            value = int(str(raw).strip())
+            if value > 0:
+                return value
+        except Exception:
+            continue
+    return _H2_DEFAULT_MAX_REQUEST_BODY
+
+
+def _h2_sanitize_trailers(trailers: Any) -> Dict[str, str]:
+    """Keeps only lowercase valid HTTP/2 trailer names (no pseudo/hop-by-hop headers)."""
+    out: Dict[str, str] = {}
+    try:
+        items = trailers.items() if hasattr(trailers, "items") else []
+        for k, v in items:
+            name = str(k).strip()
+            if not name or name in _H2_FORBIDDEN_TRAILER_HEADERS:
+                continue
+            if not _H2_HEADER_NAME_RE.match(name):
+                continue
+            out[name] = str(v).replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
+    except Exception:
+        return {}
+    return out
+
+
+def _h2_request_body_for_log(body: bytes, content_type: str, max_chars: int = 200000) -> str:
+    """Bounded, safe request body representation for H2 HttpLog request_body."""
+    try:
+        if not body:
+            return ""
+        ct = str(content_type or "")
+        ct_low = ct.lower()
+        if _grpc_codec.is_grpc_content_type(ct):
+            try:
+                summary = _grpc_codec.summarize_grpc({"content-type": ct}, body, None, ct)
+                return _grpc_codec.format_grpc_log_summary(summary)
+            except Exception:
+                return f"<Binary request body: {len(body)} bytes>"
+        is_text = bool(ct_low) and any(
+            tok in ct_low
+            for tok in ("text/", "json", "xml", "javascript", "html", "form", "urlencoded", "graphql")
+        )
+        if (ct_low and not is_text) or (not ct_low and b"\x00" in body[:1024]):
+            return f"<Binary request body: {len(body)} bytes>"
+        try:
+            return body.decode("utf-8", errors="replace")[:max_chars]
+        except Exception:
+            return f"<Binary request body: {len(body)} bytes>"
+    except Exception:
+        try:
+            return f"<Binary request body: {len(body)} bytes>"
+        except Exception:
+            return ""
+
+
+def _h2_clean_request_headers(headers: Dict[str, Any]) -> Dict[str, str]:
+    out: Dict[str, str] = {}
+    try:
+        for k, v in (headers or {}).items():
+            lk = str(k).lower().strip()
+            if not lk or lk.startswith(":") or lk in _H2_REQ_SKIP_HEADERS:
+                continue
+            val = str(v).replace("\r", " ").replace("\n", " ")
+            out[str(k)] = val
+    except Exception:
+        pass
+    return out
+
+
+async def _h2_reset_stream(conn, stream_id: int, flush: Any = None) -> None:
+    """Resets an HTTP/2 stream with INTERNAL_ERROR (best-effort; never raises)."""
+    try:
+        error_code = 2  # INTERNAL_ERROR fallback when h2.errors is unavailable
+        try:
+            from h2.errors import ErrorCodes
+            error_code = ErrorCodes.INTERNAL_ERROR
+        except Exception:
+            pass
+        try:
+            conn.reset_stream(stream_id, error_code=error_code)
+        except TypeError:
+            conn.reset_stream(stream_id)
+    except Exception:
+        pass
+    if flush is not None:
+        try:
+            await flush()
+        except Exception:
+            pass
+
+
+async def _h2_send_body(
+    conn,
+    reader,
+    stream_id: int,
+    body: bytes,
+    end_stream: bool,
+    flush: Any,
+    *,
+    st: Optional[Dict[str, Any]] = None,
+    pending_events: Optional[List[Any]] = None,
+    timeout: float = 5.0,
+) -> bool:
+    """Sends an HTTP/2 DATA body respecting flow control.
+
+    Returns True only when the entire body was accepted. Any incomplete send —
+    flow-control wait timeout, peer EOF while bytes remain, flow-control lookup
+    failure, send_data error, or flush error — resets the stream with
+    INTERNAL_ERROR, marks ``st['failed'] = True`` and returns False. It never
+    calls ``conn.end_stream()`` after a partial send, so callers must not send
+    trailers / a clean END_STREAM after a False return.
+    """
+    async def _fail() -> bool:
+        if st is not None:
+            st["failed"] = True
+        await _h2_reset_stream(conn, stream_id, flush)
+        return False
+
+    if not body:
+        if not end_stream:
+            return True
+        try:
+            conn.end_stream(stream_id)
+            await flush()
+            return True
+        except Exception:
+            return await _fail()
+
+    offset = 0
+    total = len(body)
+    while offset < total:
+        try:
+            window = conn.local_flow_control_window(stream_id)
+        except Exception:
+            return await _fail()
+        if window <= 0:
+            # Await WINDOW_UPDATE / client frames. If the peer EOFs (or times out)
+            # while bytes still remain, they can no longer be delivered -> fail.
+            # (When the full body already fit in the window this branch is never
+            # reached, so the normal completion path is never reset by peer EOF.)
+            try:
+                more = await asyncio.wait_for(reader.read(65536), timeout=timeout)
+            except Exception:
+                return await _fail()
+            if not more:
+                return await _fail()
+            try:
+                events = conn.receive_data(more)
+            except Exception:
+                return await _fail()
+            if pending_events is not None and events:
+                pending_events.extend(events)
+            try:
+                await flush()
+            except Exception:
+                return await _fail()
+            continue
+        try:
+            max_frame = conn.max_outbound_frame_size or 16384
+        except Exception:
+            max_frame = 16384
+        size = min(int(window), int(max_frame), total - offset)
+        if size <= 0:
+            return await _fail()
+        piece = body[offset:offset + size]
+        last = offset + size >= total
+        try:
+            conn.send_data(stream_id, piece, end_stream=bool(end_stream and last))
+        except Exception:
+            return await _fail()
+        offset += size
+        try:
+            await flush()
+        except Exception:
+            return await _fail()
+
+    # Full body sent. For a non-empty body with end_stream=True the final DATA
+    # frame already carried END_STREAM; nothing further is required.
+    return True
+
+
+async def _h2_send_response_body(
+    conn,
+    reader,
+    stream_id: int,
+    body: bytes,
+    *,
+    end_stream: bool = True,
+    flush: Any,
+    trailers: Optional[Dict[str, str]] = None,
+    st: Optional[Dict[str, Any]] = None,
+    pending_events: Optional[List[Any]] = None,
+    timeout: float = 5.0,
+) -> bool:
+    """Sends response DATA + optional trailing HEADERS, fail-closed on partial sends.
+
+    On any partial/incomplete body send the stream is reset and NO trailing HEADERS
+    (clean END_STREAM) are emitted. A stream marked failed is never ended cleanly.
+    """
+    body_end_stream = bool(end_stream and not trailers)
+    ok = await _h2_send_body(
+        conn, reader, stream_id, body, body_end_stream, flush,
+        st=st, pending_events=pending_events, timeout=timeout,
+    )
+    if not ok:
+        return False
+    if trailers:
+        if st is not None and st.get("failed"):
+            return False
+        try:
+            conn.send_headers(stream_id, list(trailers.items()), end_stream=True)
+            await flush()
+        except Exception:
+            if st is not None:
+                st["failed"] = True
+            await _h2_reset_stream(conn, stream_id, flush)
+            return False
+    return True
+
+
+async def _handle_h2_session(
+    reader: asyncio.StreamReader,
+    writer: asyncio.StreamWriter,
+    dest_host: Optional[str],
+    dest_port: Optional[int],
+    target_project: str,
+    target_agent: str,
+    scheme: str = "http",
+    tls: bool = False,
+    initial_data: Optional[bytes] = None,
+):
+    """Inbound HTTP/2 proxy lane (TLS ALPN h2 MITM or plaintext prior-knowledge H2C).
+
+    Supports unary and streaming (multi-frame) request/response bodies via
+    h2 (hyper-h2).  Requests are buffered per stream and processed sequentially;
+    HTTP/2 extended CONNECT (WebSocket over h2), server push, and H2C Upgrade
+    over HTTP/1.1 are not supported.
+    """
+    try:
+        from h2.config import H2Configuration
+        from h2.connection import H2Connection
+        from h2.events import (
+            RequestReceived,
+            DataReceived,
+            StreamEnded,
+            StreamReset,
+            WindowUpdated,
+            ConnectionTerminated,
+        )
+    except Exception:
+        try:
+            writer.close()
+        except Exception:
+            pass
+        return
+
+    conn = None
+    try:
+        config = H2Configuration(client_side=False, header_encoding="utf-8")
+        conn = H2Connection(config=config)
+        conn.initiate_connection()
+
+        async def _flush():
+            data = conn.data_to_send()
+            if data:
+                writer.write(data)
+                await writer.drain()
+
+        await _flush()
+
+        pending_events: List[Any] = []
+        to_process: List[Tuple[int, Dict[str, Any]]] = []
+        streams: Dict[int, Dict[str, Any]] = {}
+        connection_closed = False
+        buffered_total = 0  # bytes currently held in stream bodies (incoming + queued)
+
+        if initial_data:
+            try:
+                pending_events.extend(conn.receive_data(initial_data))
+            except Exception:
+                pending_events = []
+            await _flush()
+
+        async def _send_blocked(stream_id: int, block_reason: str):
+            body = f"[!] BLOCKED BY PROXSYNTH SCOPE GUARD: {block_reason}\r\n".encode("utf-8", "replace")
+            try:
+                conn.send_headers(stream_id, [
+                    (":status", "403"),
+                    ("content-type", "text/plain"),
+                    ("x-proxsynth-blocked", "1"),
+                ], end_stream=False)
+                conn.send_data(stream_id, body, end_stream=True)
+                await _flush()
+            except Exception:
+                pass
+
+        async def _send_502(stream_id: int, message: str):
+            body = f"HTTP/2 upstream error: {message}".encode("utf-8", "replace")
+            try:
+                conn.send_headers(stream_id, [
+                    (":status", "502"),
+                    ("content-type", "text/plain"),
+                    ("x-proxsynth-error", "upstream"),
+                ], end_stream=False)
+                conn.send_data(stream_id, body, end_stream=True)
+                await _flush()
+            except Exception:
+                pass
+
+        async def _send_413(stream_id: int, limit: int):
+            body = f"HTTP/2 request body too large (limit {limit} bytes)".encode("utf-8", "replace")
+            try:
+                conn.send_headers(stream_id, [
+                    (":status", "413"),
+                    ("content-type", "text/plain"),
+                    ("x-proxsynth-error", "body-too-large"),
+                ], end_stream=False)
+                conn.send_data(stream_id, body, end_stream=True)
+                await _flush()
+            except Exception:
+                pass
+
+        async def _reject_too_large(stream_id: int, st: Dict[str, Any]):
+            nonlocal buffered_total
+            if st.get("too_large") or st.get("blocked") or st.get("response_sent"):
+                return
+            limit = int(st.get("limit") or _h2_max_request_body())
+            held = len(st.get("body") or b"")
+            if held:
+                st["body"].clear()
+                buffered_total = max(0, buffered_total - held)
+            st["size"] = 0
+            st["phase"] = "rejected"
+            st["too_large"] = True
+            st["response_sent"] = True
+            await _send_413(stream_id, limit)
+            await _dispatch_log({
+                "project": st["project"],
+                "agent_id": st["agent"],
+                "source": "FORWARD_PROXY",
+                "method": st["method"],
+                "url": st["full_url"],
+                "host": st["host"],
+                "path": st["url_path"],
+                "status_code": 413,
+                "duration_ms": int((time.time() - st["start_t"]) * 1000),
+                "request_headers": st["fwd_headers"],
+                "request_body": f"<H2 request body exceeded limit: {limit} bytes>",
+                "response_headers": {"X-Proxsynth-Error": "body-too-large"},
+                "response_body": f"<HTTP/2 request body exceeded limit: {limit} bytes>",
+                "reasoning": f"[HTTP/2] [Auto-Captured via Proxy] Request body too large (> {limit} bytes)",
+                "http_version": "HTTP/2",
+                "grpc_detected": bool(st.get("is_grpc")),
+                "h2_upgrade_requested": False,
+            })
+
+        def _prepare_stream(stream_id: int, hdrs: List[Tuple[Any, Any]]) -> Dict[str, Any]:
+            raw_headers: Dict[str, str] = {}
+            pseudo: Dict[str, str] = {}
+            for k, v in hdrs:
+                ks = str(k)
+                vs = str(v)
+                if ks.startswith(":"):
+                    pseudo[ks] = vs
+                else:
+                    raw_headers[ks] = vs
+            method = (pseudo.get(":method") or "GET").upper()
+            path = pseudo.get(":path") or "/"
+            auth = pseudo.get(":authority") or ""
+            # TLS MITM lane always forces https; never trust a client :scheme pseudo-header.
+            if tls:
+                req_scheme = "https"
+            else:
+                req_scheme = pseudo.get(":scheme") or scheme or "http"
+            if tls and dest_host:
+                _port = dest_port or 443
+                _hostport = dest_host if _port == 443 else f"{dest_host}:{_port}"
+                full_url = f"{req_scheme}://{_hostport}{path}"
+            elif auth:
+                full_url = f"{req_scheme}://{auth}{path}"
+            else:
+                full_url = f"{req_scheme}://unknown{path}"
+            parsed = urllib.parse.urlparse(full_url)
+            host = parsed.netloc
+            url_path = (parsed.path or "/") + (f"?{parsed.query}" if parsed.query else "")
+            fwd_headers = _h2_clean_request_headers(raw_headers)
+            req_ct = _header_content_type(fwd_headers)
+            is_grpc = _grpc_codec.is_grpc_content_type(req_ct)
+
+            # Per-request project/agent resolution for plaintext H2C (like H1 headers);
+            # TLS keeps the CONNECT-derived context.
+            project = target_project
+            agent = target_agent
+            if not tls:
+                low_headers = {str(k).lower(): str(v) for k, v in raw_headers.items()}
+                hdr_proj = (
+                    low_headers.get("x-proxsynth-project")
+                    or low_headers.get("x-proxynth-project")
+                )
+                hdr_agent = (
+                    low_headers.get("x-proxsynth-agent")
+                    or low_headers.get("x-proxynth-agent")
+                )
+                if hdr_proj and hdr_proj.strip():
+                    project = hdr_proj.strip().lower()
+                if hdr_agent and hdr_agent.strip():
+                    agent = hdr_agent.strip()
+            project = (project or "default").strip().lower() or "default"
+            agent = (agent or "primary_agent").strip() or "primary_agent"
+
+            content_length = None
+            for k, v in raw_headers.items():
+                if str(k).lower() == "content-length":
+                    try:
+                        content_length = int(str(v).strip())
+                    except Exception:
+                        content_length = None
+                    break
+            return {
+                "headers": hdrs,
+                "body": bytearray(),
+                "size": 0,
+                "ended": False,
+                "phase": "checking",
+                "response_sent": False,
+                "too_large": False,
+                "blocked": False,
+                "start_t": time.time(),
+                "raw_headers": raw_headers,
+                "pseudo": pseudo,
+                "method": method,
+                "path": path,
+                "full_url": full_url,
+                "host": host,
+                "url_path": url_path,
+                "fwd_headers": fwd_headers,
+                "req_ct": req_ct,
+                "is_grpc": is_grpc,
+                "project": project,
+                "agent": agent,
+                "limit": _h2_max_request_body(),
+                "content_length": content_length,
+            }
+
+        async def _preflight_stream(stream_id: int, st: Dict[str, Any]):
+            project = st["project"]
+            agent = st["agent"]
+            method = st["method"]
+            full_url = st["full_url"]
+            host = st["host"]
+            url_path = st["url_path"]
+            fwd_headers = st["fwd_headers"]
+            is_grpc = st["is_grpc"]
+            start_t = st["start_t"]
+
+            # Scope gate runs on HEADERS, before any request body bytes are buffered.
+            db = SessionLocal()
+            try:
+                is_allowed, block_reason = await async_check_scope(project, full_url, db)
+            finally:
+                db.close()
+            if not is_allowed:
+                st["phase"] = "rejected"
+                st["blocked"] = True
+                st["response_sent"] = True
+                await _send_blocked(stream_id, block_reason or "out of scope")
+                await _dispatch_log({
+                    "project": project,
+                    "agent_id": agent,
+                    "source": "FORWARD_PROXY",
+                    "method": method,
+                    "url": full_url,
+                    "host": host,
+                    "path": url_path,
+                    "status_code": 403,
+                    "duration_ms": int((time.time() - start_t) * 1000),
+                    "request_headers": fwd_headers,
+                    "request_body": "",
+                    "response_headers": {"X-Proxsynth-Blocked": "1"},
+                    "response_body": f"<BLOCKED BY PROXSYNTH SCOPE GUARD: {block_reason}>",
+                    "reasoning": f"[HTTP/2] [Auto-Captured via Proxy] Out of scope: {block_reason}",
+                    "http_version": "HTTP/2",
+                    "grpc_detected": bool(is_grpc),
+                    "h2_upgrade_requested": False,
+                })
+                return
+            st["phase"] = "allowed"
+            if st.get("content_length") is not None and st["content_length"] > st["limit"]:
+                await _reject_too_large(stream_id, st)
+
+        async def _process_stream(stream_id: int, st: Dict[str, Any]):
+            nonlocal buffered_total
+            start_t = st["start_t"]
+            method = st["method"]
+            full_url = st["full_url"]
+            host = st["host"]
+            url_path = st["url_path"]
+            fwd_headers = dict(st["fwd_headers"])
+            project = st["project"]
+            agent = st["agent"]
+            req_ct = st["req_ct"]
+            req_is_grpc = bool(st["is_grpc"])
+            try:
+                req_body_bytes = bytes(st["body"])
+            except Exception:
+                req_body_bytes = b""
+            if st["body"]:
+                buffered_total = max(0, buffered_total - len(st["body"]))
+                st["body"].clear()
+            st["size"] = 0
+
+            # Missing-only custom project headers (caller headers win)
+            try:
+                from backend.custom_headers import apply_custom_headers
+                fwd_headers = apply_custom_headers(fwd_headers, project, full_url)
+            except Exception:
+                pass
+
+            # Match/Replace request rules for text bodies only (never mangle binary gRPC)
+            is_mocked = False
+            mock_res = None
+            if not req_is_grpc and b"\x00" not in req_body_bytes:
+                try:
+                    from backend.interception_engine import apply_request_rules
+                    _body_text = req_body_bytes.decode("utf-8", errors="replace")
+                    is_mocked, method, full_url, fwd_headers, _body_after, mock_res = apply_request_rules(
+                        method, full_url, fwd_headers, _body_text, project
+                    )
+                    req_body_bytes = _body_after.encode("utf-8") if _body_after else b""
+                    parsed = urllib.parse.urlparse(full_url)
+                    host = parsed.netloc
+                    url_path = (parsed.path or "/") + (f"?{parsed.query}" if parsed.query else "")
+                except Exception:
+                    is_mocked = False
+                    mock_res = None
+
+            status_code = 502
+            res_headers: Dict[str, str] = {}
+            res_bytes = b""
+            upstream_trailers: Dict[str, str] = {}
+
+            if is_mocked and isinstance(mock_res, dict):
+                try:
+                    status_code = int(mock_res.get("status_code", 200) or 200)
+                except Exception:
+                    status_code = 200
+                res_headers = {str(k): str(v) for k, v in (mock_res.get("headers") or {}).items()}
+                _mock_body = mock_res.get("body", "")
+                if isinstance(_mock_body, str):
+                    res_bytes = _mock_body.encode("utf-8")
+                else:
+                    res_bytes = bytes(_mock_body or b"")
+            else:
+                upstream_p = _get_upstream_proxy(project)
+                proxy_kwargs: Dict[str, Any] = {"proxy": upstream_p} if upstream_p else {"proxy": None, "trust_env": False}
+                try:
+                    async with httpx.AsyncClient(
+                        http2=_h2support.http2_outbound_enabled(),
+                        verify=False,
+                        follow_redirects=False,
+                        timeout=30.0,
+                        **proxy_kwargs,
+                    ) as client:
+                        resp = await client.request(
+                            method=method,
+                            url=full_url,
+                            headers=fwd_headers,
+                            content=req_body_bytes if req_body_bytes else None,
+                        )
+                        status_code = resp.status_code
+                        res_headers = {str(k): str(v) for k, v in dict(resp.headers).items()}
+                        res_bytes = resp.content or b""
+                        try:
+                            upstream_trailers = _h2support.get_response_trailers(resp)
+                        except Exception:
+                            upstream_trailers = {}
+                except Exception as ex:
+                    status_code = 502
+                    res_headers = {"content-type": "text/plain"}
+                    res_bytes = f"HTTP/2 upstream error: {ex}".encode("utf-8", "replace")
+
+            res_ct = _header_content_type(res_headers)
+            is_grpc = req_is_grpc or _grpc_codec.is_grpc_content_type(res_ct)
+            res_ct_low = (res_ct or "").lower()
+            req_ct_low = (req_ct or "").lower()
+            is_grpc_web = "grpc-web" in res_ct_low or (not res_ct and "grpc-web" in req_ct_low)
+            if is_grpc:
+                res_headers["X-Proxsynth-Protocol"] = "GRPC"
+            log_response_headers = dict(res_headers)
+            log_response_body = ""
+
+            # Trailers: explicit upstream trailers when exposed; otherwise synthesize only real
+            # gRPC trailer metadata (grpc-status/message/details-bin/retry-pushback-ms) from
+            # response headers. Initial headers such as grpc-encoding stay in initial HEADERS.
+            # gRPC-Web carries grpc-status/grpc-message in initial HEADERS (no trailing HEADERS).
+            trailers_to_send: Dict[str, str] = {}
+            if upstream_trailers:
+                trailers_to_send = _h2_sanitize_trailers(upstream_trailers)
+                if is_grpc_web:
+                    for _tk in list(trailers_to_send.keys()):
+                        if _tk in _H2_GRPC_TRAILER_METADATA_NAMES:
+                            trailers_to_send.pop(_tk, None)
+            elif is_grpc and not is_grpc_web:
+                _synthesized = {
+                    str(k).strip().lower(): v
+                    for k, v in res_headers.items()
+                    if str(k).strip().lower() in _H2_GRPC_TRAILER_METADATA_NAMES
+                }
+                trailers_to_send = _h2_sanitize_trailers(_synthesized)
+
+            if is_grpc:
+                log_response_body = _build_grpc_log_summary(
+                    fwd_headers, res_headers, res_bytes, res_ct or req_ct,
+                    trailers=trailers_to_send or None,
+                )
+            else:
+                decoded_body = res_bytes.decode("utf-8", errors="replace")
+                if res_ct and not any(
+                    tok in res_ct.lower()
+                    for tok in ("text", "json", "xml", "javascript", "html", "form", "grpc")
+                ):
+                    log_response_body = f"<Binary response: {len(res_bytes)} bytes>"
+                else:
+                    log_response_body = decoded_body[:200000]
+
+            h2_headers: List[Tuple[str, str]] = [(":status", str(status_code))]
+            for hk, hv in res_headers.items():
+                lk = str(hk).lower().strip()
+                if not lk or lk.startswith(":") or lk in _H2_RESP_SKIP_HEADERS:
+                    continue
+                if trailers_to_send and lk in trailers_to_send:
+                    continue
+                val = str(hv).replace("\r", " ").replace("\n", " ")
+                try:
+                    val.encode("utf-8")
+                except Exception:
+                    val = val.encode("utf-8", "replace").decode("utf-8")
+                h2_headers.append((lk, val))
+
+            try:
+                conn.send_headers(stream_id, h2_headers, end_stream=False)
+                await _flush()
+                await _h2_send_response_body(
+                    conn,
+                    reader,
+                    stream_id,
+                    res_bytes,
+                    end_stream=True,
+                    flush=_flush,
+                    trailers=trailers_to_send or None,
+                    st=st,
+                    pending_events=pending_events,
+                )
+            except Exception:
+                try:
+                    conn.reset_stream(stream_id)
+                except Exception:
+                    pass
+
+            await _dispatch_log({
+                "project": project,
+                "agent_id": agent,
+                "source": "FORWARD_PROXY",
+                "method": method,
+                "url": full_url,
+                "host": host,
+                "path": url_path,
+                "status_code": status_code,
+                "duration_ms": int((time.time() - start_t) * 1000),
+                "request_headers": fwd_headers,
+                "request_body": _h2_request_body_for_log(req_body_bytes, req_ct),
+                "response_headers": log_response_headers,
+                "response_body": log_response_body,
+                "reasoning": ("[PROTOCOL: GRPC] " if is_grpc else "") + f"[HTTP/2] [Auto-Captured via Proxy] {method} {url_path}",
+                "http_version": "HTTP/2",
+                "grpc_detected": bool(is_grpc),
+                "h2_upgrade_requested": False,
+            })
+
+        async def _handle_events(events):
+            nonlocal connection_closed, buffered_total
+            for ev in events:
+                if isinstance(ev, ConnectionTerminated):
+                    connection_closed = True
+                    continue
+                if isinstance(ev, RequestReceived):
+                    hdrs = []
+                    for pair in (ev.headers or []):
+                        if isinstance(pair, (list, tuple)) and len(pair) == 2:
+                            hdrs.append((pair[0], pair[1]))
+                    st = _prepare_stream(ev.stream_id, hdrs)
+                    streams[ev.stream_id] = st
+                    # Scope check runs before subsequent DATA events in this batch are buffered.
+                    await _preflight_stream(ev.stream_id, st)
+                elif isinstance(ev, DataReceived):
+                    st = streams.get(ev.stream_id)
+                    if st is not None:
+                        if st.get("phase") == "allowed" and not st.get("response_sent") and not st.get("too_large"):
+                            chunk = ev.data or b""
+                            if chunk:
+                                limit = int(st.get("limit") or _h2_max_request_body())
+                                conn_cap = max(limit * 2, limit)
+                                if st["size"] + len(chunk) > limit or buffered_total + len(chunk) > conn_cap:
+                                    await _reject_too_large(ev.stream_id, st)
+                                else:
+                                    st["body"].extend(chunk)
+                                    st["size"] += len(chunk)
+                                    buffered_total += len(chunk)
+                        # Any other phase (checking/blocked/rejected): discard body, still ack flow control.
+                    if getattr(ev, "flow_controlled_length", 0):
+                        try:
+                            conn.acknowledge_received_data(ev.flow_controlled_length, ev.stream_id)
+                        except Exception:
+                            pass
+                elif isinstance(ev, StreamEnded):
+                    st = streams.pop(ev.stream_id, None)
+                    if st is not None:
+                        st["ended"] = True
+                        if (
+                            st.get("phase") == "allowed"
+                            and not st.get("response_sent")
+                            and not st.get("too_large")
+                            and not st.get("blocked")
+                        ):
+                            to_process.append((ev.stream_id, st))
+                        else:
+                            held = len(st.get("body") or b"")
+                            if held:
+                                buffered_total = max(0, buffered_total - held)
+                                st["body"].clear()
+                                st["size"] = 0
+                elif isinstance(ev, StreamReset):
+                    st = streams.pop(ev.stream_id, None)
+                    if st is not None:
+                        held = len(st.get("body") or b"")
+                        if held:
+                            buffered_total = max(0, buffered_total - held)
+                            st["body"].clear()
+                            st["size"] = 0
+                elif isinstance(ev, WindowUpdated):
+                    continue
+
+        while not connection_closed:
+            events = []
+            if pending_events:
+                events = pending_events
+                pending_events = []
+            else:
+                try:
+                    data = await reader.read(65536)
+                except Exception:
+                    break
+                if not data:
+                    break
+                try:
+                    events = conn.receive_data(data)
+                except Exception:
+                    break
+            await _handle_events(events)
+            try:
+                await _flush()
+            except Exception:
+                break
+            while to_process:
+                sid, st = to_process.pop(0)
+                try:
+                    await _process_stream(sid, st)
+                except Exception:
+                    await _send_502(sid, "internal proxy error")
+    except Exception:
+        pass
+    finally:
+        try:
+            if conn is not None:
+                try:
+                    conn.close_connection()
+                    tail = conn.data_to_send()
+                    if tail:
+                        writer.write(tail)
+                        await writer.drain()
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        try:
+            writer.close()
+        except Exception:
+            pass
+
+
 async def _handle_client_connection(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
     """Handles an incoming proxy connection from client."""
     try:
@@ -1809,6 +2745,23 @@ async def _handle_client_connection(reader: asyncio.StreamReader, writer: asynci
         line = await reader.readline()
         if not line:
             writer.close()
+            return
+
+        # Plaintext HTTP/2 prior-knowledge (H2C) on the proxy port (opt-in)
+        if line.startswith(b"PRI * HTTP/2.0\r\n") and _h2support.proxy_http2_enabled():
+            try:
+                _need = max(0, len(_H2_CLIENT_PREFACE) - len(line))
+                _rest = await asyncio.wait_for(reader.readexactly(_need), timeout=5.0) if _need else b""
+            except Exception:
+                _rest = b""
+            _preface = line + _rest
+            _ctx_proj, _ctx_agent = get_current_active_context()
+            _h2_project = (_ctx_proj or os.getenv("PROXSYNTH_PROJECT", "default")).strip().lower()
+            _h2_agent = (_ctx_agent or "primary_agent").strip()
+            await _handle_h2_session(
+                reader, writer, None, None, _h2_project, _h2_agent,
+                scheme="http", tls=False, initial_data=_preface,
+            )
             return
 
         line_str = line.decode("utf-8", errors="replace").strip()
@@ -1938,6 +2891,21 @@ async def _handle_client_connection(reader: asyncio.StreamReader, writer: asynci
             except Exception:
                 # If client does not perform TLS handshake or fails, fallback to TCP pass-through tunnel without logging dummy noise
                 await _fallback_tcp_tunnel(reader, writer, dest_host, dest_port)
+                return
+
+            # Opt-in HTTP/2 MITM: dispatch when ALPN negotiated "h2"
+            _alpn_negotiated = None
+            try:
+                _ssl_obj = tls_writer.get_extra_info("ssl_object") or writer.get_extra_info("ssl_object")
+                if _ssl_obj is not None:
+                    _alpn_negotiated = _ssl_obj.selected_alpn_protocol()
+            except Exception:
+                _alpn_negotiated = None
+            if _alpn_negotiated == "h2" and _h2support.proxy_http2_enabled():
+                await _handle_h2_session(
+                    tls_reader, tls_writer, dest_host, dest_port,
+                    target_project, target_agent, scheme="https", tls=True,
+                )
                 return
 
             # Process decrypted HTTP requests inside TLS session
@@ -2071,6 +3039,13 @@ async def _handle_client_connection(reader: asyncio.StreamReader, writer: asynci
         for ah_k, ah_v in active_auth.items():
             if ah_k not in fwd_headers and ah_k.lower() not in [k.lower() for k in fwd_headers.keys()]:
                 fwd_headers[ah_k] = ah_v
+
+        # Inject missing per-project custom headers (caller/session auth win)
+        try:
+            from backend.custom_headers import apply_custom_headers
+            fwd_headers = apply_custom_headers(fwd_headers, target_project, full_url)
+        except Exception:
+            pass
 
         # Apply Legitimate Rotating Browser User-Agent
         fwd_headers, _ = apply_rotating_user_agent(fwd_headers, force_rotate=False)
@@ -2236,11 +3211,15 @@ async def _handle_client_connection(reader: asyncio.StreamReader, writer: asynci
                     res_body_text = f"Gateway Connection Error: {str(ex)}"
                     res_bytes = res_body_text.encode("utf-8")
 
-        # gRPC detection & tagging (preserve trailers/status headers)
+        # gRPC detection & tagging (preserve trailers/status headers and raw forwarded bytes)
         _is_grpc = _is_grpc_headers(fwd_headers) or _is_grpc_headers(res_headers)
         if _is_grpc:
             res_headers["X-Proxsynth-Protocol"] = "GRPC"
-            _grpc_summary = f"<gRPC response status={res_headers.get('grpc-status', res_headers.get('Grpc-Status', '?'))} bytes={len(res_bytes)}>"
+            _grpc_summary = _build_grpc_log_summary(
+                fwd_headers, res_headers, res_bytes,
+                _header_content_type(res_headers) or _header_content_type(fwd_headers),
+            )
+            res_body_text = _grpc_summary
         # Apply Interception Response Modification Rules
         try:
             from backend.interception_engine import apply_response_rules
