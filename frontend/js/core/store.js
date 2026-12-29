@@ -1,7 +1,8 @@
 /* Proxsynth core store + consolidated workspace navigation (P3).
-   - 8 grouped workspaces with nested sub-tabs (replaces 14 flat sidebar items)
+   - 6 groups, always open, so every screen is one click away
+   - the same groups drive the bottom bar in a narrow window
    - hash deep links (#proxy, #findings, #domains, #audit_log, #settings, ...)
-   - keyboard shortcuts Alt+Shift+1..8
+   - keyboard shortcuts Alt+Shift+1..8 (unchanged destinations)
    - consistent project-change / WS telemetry events across modules
    Zero-build, no external dependencies. */
 (function () {
@@ -12,69 +13,64 @@
   function el(tag, attrs, children) { return window.proxsynthUi.el(tag, attrs, children); }
   function clear(n) { return window.proxsynthUi.clear(n); }
 
+  /* The menu. `keys` keeps the original Alt+Shift+1..8 destinations. */
   var WORKSPACES = [
     {
-      id: "traffic", label: "Traffic & Intercept", icon: "radar",
+      id: "traffic", label: "Traffic", icon: "arrow-left-right",
       tabs: [
-        { tab: "proxy", label: "Proxy Traffic", icon: "arrow-left-right" },
-        { tab: "intercept", label: "Intercept Trap", icon: "crosshair" },
+        { tab: "proxy", label: "Requests", icon: "list", keys: 1 },
+        { tab: "intercept", label: "Intercept", icon: "crosshair" },
         { tab: "websocket_frames", label: "WebSockets", icon: "cable" },
+        { tab: "rules", label: "Rewrite rules", icon: "replace" },
       ],
     },
     {
-      id: "manual", label: "Manual Testing", icon: "flask-conical",
+      id: "surface", label: "Targets", icon: "network",
       tabs: [
-        { tab: "repeater", label: "Repeater", icon: "repeat-2" },
+        { tab: "attack_surface", label: "Website and API", icon: "globe", keys: 4 },
+        { tab: "domains", label: "Other systems", icon: "server" },
+      ],
+    },
+    {
+      id: "manual", label: "Test", icon: "flask-conical",
+      tabs: [
+        { tab: "repeater", label: "Repeater", icon: "repeat-2", keys: 2 },
         { tab: "fuzzer", label: "Fuzzer", icon: "zap" },
-        { tab: "rules", label: "Match & Replace", icon: "replace" },
-        { tab: "payload_vault", label: "Payload Vault", icon: "package" },
-        { tab: "openapi_explorer", label: "OpenAPI Sandbox", icon: "file-code-2" },
+        { tab: "payload_vault", label: "Payloads", icon: "package" },
+        { tab: "bola_matrix", label: "Access matrix", icon: "grid-3x3" },
+        { tab: "oast", label: "Callbacks", icon: "radio", keys: 6 },
+        { tab: "sessions", label: "Sessions", icon: "cookie", action: "sessions" },
       ],
     },
     {
-      id: "findings", label: "Findings", icon: "bug",
+      id: "findings", label: "Findings", icon: "shield-alert",
       tabs: [
-        { tab: "findings", label: "Findings & Triage", icon: "shield-alert" },
+        { tab: "findings", label: "Findings", icon: "bug", keys: 3 },
+        { tab: "ci_audit", label: "Security audit", icon: "clipboard-check", keys: 7 },
       ],
     },
     {
-      id: "surface", label: "Attack Surface", icon: "compass",
+      id: "autonomous", label: "Agent", icon: "bot",
       tabs: [
-        { tab: "attack_surface", label: "Surface Graph", icon: "share-2" },
-        { tab: "domains", label: "Multi-Domain Console", icon: "globe" },
+        { tab: "campaign", label: "Campaigns", icon: "play", keys: 5 },
+        { tab: "hypotheses", label: "Hypotheses", icon: "brain-circuit" },
+        { tab: "ai_activity", label: "Activity", icon: "terminal" },
+        { tab: "terminal", label: "Live terminal", icon: "square-terminal", action: "terminal" },
+        { tab: "audit_log", label: "Audit log", icon: "scroll-text" },
       ],
     },
     {
-      id: "autonomous", label: "Autonomous Ops", icon: "cpu",
+      id: "settings", label: "Settings", icon: "sliders-horizontal",
       tabs: [
-        { tab: "campaign", label: "Auto Campaign", icon: "bot" },
-        { tab: "hypotheses", label: "Hypothesis Ledger", icon: "brain-circuit" },
-        { tab: "bola_matrix", label: "BOLA Matrix", icon: "grid-3x3" },
-        { tab: "ai_activity", label: "AI Activity", icon: "terminal" },
-      ],
-    },
-    {
-      id: "auth", label: "Auth & OAST", icon: "key-round",
-      tabs: [
-        { tab: "oast", label: "OAST Engine", icon: "radio" },
-        { tab: "sessions", label: "Session Cookies", icon: "cookie", action: "sessions" },
-      ],
-    },
-    {
-      id: "audit", label: "Audit & Compliance", icon: "file-check-2",
-      tabs: [
-        { tab: "ci_audit", label: "Security Audit", icon: "clipboard-check" },
-        { tab: "audit_log", label: "Audit Log", icon: "scroll-text" },
-      ],
-    },
-    {
-      id: "settings", label: "Scope & Settings", icon: "sliders-horizontal",
-      tabs: [
-        { tab: "scope", label: "Scope Guardrails", icon: "shield-check" },
-        { tab: "settings", label: "CA / mTLS / Bundle", icon: "lock" },
+        { tab: "scope", label: "Scope", icon: "shield-check", keys: 8 },
+        { tab: "settings", label: "Certificates and files", icon: "lock" },
       ],
     },
   ];
+
+  // Screens that moved: old links and bookmarks still land in the right place.
+  var MOVED_TABS = { openapi_explorer: "attack_surface" };
+  var OLD_WORKSPACES = { auth: "oast", audit: "ci_audit" };
 
   var app = null;
   var renderScheduled = false;
@@ -88,6 +84,16 @@
       }
     }
     return null;
+  }
+
+  function tabInfo(tab) {
+    var ws = findWorkspaceByTab(tab);
+    return ws ? ws.tabs.filter(function (t) { return t.tab === tab; })[0] : null;
+  }
+
+  function labelFor(tab) {
+    var info = tabInfo(MOVED_TABS[tab] || tab);
+    return info ? info.label : "";
   }
 
   function workspaceById(id) {
@@ -136,10 +142,9 @@
         if (tab === "oast" && typeof a.fetchOastEvents === "function") a.fetchOastEvents();
         if (tab === "hypotheses" && typeof a.fetchHypotheses === "function") a.fetchHypotheses();
         if (tab === "bola_matrix" && typeof a.fetchBolaMatrix === "function") a.fetchBolaMatrix();
-        if (tab === "attack_surface" && typeof a.fetchAttackSurface === "function") a.fetchAttackSurface();
+        if (tab === "attack_surface" && typeof a.openTargets === "function") a.openTargets();
         if (tab === "rules" && typeof a.fetchInterceptionRules === "function") a.fetchInterceptionRules();
         if (tab === "ai_activity" && typeof a.fetchCommands === "function") { a.fetchCommands(); a.fetchPayloads(); }
-        if (tab === "openapi_explorer" && typeof a.fetchOpenApiExplorer === "function") a.fetchOpenApiExplorer();
         if (tab === "intercept" && typeof a.fetchInterceptStatus === "function") a.fetchInterceptStatus();
         if (tab === "scope" && typeof a.fetchScopeConfig === "function") a.fetchScopeConfig();
       } catch (e) { }
@@ -157,9 +162,13 @@
       if (typeof a.openSessionModal === "function") a.openSessionModal();
       return;
     }
+    var asked = tab;
+    tab = MOVED_TABS[tab] || tab;
     var ws = findWorkspaceByTab(tab);
     if (ws) saveLastTab(ws.id, tab);
+    a.navOpen = false;
     a.currentAppTab = tab;
+    if (asked !== tab) { try { window.dispatchEvent(new CustomEvent("proxsynth-moved-tab", { detail: { from: asked } })); } catch (e) { } }
     try { window.dispatchEvent(new CustomEvent("proxsynth-tab-changed", { detail: { tab: tab, workspace: ws ? ws.id : "" } })); } catch (e) { }
     if (!opts.noHash) {
       try {
@@ -173,6 +182,7 @@
   }
 
   function openWorkspace(wsId, preferredTab) {
+    if (OLD_WORKSPACES[wsId]) { setTab(preferredTab || OLD_WORKSPACES[wsId]); return; }
     var ws = workspaceById(wsId);
     if (!ws) return;
     var tab = preferredTab || lastTab(wsId, ws.tabs[0].tab);
@@ -201,76 +211,82 @@
       if (tab === "hypotheses") return (a.hypothesisAgenda && a.hypothesisAgenda.total_hypotheses) || null;
       if (tab === "bola_matrix") return (a.bolaMatrixData && a.bolaMatrixData.vulnerabilities_detected) || null;
       if (tab === "attack_surface") return a.attackSurfaceData && a.attackSurfaceData.summary ? a.attackSurfaceData.summary.total_endpoints : null;
-      if (tab === "openapi_explorer") return a.openApiEndpointsCount || null;
       if (tab === "ai_activity") return ((a.stats && a.stats.total_commands) || 0) + ((a.stats && a.stats.total_payloads) || 0) || null;
     } catch (e) { }
     return null;
+  }
+
+  // The menu is a full sheet in a narrow window, so it is never collapsed there.
+  var narrow = window.matchMedia ? window.matchMedia("(max-width: 899px)") : { matches: false };
+
+  function openTab(a, t) {
+    a.navOpen = false;
+    if (t.action === "sessions") { if (typeof a.openSessionModal === "function") a.openSessionModal(); }
+    else if (t.action === "terminal") { if (window.proxsynthAgentControls) window.proxsynthAgentControls.open(); }
+    else setTab(t.tab);
+  }
+
+  function navItem(a, t, current) {
+    var active = current === t.tab;
+    var count = t.action ? null : countForTab(a, t.tab);
+    var btn = el("button", {
+      type: "button", class: "ds-nav" + (active ? " is-active" : ""),
+      title: t.keys ? "Alt+Shift+" + t.keys : t.action === "terminal" ? "Alt+J" : null,
+      "aria-current": active ? "page" : null,
+      onclick: function () { openTab(a, t); },
+    }, [el("span", { class: "ds-nav__label", text: t.label })]);
+    if (count) btn.appendChild(el("span", { class: "ds-nav__count" + (t.tab === "intercept" ? " is-waiting" : ""), text: String(count) }));
+    return btn;
   }
 
   function renderNav() {
     var a = getApp();
     var host = navHost();
     if (!a || !host) return;
-    var expanded = a.sidebarExpanded !== false;
     var current = a.currentAppTab || "proxy";
     var activeWs = findWorkspaceByTab(current);
+    var expanded = narrow.matches || a.sidebarExpanded !== false;
     host.setAttribute("data-active-tab", current);
     clear(host);
 
-    host.appendChild(el("div", { class: "ds-rail-group mt-1", style: { display: expanded ? "" : "none" }, text: "Workspaces" }));
-    if (!expanded) host.appendChild(el("div", { class: "h-px mx-2 mb-2", style: { background: "var(--ds-line)" } }));
-
-    WORKSPACES.forEach(function (ws, idx) {
-      var isActive = activeWs && activeWs.id === ws.id;
-      var btn = el("button", {
-        type: "button",
-        class: "ds-nav" + (isActive ? " is-active" : ""),
-        title: ws.label + " (Alt+Shift+" + (idx + 1) + ")",
-        "aria-label": ws.label,
-        "aria-current": isActive ? "page" : "false",
-        style: expanded ? {} : { justifyContent: "center" },
-        onclick: function () { openWorkspace(ws.id); },
-      });
-      var iconWrap = el("span", { class: "ds-nav__icon-wrap", "aria-hidden": "true" });
-      iconWrap.appendChild(el("i", { "data-lucide": ws.icon, class: "ds-nav__icon" }));
-      btn.appendChild(iconWrap);
-      if (expanded) btn.appendChild(el("span", { class: "ds-nav__label", text: ws.label }));
-      host.appendChild(btn);
-
-      if (expanded && isActive) {
-        var sub = el("div", { style: { display: "flex", flexDirection: "column", gap: "2px", margin: "2px 0 6px 14px", paddingLeft: "8px", borderLeft: "1px solid var(--ds-line)" } });
-        ws.tabs.forEach(function (t) {
-          var tabActive = current === t.tab;
-          var count = t.action ? null : countForTab(a, t.tab);
-          var sbtn = el("button", {
-            type: "button",
-            "aria-current": tabActive ? "page" : "false",
-            style: {
-              display: "flex", alignItems: "center", gap: "6px", width: "100%", textAlign: "left",
-              padding: "4px 7px", borderRadius: "6px", cursor: "pointer", fontSize: "11px",
-              fontFamily: "var(--ds-mono)", border: "1px solid " + (tabActive ? "var(--ds-signal-line)" : "transparent"),
-              background: tabActive ? "var(--ds-signal-wash)" : "transparent",
-              color: tabActive ? "var(--ds-signal)" : "var(--ds-ink-dim)",
-            },
-            title: t.label,
-            "aria-label": t.label,
-            onclick: function () {
-              if (t.action === "sessions") { if (typeof a.openSessionModal === "function") a.openSessionModal(); }
-              else setTab(t.tab);
-            },
-          });
-          sbtn.appendChild(el("i", { "data-lucide": t.icon, style: { width: "12px", height: "12px", flexShrink: "0" } }));
-          sbtn.appendChild(el("span", { style: { flex: "1", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }, text: t.label }));
-          if (count) sbtn.appendChild(el("span", { class: "ds-nav__count", style: { marginLeft: "auto" }, text: String(count) }));
-          sub.appendChild(sbtn);
-        });
-        host.appendChild(sub);
+    // In a narrow window the bottom bar already opens the first four groups, so the other two come first here.
+    var groups = narrow.matches ? WORKSPACES.slice(4).concat(WORKSPACES.slice(0, 4)) : WORKSPACES;
+    groups.forEach(function (ws) {
+      var isActive = activeWs === ws;
+      if (expanded) {
+        var group = el("div", { role: "group", "aria-label": ws.label }, [el("div", { class: "ds-rail-group", text: ws.label })]);
+        ws.tabs.forEach(function (t) { group.appendChild(navItem(a, t, current)); });
+        host.appendChild(group);
+        return;
       }
+      host.appendChild(el("button", {
+        type: "button", class: "ds-nav" + (isActive ? " is-active" : ""), title: ws.label, "aria-label": ws.label,
+        "aria-current": isActive ? "page" : null,
+        onclick: function () { openWorkspace(ws.id); },
+      }, [el("span", { class: "ds-nav__icon-wrap" }, [el("i", { "data-lucide": ws.icon, class: "ds-nav__icon" })])]));
     });
+    renderBottomNav(a, activeWs);
+    try { window.proxsynthUi.refreshIcons(host); } catch (e) { }
+  }
 
-    if (window.proxsynthUi && window.proxsynthUi.refreshIcons) {
-      try { window.proxsynthUi.refreshIcons(host); } catch (e) { }
-    }
+  function renderBottomNav(a, activeWs) {
+    var host = document.getElementById("proxsynth-bottom-nav");
+    if (!host) return;
+    clear(host);
+    var inBar = ["traffic", "surface", "manual", "findings"].map(workspaceById);
+    var more = a.navOpen || (activeWs && inBar.indexOf(activeWs) === -1);
+    inBar.forEach(function (ws) {
+      var active = activeWs === ws && !a.navOpen;
+      host.appendChild(el("button", {
+        type: "button", class: active ? "is-active" : "", "aria-current": active ? "page" : null,
+        onclick: function () { a.navOpen = false; openWorkspace(ws.id); scheduleRender(); },
+      }, [el("i", { "data-lucide": ws.icon }), el("span", { text: ws.label })]));
+    });
+    host.appendChild(el("button", {
+      type: "button", id: "moreNavBtn", class: more ? "is-active" : "", "aria-expanded": a.navOpen ? "true" : "false",
+      onclick: function () { a.navOpen = !a.navOpen; scheduleRender(); },
+    }, [el("i", { "data-lucide": a.navOpen ? "x" : "menu" }), el("span", { text: a.navOpen ? "Close" : "More" })]));
+    try { window.proxsynthUi.refreshIcons(host); } catch (e) { }
   }
 
   var wsQueue = [];
@@ -328,9 +344,7 @@
     var raw = (window.location.hash || "").replace(/^#/, "").trim();
     if (!raw) return;
     var tab = raw;
-    if (tab === "domains" || tab === "audit_log" || tab === "settings") { setTab(tab, { noHash: true }); return; }
-    var ws = findWorkspaceByTab(tab);
-    if (ws) setTab(tab, { noHash: true });
+    if (findWorkspaceByTab(MOVED_TABS[tab] || tab)) setTab(tab, { noHash: true });
   }
 
   function patchProjectEvents() {
@@ -358,11 +372,14 @@
   function bindKeys() {
     window.addEventListener("keydown", function (e) {
       if (!e.altKey || !e.shiftKey) return;
-      var n = parseInt(e.key, 10);
-      if (isNaN(n) || n < 1 || n > WORKSPACES.length) return;
+      // With Shift held the key itself reads "!" or "@", so use the position of the key.
+      var n = parseInt((/^(?:Digit|Numpad)(\d)$/.exec(e.code || "") || [])[1] || e.key, 10);
+      var target = null;
+      WORKSPACES.forEach(function (ws) { ws.tabs.forEach(function (t) { if (t.keys === n) target = t.tab; }); });
+      if (!target) return;
       e.preventDefault();
       e.stopPropagation();
-      openWorkspace(WORKSPACES[n - 1].id);
+      setTab(target);
     }, true);
   }
 
@@ -373,7 +390,7 @@
     try {
       if (window.Alpine && typeof Alpine.effect === "function") {
         Alpine.effect(function () {
-          void a.currentAppTab; void a.sidebarExpanded; void a.logs; void a.stats; void a.interceptPending;
+          void a.currentAppTab; void a.sidebarExpanded; void a.navOpen; void a.logs; void a.stats; void a.interceptPending;
           scheduleRender();
         });
       }
@@ -382,10 +399,11 @@
     var legacyLauncher = document.getElementById("pxd-launcher");
     if (legacyLauncher && legacyLauncher.parentNode) legacyLauncher.parentNode.removeChild(legacyLauncher);
     try {
-      var map = { proxy: "traffic", intercept: "traffic", websocket_frames: "traffic", repeater: "manual", fuzzer: "manual", rules: "manual", payload_vault: "manual", findings: "findings", attack_surface: "surface", domains: "surface", campaign: "autonomous", hypotheses: "autonomous", bola_matrix: "autonomous", ai_activity: "autonomous", oast: "auth", ci_audit: "audit", audit_log: "audit", scope: "settings", settings: "settings", openapi_explorer: "manual" };
-      var wsId = map[a.currentAppTab];
-      if (wsId) saveLastTab(wsId, a.currentAppTab);
+      var ws = findWorkspaceByTab(a.currentAppTab);
+      if (ws) saveLastTab(ws.id, a.currentAppTab);
     } catch (e) { }
+    bindKeys();
+    if (narrow.addEventListener) narrow.addEventListener("change", scheduleRender);
     renderNav();
     syncHashToTab();
     window.addEventListener("hashchange", syncHashToTab);
@@ -427,6 +445,7 @@
 
   window.proxsynthStore = {
     workspaces: WORKSPACES,
+    labelFor: labelFor,
     setTab: setTab,
     openWorkspace: openWorkspace,
     getApp: getApp,

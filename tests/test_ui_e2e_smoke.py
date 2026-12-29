@@ -8,12 +8,14 @@ Skips automatically when Playwright or Chromium is unavailable.
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import socket
 import threading
 import time
 import unittest
 import urllib.request
+import uuid
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -204,6 +206,200 @@ class UiE2eSmokeTests(unittest.TestCase):
             self.assertEqual(console_errors, [], f"console errors during interactions: {console_errors}")
         finally:
             context.close()
+
+    def test_project_selector_shows_the_saved_project_after_reload(self):
+        name = f"e2e-selector-{uuid.uuid4().hex[:8]}"  # never collides with a real project
+        context = self.browser.new_context(viewport={"width": 1280, "height": 860})
+        page = context.new_page()
+        try:
+            page.request.post(self.base_url + "/api/projects", data={"name": name})
+            page.add_init_script(f"localStorage.setItem('proxsynth_selected_project', '{name}')")
+            page.goto(self.base_url + "/", wait_until="domcontentloaded", timeout=30000)
+            page.wait_for_function(
+                "(n) => [...document.querySelectorAll('select[x-model=selectedProject] option')].some(o => o.value === n)",
+                arg=name, timeout=15000,
+            )
+            page.wait_for_timeout(200)
+            self.assertEqual(page.eval_on_selector("select[x-model=selectedProject]", "s => s.value"), name)
+        finally:
+            page.request.delete(self.base_url + f"/api/projects/{name}")
+            context.close()
+
+    # ---- Behaviour with a faked API: nothing below writes to the database.
+
+    PROJECT = "e2e-faked"
+    TABS = ("proxy", "intercept", "websocket_frames", "rules", "attack_surface", "domains", "repeater", "fuzzer",
+            "payload_vault", "bola_matrix", "oast", "findings", "ci_audit", "campaign", "hypotheses", "ai_activity",
+            "audit_log", "scope", "settings")
+
+    def open_page(self, tab, answers=None, width=1280):
+        """A page whose API writes never reach the server. `answers` maps (method, path part) to
+        a JSON value or to a function (request body -> (status, JSON value)). Writes are kept in page.sent."""
+        context = self.browser.new_context(viewport={"width": width, "height": 860})
+        self.addCleanup(context.close)
+        page = context.new_page()
+        page.sent, page.problems = [], []
+        page.on("pageerror", lambda err: page.problems.append(str(err)))
+        answers = dict(answers or {})
+        answers.setdefault(("GET", "/api/projects?"), {"projects": [{"name": self.PROJECT, "log_count": 0}]})
+
+        def handle(route):
+            req = route.request
+            path = req.url.split(self.base_url, 1)[-1]
+            body = req.post_data_json if req.method != "GET" and req.post_data else None
+            if req.method != "GET":
+                page.sent.append((req.method, path, body))
+            for (method, part), answer in answers.items():
+                if method == req.method and part in path + "?":
+                    status, value = answer(body) if callable(answer) else (200, answer)
+                    return route.fulfill(status=status, content_type="application/json", body=json.dumps(value))
+            if req.method != "GET":
+                return route.fulfill(status=200, content_type="application/json", body="{}")
+            return route.continue_()
+
+        page.route("**/api/**", handle)
+        page.add_init_script(f"localStorage.setItem('proxsynth_selected_project', '{self.PROJECT}')")
+        page.goto(f"{self.base_url}/#{tab}", wait_until="domcontentloaded", timeout=30000)
+        page.wait_for_function("window.proxsynthStore && window.proxsynthStore.getApp() && window.proxsynthHitl", timeout=15000)
+        page.wait_for_function("(t) => window.proxsynthStore.getApp().currentAppTab === t", arg=tab, timeout=5000)
+        return page
+
+    def writes(self, page, part):
+        return [body for _method, path, body in page.sent if part in path]
+
+    def test_every_screen_fits_a_narrow_window(self):
+        page = self.open_page("proxy", width=390)
+        for tab in self.TABS:
+            page.evaluate("(t) => { window.proxsynthStore.getApp().currentAppTab = t; }", tab)
+            page.wait_for_timeout(250)
+            wide = page.evaluate("document.documentElement.scrollWidth - innerWidth")
+            self.assertLessEqual(wide, 0, f"{tab} is {wide}px too wide")
+        self.assertEqual(page.problems, [])
+
+    def test_approval_reason_is_kept_until_the_server_accepts(self):
+        waiting = {"request_id": "r1", "action_type": "ot_write", "target": "10.0.0.5:502", "project": self.PROJECT,
+                   "risk_level": "HIGH", "details": {"register": 4}, "action_fingerprint": "ab" * 32}
+        replies = [(500, {"detail": "database is locked"}), (200, {"status": "APPROVED"})]
+        page = self.open_page("proxy", {
+            ("GET", "/api/hitl/approvals"): {"approvals": [waiting]},
+            ("POST", "/decide"): lambda _body: replies.pop(0),
+        })
+        page.click("#hitlApprovalFab")
+        page.fill("#hitlReason_r1", "agreed with the plant")
+        page.evaluate("window.proxsynthHitl.refresh()")
+        page.wait_for_timeout(500)
+        self.assertEqual(page.input_value("#hitlReason_r1"), "agreed with the plant")
+        self.assertEqual(page.evaluate("document.activeElement.id"), "hitlReason_r1")
+        for _ in range(2):
+            page.get_by_role("button", name="Approve", exact=True).click()
+            page.wait_for_timeout(300)
+        self.assertEqual([b["reason"] for b in self.writes(page, "/decide")], ["agreed with the plant"] * 2)
+        self.assertIn("database is locked", page.inner_text(".ds-toasts"))
+
+    def wizard(self, answers=None):
+        page = self.open_page("proxy", answers)
+        page.evaluate("window.proxsynthWizard.open()")
+        page.get_by_label("Project name").fill("new-shop")
+        page.get_by_label("Target (optional)").fill("https://shop.example.com")
+        return page
+
+    def next(self, page, times=1):
+        for _ in range(times):
+            page.get_by_role("button", name="Next", exact=True).click()
+
+    def test_setup_refuses_an_existing_project_name(self):
+        page = self.wizard()
+        page.get_by_label("Project name").fill(self.PROJECT)
+        self.next(page)
+        self.assertIn("exists already", page.inner_text(".ds-wizard [role=alert]"))
+        page.get_by_role("button", name="Create without scope").click()
+        self.assertEqual(self.writes(page, "/api/projects"), [])
+
+    def test_setup_saves_the_scope_and_a_token_for_the_target_host_only(self):
+        page = self.wizard()
+        self.next(page, 2)
+        page.locator(".ds-wizard input[type=password]").fill("Bearer abc.def")
+        page.get_by_text("Sign in again when the session expires").click()
+        page.get_by_label("Data to send (JSON)").fill("{user: }")
+        self.next(page)
+        self.assertIn("not valid JSON", page.inner_text(".ds-wizard [role=alert]"))
+        page.get_by_label("Data to send (JSON)").fill("")
+        self.next(page)
+        page.get_by_role("button", name="Create project").click()
+        page.wait_for_selector("#engagementWizardOverlay", state="detached", timeout=5000)
+        self.assertEqual(self.writes(page, "/new-shop/scope")[0]["allowed_hosts"], ["shop.example.com"])
+        strict = self.writes(page, "/new-shop/engagement-scope")[0]
+        self.assertEqual((strict["strict_mode"], strict["default_policy"], strict["allowed_ports"]), (True, "deny", [443]))
+        header = self.writes(page, "/new-shop/headers")[0]
+        self.assertEqual((header["value"], header["host_patterns"], header["is_secret"]),
+                         ("Bearer abc.def", ["shop.example.com"], True))
+        self.assertNotIn("abc.def", page.evaluate("JSON.stringify([window.proxsynthWizard.state, {...sessionStorage}, {...localStorage}])"))
+
+    def test_setup_says_when_the_scope_was_not_saved(self):
+        page = self.wizard({("PUT", "/engagement-scope"): lambda _body: (500, {"detail": "disk is full"})})
+        self.next(page, 3)
+        page.get_by_role("button", name="Create project").click()
+        page.wait_for_selector("#engagementWizardOverlay", state="detached", timeout=5000)
+        said = page.inner_text(".ds-toasts")
+        self.assertIn("disk is full", said)
+        self.assertNotIn("is ready", said)
+
+    def test_cookies_are_not_saved_without_a_host(self):
+        page = self.open_page("proxy")
+        page.evaluate("window.proxsynthStore.getApp().openSessionModal()")
+        page.get_by_label("Cookies", exact=False).first.fill("session=abc")
+        page.get_by_role("button", name="Save session").click()
+        page.wait_for_timeout(200)
+        self.assertEqual(self.writes(page, "/cookies/import"), [])
+        self.assertIn("Enter the host", page.inner_text(".ds-toasts"))
+
+    def test_scope_hosts_separated_by_commas_are_saved_one_by_one(self):
+        page = self.open_page("scope", {
+            ("GET", f"/{self.PROJECT}/scope"): {"scope_enabled": True, "allowed_hosts": [], "blocked_patterns": []},
+            ("GET", f"/{self.PROJECT}/engagement-scope"): {"strict_mode": True},
+        })
+        page.wait_for_function("window.proxsynthStore.getApp().scopeLoadedFor", timeout=5000)
+        page.evaluate("() => { const a = window.proxsynthStore.getApp(); a.scopeForm.allowedRaw = 'a.test, b.test\\nc.test'; return a.saveScopeConfig(); }")
+        self.assertEqual(self.writes(page, f"/{self.PROJECT}/scope")[0]["allowed_hosts"], ["a.test", "b.test", "c.test"])
+
+    def test_a_failed_release_keeps_the_held_request_on_screen(self):
+        page = self.open_page("intercept", {("POST", "/action"): lambda _body: (500, {})})
+        shown = page.evaluate("""async () => {
+          const a = window.proxsynthStore.getApp();
+          a.selectInterceptItem({ id: 'i1', method: 'GET', url: 'https://a.test/', headers: { Host: 'a.test' } });
+          a.interceptRawHeaders = 'Host: a.test\\nX-Edited: 1'; a.interceptEdited = true;
+          await a.resolveIntercept('i1', 'forward');
+          return [a.activeInterceptItem && a.activeInterceptItem.id, a.interceptRawHeaders, a.interceptBusy];
+        }""")
+        self.assertEqual(shown, ["i1", "Host: a.test\nX-Edited: 1", False])
+        self.assertIn("not forwarded", page.inner_text(".ds-toasts"))
+
+    def test_findings_selection_enables_the_bulk_change(self):
+        found = [{"id": i, "title": f"Finding {i}", "severity": "HIGH", "project": self.PROJECT, "verification_status": "UNVERIFIED"} for i in (1, 2)]
+        page = self.open_page("findings", {("GET", "/api/findings"): {"findings": found}})
+        page.get_by_label("Select Finding 1").check()
+        page.get_by_role("button", name="Set status").click()
+        page.wait_for_timeout(300)
+        self.assertEqual([p for m, p, _b in page.sent if m == "PATCH"], ["/api/findings/1"])
+
+    def test_dialogs_take_the_focus_and_give_it_back(self):
+        page = self.open_page("proxy")
+        page.focus("#connectAiBtn")
+        for name in ("showHotkeysModal", "openNewProjectModal"):
+            page.evaluate("(n) => { window.proxsynthStore.getApp()[n] = true; }", name)
+            page.wait_for_timeout(250)
+            self.assertTrue(page.evaluate("Boolean(document.activeElement.closest('[role=dialog]'))"), f"{name} did not take the focus")
+            page.keyboard.press("Escape")
+            page.wait_for_timeout(250)
+            self.assertFalse(page.evaluate("(n) => window.proxsynthStore.getApp()[n]", name), f"Esc did not close {name}")
+            self.assertEqual(page.evaluate("document.activeElement.id"), "connectAiBtn")
+
+    def test_a_copied_repeater_tab_keeps_its_settings(self):
+        page = self.open_page("repeater")
+        copy = page.evaluate("""() => { const a = window.proxsynthStore.getApp(); const t = a.activeRepeaterTab;
+          t.url = 'https://a.test/x'; t.followRedirects = false; a.duplicateRepeaterTab(t.id);
+          const c = a.activeRepeaterTab; return [c.id !== t.id, c.url, c.followRedirects]; }""")
+        self.assertEqual(copy, [True, "https://a.test/x", False])
 
 
 if __name__ == "__main__":

@@ -1,5 +1,4 @@
-/* Proxsynth Scope view helper module (P3 modularization).
-   Synchronizes strict-mode / fail-closed state with EngagementScope and project. */
+/* Scope: loads and saves the strict scope, and shows which project is edited. */
 (function () {
   if (window.proxsynthScope) return;
 
@@ -33,7 +32,8 @@
     if (!mount) return;
     clearNode(mount);
     if (window.proxsynthUi && window.proxsynthUi.isGlobalProject()) {
-      window.proxsynthUi.renderAllProjectBanner(mount);
+      var a = getApp();
+      window.proxsynthUi.renderAllProjectBanner(mount, a && a.scopeLoadedFor);
     }
   }
   function clearNode(n) { while (n && n.firstChild) n.removeChild(n.firstChild); }

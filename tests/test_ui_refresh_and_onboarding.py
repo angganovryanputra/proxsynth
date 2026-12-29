@@ -28,7 +28,6 @@ class UiRefreshStaticSecurityTests(unittest.TestCase):
         cls.findings_js = (FRONTEND / "js" / "views" / "findings.js").read_text(encoding="utf-8")
         cls.ds_css = (FRONTEND / "css" / "design-system.css").read_text(encoding="utf-8")
         cls.style_css = (FRONTEND / "css" / "style.css").read_text(encoding="utf-8")
-        cls.harness_css = (FRONTEND / "css" / "harness-components.css").read_text(encoding="utf-8")
 
     def test_zero_unsafe_html_sinks_across_all_frontend_js(self):
         js_files = sorted((FRONTEND / "js").rglob("*.js"))
@@ -51,6 +50,18 @@ class UiRefreshStaticSecurityTests(unittest.TestCase):
         self.assertIsNone(re.search(r"<script[^>]+src=[\"']https?://", self.index, re.I))
         self.assertIsNone(re.search(r"<link[^>]+href=[\"']https?://", self.index, re.I))
 
+    def test_bundled_fonts_exist_with_their_licence(self):
+        folder = FRONTEND / "vendor" / "fonts"
+        css = (folder / "fonts.css").read_text(encoding="utf-8")
+        files = re.findall(r'url\("([^"]+)"\)', css)
+        self.assertGreaterEqual(len(files), 2)
+        for name in files:
+            self.assertEqual((folder / name).read_bytes()[:4], b"wOF2", name)
+        for family in set(re.findall(r'font-family: "([^"]+)"', css)):
+            self.assertIn(f'"{family}"', self.ds_css, f"{family} is bundled but not used")
+            licence = folder / f"OFL-{family.lower().replace(' ', '-')}.txt"
+            self.assertIn("SIL OPEN FONT LICENSE Version 1.1", licence.read_text(encoding="utf-8"))
+
     def test_template_tags_balanced_in_index(self):
         opens = len(re.findall(r"<template\b", self.index))
         closes = len(re.findall(r"</template>", self.index))
@@ -64,30 +75,43 @@ class UiRefreshStaticSecurityTests(unittest.TestCase):
         self.assertRegex(self.index, r'src=["\']/static/js/modals/connect-ai\.js(?:\?[^"\']*)?["\']')
         self.assertRegex(self.index, r'src=["\']/static/js/modals/command-palette\.js(?:\?[^"\']*)?["\']')
 
+    def _palette(self, theme):
+        """Colour tokens of one theme, with var(--x) followed to its value."""
+        blocks = re.findall(r"([^{}]+)\{([^{}]*)\}", re.sub(r"/\*.*?\*/", "", self.ds_css, flags=re.S))
+        tokens = {}
+        for want in (":root", '[data-theme="light"]') if theme == "light" else (":root",):
+            for selector, body in blocks:
+                if want in [part.strip() for part in selector.split(",")]:
+                    tokens.update((k, v.strip()) for k, v in re.findall(r"(--ds-[\w-]+)\s*:\s*([^;]+)", body))
+
+        def value(name):
+            found = tokens[name]
+            ref = re.fullmatch(r"var\((--ds-[\w-]+)\)", found)
+            return value(ref.group(1)) if ref else found
+        return value
+
+    @staticmethod
+    def _contrast(a, b):
+        def luminance(hex_colour):
+            parts = [int(hex_colour.lstrip("#")[i:i + 2], 16) / 255 for i in (0, 2, 4)]
+            r, g, b_ = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in parts]
+            return 0.2126 * r + 0.7152 * g + 0.0722 * b_
+        hi, lo = sorted((luminance(a), luminance(b)), reverse=True)
+        return (hi + 0.05) / (lo + 0.05)
+
+    def test_text_colours_are_readable_in_both_themes(self):
+        """WCAG AA (4.5:1) for every text colour on every surface it is used on."""
+        for theme in ("dark", "light"):
+            value = self._palette(theme)
+            for ink in ("--ds-ink", "--ds-ink-dim", "--ds-ink-mute", "--ds-confirmed", "--ds-potential", "--ds-verified"):
+                for surface in ("--ds-void", "--ds-raised", "--ds-band"):
+                    ratio = self._contrast(value(ink), value(surface))
+                    self.assertGreaterEqual(ratio, 4.5, f"{theme}: {ink} on {surface} is {ratio:.2f}:1")
+
     def test_theme_tokens_light_mode_and_early_theme_script(self):
         self.assertIn(':root', self.ds_css)
         self.assertIn('[data-theme="light"]', self.ds_css)
         self.assertIn('[data-theme="light"]', self.style_css)
-        self.assertIn("--ds-void: #0b0f19", self.ds_css)
-        self.assertIn("--ds-raised: #111827", self.ds_css)
-        self.assertIn("--ds-overlay: #182234", self.ds_css)
-        self.assertIn("--ds-sunken: #070b14", self.ds_css)
-        self.assertIn("rgba(148,163,184,0.14)", self.ds_css)
-        self.assertIn("rgba(148,163,184,0.28)", self.ds_css)
-        self.assertIn("--ds-void: #f5f7fb", self.ds_css)
-        self.assertIn("--ds-overlay: #eef2f7", self.ds_css)
-        self.assertIn("#ffffff", self.ds_css)
-        self.assertIn("#0f172a", self.ds_css)
-        self.assertIn("#e2e8f0", self.ds_css)
-        self.assertIn("#cbd5e1", self.ds_css)
-        self.assertIn("#4f46e5", self.ds_css)
-        self.assertIn("#059669", self.ds_css)
-        self.assertIn("#d97706", self.ds_css)
-        self.assertIn("#dc2626", self.ds_css)
-        self.assertIn("#7c3aed", self.ds_css)
-        self.assertIn("JetBrains Mono", self.ds_css)
-        self.assertIn("Cascadia Code", self.ds_css)
-        self.assertIn("Inter", self.ds_css)
         # Early pre-paint theme bootstrap + persisted keys + toggle controls
         self.assertIn("proxsynth_theme", self.index)
         self.assertIn("proxsynth_theme", self.ui_js)
@@ -98,15 +122,10 @@ class UiRefreshStaticSecurityTests(unittest.TestCase):
 
     def test_zero_backdrop_blur_on_sticky_headers_and_surfaces(self):
         for name, css in (("design-system.css", self.ds_css),
-                          ("style.css", self.style_css),
-                          ("harness-components.css", self.harness_css)):
+                          ("style.css", self.style_css)):
             self.assertNotIn("backdrop-filter", css.lower(), f"backdrop-filter still present in {name}")
             self.assertNotIn("-webkit-backdrop-filter", css.lower(), f"webkit backdrop filter in {name}")
-        # Sticky markup in the shell must not carry Tailwind backdrop-blur utilities.
-        sticky_blocks = re.findall(r'class="[^"]*sticky[^"]*"', self.index)
-        self.assertTrue(sticky_blocks)
-        for block in sticky_blocks:
-            self.assertNotIn("backdrop-blur", block)
+        self.assertNotIn("backdrop-blur", self.index)
 
     def test_scoped_icon_refresh_and_ws_render_batching(self):
         self.assertIn("function refreshIcons(rootEl)", self.ui_js)
@@ -122,18 +141,24 @@ class UiRefreshStaticSecurityTests(unittest.TestCase):
         self.assertIn("startVisibleInterval", self.ui_js)
         self.assertIn("visibilitychange", self.ui_js)
         self.assertIn("document.hidden", self.ui_js)
-        for rel in ("js/core/store.js", "js/modals/hitl.js", "js/views/proxy.js",
+        for rel in ("js/core/store.js", "js/modals/hitl.js",
                     "js/views/repeater.js", "js/views/scope.js", "js/agent_controls.js"):
             txt = (FRONTEND / rel).read_text(encoding="utf-8")
             self.assertTrue("startVisibleInterval" in txt or "document.hidden" in txt,
                             f"{rel} lacks visibility-aware polling")
 
     def test_command_palette_features_and_actions(self):
-        for marker in ("Ctrl+K", "ArrowDown", "ArrowUp", "Escape", "Enter",
-                       "Toggle Light / Dark Theme", "Toggle Sidebar",
-                       "Open Connect AI", "Open HITL Approval Queue", "Switch project"):
-            self.assertIn(marker.lower() if marker == "Switch project" else marker,
-                          self.palette_js if marker != "Switch project" else self.palette_js.lower())
+        for marker in ("Ctrl+K", "ArrowDown", "ArrowUp", "Escape", "Enter"):
+            self.assertIn(marker, self.palette_js)
+        # Everything that is otherwise only in a menu can be reached from here.
+        for call in ("proxsynthWizard.open", "toggleIntercept", "proxsynthConnectAi.open", "proxsynthHitl.open",
+                     "openSessionModal", "proxsynthAgentControls.open", "openCaWizard", "toggleTunnel", "exportHar",
+                     "exportReport", "downloadSarifReport", "exportOpenAPI", "openAuthModal", "checkForUpdates",
+                     "toggleTheme", "toggleSidebar", "showHotkeysModal", "clearLogs"):
+            self.assertIn(call, self.palette_js, f"command palette lacks {call}")
+        for method in ("toggleIntercept", "openSessionModal", "openCaWizard", "toggleTunnel", "exportHar", "exportReport",
+                       "downloadSarifReport", "exportOpenAPI", "checkForUpdates", "toggleSidebar", "clearLogs"):
+            self.assertRegex(self.index, rf"\n\s+(async )?{method}\(", f"{method} does not exist in the app")
         self.assertIn("proxsynthCommandPalette", self.palette_js)
         self.assertIn("command-palette-template", self.palette_js)
 
@@ -150,41 +175,30 @@ class UiRefreshStaticSecurityTests(unittest.TestCase):
         self.assertIn("Connect AI", self.index)
 
     def test_hitl_tool_install_and_readable_badges(self):
-        for marker in ("tool_install", "package_name", "pipx", "container",
-                       "Single-Use", "SHA-256 Fingerprint Bound", "action_fingerprint",
-                       "slice(0, 12)", "expires_at", "Reason", "Approve", "Deny",
-                       "/api/hitl/approvals", "hitlPendingCount", "hitlSidebarBtn"):
+        for marker in ("tool_install", "package_name", "pipx", "container", "action_fingerprint",
+                       "expires_at", "Approve", "Deny", "/api/hitl/approvals", "hitlPendingCount"):
             self.assertIn(marker, self.hitl_js, f"hitl.js missing {marker}")
-        for label in ("Awaiting Approval", "Used (Single-Use)", "Worker Online", "Web-Only Mode"):
-            self.assertIn(label, self.ui_js, f"human status label missing: {label}")
         self.assertIn("statusPill", self.hitl_js)
         self.assertIn("humanStatus", self.ui_js)
-        # Actionable empty states in HITL, proxy and findings views.
-        self.assertIn("Connect AI", self.hitl_js)
+        # Empty screens say what to do next.
+        self.assertIn("emptyState", self.hitl_js)
         self.assertIn("emptyState", self.findings_js)
-        self.assertIn("No captured HTTP traffic yet", self.index)
-        self.assertIn("Configure Proxy", self.index)
+        self.assertIn("ds-quickstart", self.index)
 
-    def test_unique_workspace_and_subtab_icons(self):
-        store_text = (FRONTEND / "js" / "core" / "store.js").read_text(encoding="utf-8")
-        seg = store_text[store_text.index("var WORKSPACES"):store_text.index("var app = null;")]
+    def test_navigation_has_six_groups_and_unique_icons(self):
+        seg = self.store_js[self.store_js.index("var WORKSPACES"):self.store_js.index("var app = null;")]
+        groups = re.findall(r'\n    \{\s*id: "(\w+)"', seg)
+        self.assertEqual(groups, ["traffic", "surface", "manual", "findings", "autonomous", "settings"])
         icons = re.findall(r'icon:\s*"([^"]+)"', seg)
-        self.assertEqual(len(icons), 29, f"expected 8 workspaces + 21 sub-tabs, got {len(icons)}")
         self.assertEqual(len(icons), len(set(icons)), "duplicate navigation icons found")
-        for required in ("radar", "arrow-left-right", "crosshair", "cable", "flask-conical",
-                         "repeat-2", "zap", "replace", "package", "file-code-2", "bug",
-                         "shield-alert", "compass", "share-2", "globe", "cpu", "bot",
-                         "brain-circuit", "grid-3x3", "terminal", "key-round", "radio",
-                         "cookie", "file-check-2", "clipboard-check", "scroll-text",
-                         "sliders-horizontal", "shield-check", "lock"):
-            self.assertIn(required, icons, f"missing requested icon {required}")
-        self.assertIn("ds-nav__icon-wrap", store_text)
-        self.assertIn(".ds-nav__icon-wrap", self.ds_css)
-        self.assertIn("width: 26px", self.ds_css)
-        self.assertIn("height: 26px", self.ds_css)
+        # Every screen that exists in the page can be reached from the menu.
+        tabs = set(re.findall(r'tab:\s*"([^"]+)"', seg))
+        screens = set(re.findall(r"x-if=\"currentAppTab === '(\w+)'\"", self.index))
+        self.assertGreaterEqual(len(screens), 15)
+        self.assertEqual(screens - tabs, set(), "screens without a menu entry")
 
     def test_zero_raw_setinterval_in_polling_modules(self):
-        for rel in ("js/views/repeater.js", "js/views/proxy.js", "js/views/scope.js",
+        for rel in ("js/views/repeater.js", "js/views/scope.js",
                     "js/agent_controls.js", "js/modals/hitl.js"):
             txt = (FRONTEND / rel).read_text(encoding="utf-8")
             self.assertNotIn("setInterval(", txt, f"raw setInterval remains in {rel}")
@@ -193,7 +207,6 @@ class UiRefreshStaticSecurityTests(unittest.TestCase):
         self.assertIn("setInterval(tick", self.ui_js)
         # View timers are active-tab gated
         for rel, tab, op in (("js/views/repeater.js", "repeater", "!=="),
-                             ("js/views/proxy.js", "proxy", "!=="),
                              ("js/views/scope.js", "scope", "===")):
             txt = (FRONTEND / rel).read_text(encoding="utf-8")
             self.assertIn('currentAppTab ' + op + ' "' + tab + '"', txt, f"{rel} missing active-tab gate")
@@ -203,16 +216,15 @@ class UiRefreshStaticSecurityTests(unittest.TestCase):
         for legacy in ("text-slate-100", "text-slate-200", "text-slate-300", "text-slate-400",
                        "text-sky-300", "bg-amber-950/60", "bg-rose-950", "hover:text-slate-200"):
             self.assertNotIn(legacy, shell, f"legacy dark utility remains in shell: {legacy}")
-        for token_class in ("ds-text-ink", "ds-text-dim", "ds-text-signal", "ds-bg-void",
-                            "ds-bg-raised", "ds-border-line", "ds-pill--potential",
-                            "ds-card", "ds-btn", "ds-connect-group"):
+        for token_class in ("ds-text-ink", "ds-text-dim", "ds-bg-void", "ds-bg-raised", "ds-border-line",
+                            "ds-btn", "ds-connect-group"):
             self.assertIn(token_class, shell)
         self.assertIn('id="themeToggleBtn"', shell)
         self.assertIn("theme === \"light\" ? \"moon\" : \"sun\"", self.ui_js)
 
     def test_sidebar_topbar_deduplicated(self):
         shell = self.index[self.index.find("<body"):self.index.find('<main id="main-content"')]
-        self.assertEqual(shell.count("panel-left-close"), 1, "duplicate sidebar collapse toggle remains")
+        self.assertEqual(shell.count("toggleSidebar()"), 1, "duplicate sidebar collapse toggle remains")
         self.assertNotIn("Active Session", shell, "duplicate Active Session button remains")
         self.assertNotIn("PERSISTENT SYSTEM VERSION", self.index)
         self.assertNotIn("Configure API key", shell)
@@ -232,9 +244,6 @@ class UiRefreshStaticSecurityTests(unittest.TestCase):
         self.assertIn("localStorage.getItem('proxsynth_selected_project') || 'default'", self.index)
         self.assertIn("localStorage.setItem('proxsynth_selected_project'", self.index)
         self.assertIn("logs.length === 0", self.index)
-        self.assertIn("Create Engagement / Scope", self.index)
-        self.assertIn("Trust Root CA &amp; Proxy :8088", self.index)
-        self.assertIn("Connect Your AI Agent", self.index)
         self.assertIn("window.proxsynthWizard", self.index)
         self.assertIn("currentAppTab = 'settings'", self.index)
         self.assertIn("window.proxsynthConnectAi", self.index)

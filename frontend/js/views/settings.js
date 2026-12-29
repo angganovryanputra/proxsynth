@@ -1,5 +1,4 @@
-/* Proxsynth Settings view (P2.2/P2.3/P1.1): Root CA Wizard (PEM/DER/Android hash + Frida snippet),
-   per-project mTLS client cert/key, and Project Bundle export/import. */
+/* Settings: certificate for test devices, client certificate per project, project bundles. */
 (function () {
   if (window.proxsynthSettings) return;
 
@@ -9,264 +8,192 @@
   function currentProject() { return window.proxsynthUi.concreteProject(); }
   function el(tag, attrs, children) { return window.proxsynthUi.el(tag, attrs, children); }
   function clear(n) { return window.proxsynthUi.clear(n); }
-  function toast(title, message, type) { return window.proxsynthUi.toast(title, message, type); }
   function copyText(text) { return window.proxsynthUi.copyText(text); }
-  var state = {
-    caInfo: null, frida: null, mtls: null, busy: false, message: "", error: "",
-    fridaHost: "127.0.0.1", fridaPort: "", fridaHostTouched: false,
-  };
+  var state = { frida: null, fridaHost: "127.0.0.1", fridaPort: "" };
 
-  function keyed(url) {
-    if (window.proxsynthApi && window.proxsynthApi.appendKey) return window.proxsynthApi.appendKey(url);
-    return url;
+  function keyed(url) { return window.proxsynthApi && window.proxsynthApi.appendKey ? window.proxsynthApi.appendKey(url) : url; }
+
+  /* The shell is built once per project. Answers from the server update only their own
+     part, so text typed in another part stays. */
+  var parts = {};
+  function status(part, message, isError) {
+    var node = parts[part];
+    if (!node) return;
+    node.textContent = message || "";
+    node.className = "ds-block__note " + (isError ? "ds-text-confirmed" : "ds-text-verified");
+    node.hidden = !message;
   }
-  function inpStyle(extra) {
-    return Object.assign({
-      width: "100%", boxSizing: "border-box", background: "var(--ds-sunken)", color: "var(--ds-ink)",
-      border: "1px solid var(--ds-line)", borderRadius: "6px", padding: "7px 8px",
-      fontFamily: "var(--ds-mono)", fontSize: "11px",
-    }, extra || {});
+  function busy(part, on) {
+    var mount = document.getElementById("settingsMount");
+    if (mount) mount.querySelectorAll('[data-part="' + part + '"] button').forEach(function (b) { b.disabled = on; });
   }
-  function section(title, subtitle) {
-    var s = el("section", { class: "ds-card", style: { padding: "12px", marginBottom: "12px" } });
-    s.appendChild(el("div", { style: { fontSize: "13px", fontWeight: "700", marginBottom: "2px" }, text: title }));
-    if (subtitle) s.appendChild(el("div", { style: { fontSize: "10px", color: "var(--ds-ink-mute)", marginBottom: "9px" }, text: subtitle }));
-    return s;
+  function readJson(res) {
+    return res.text().then(function (raw) {
+      var d = {};
+      try { d = JSON.parse(raw || "{}"); } catch (e) { d = { detail: String(raw).slice(0, 300) }; }
+      if (res.ok) return d;
+      var why = d.detail || d.error || d.message;
+      if (why && typeof why === "object") why = why.message || JSON.stringify(why);
+      throw new Error(why || "the server answered " + res.status);
+    });
   }
 
   function refresh() {
     var mount = document.getElementById("settingsMount");
     if (!mount) return;
     var proj = currentProject();
-    state.message = ""; state.error = "";
-    render();
     var a = getApp();
-    var livePort = (a && a.proxyPort) ? String(a.proxyPort) : "8088";
-    if (!state.fridaPort) state.fridaPort = livePort;
-    if (!state.fridaHostTouched) state.fridaHost = "127.0.0.1";
-    api("/api/ca/info").then(function (r) { return r.ok ? r.json() : null; }).then(function (d) { state.caInfo = d; render(); }).catch(function () { });
+    if (!state.fridaPort) state.fridaPort = String((a && a.proxyPort) || "8088");
+    build(mount, proj);
+    api("/api/ca/info").then(readJson).then(function (d) {
+      var meta = d.metadata || {};
+      parts.fingerprint.textContent = "SHA-256 " + (meta.sha256 || "not available") + (meta.not_after ? ", valid until " + meta.not_after.slice(0, 10) : "");
+    }).catch(function (e) { parts.fingerprint.textContent = "The certificate details did not load: " + e.message; });
     fetchFridaSnippet();
-    api("/api/projects/" + encodeURIComponent(proj) + "/mtls").then(function (r) { return r.ok ? r.json() : null; }).then(function (d) { state.mtls = d; render(); }).catch(function () { });
+    api("/api/projects/" + encodeURIComponent(proj) + "/mtls").then(readJson)
+      .then(function (d) { if (proj === currentProject()) showMtls(d.configured); })
+      .catch(function (e) { status("mtlsStatus", "The client certificate status did not load: " + e.message, true); });
   }
 
   function fetchFridaSnippet() {
-    var host = String(state.fridaHost || "127.0.0.1").trim() || "127.0.0.1";
-    var port = String(state.fridaPort || "8088").trim() || "8088";
-    return api("/api/ca/frida-snippet?host=" + encodeURIComponent(host) + "&port=" + encodeURIComponent(port))
-      .then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (d) { state.frida = d; render(); })
-      .catch(function () { });
+    var host = String(state.fridaHost || "").trim() || "127.0.0.1";
+    var port = String(state.fridaPort || "").trim() || "8088";
+    return api("/api/ca/frida-snippet?host=" + encodeURIComponent(host) + "&port=" + encodeURIComponent(port)).then(readJson)
+      .then(function (d) { state.frida = d; parts.frida.textContent = fridaText(); })
+      .catch(function (e) { state.frida = null; parts.frida.textContent = "The script did not load: " + e.message; });
+  }
+  function fridaText() {
+    return state.frida ? String(state.frida.launch_snippet || "") + "\n\n" + String(state.frida.frida_script || "") : "";
   }
 
-  function applyFridaTarget(host, port) {
-    state.fridaHost = String(host || "").trim() || "127.0.0.1";
-    state.fridaPort = String(port || state.fridaPort || "8088").trim() || "8088";
-    state.fridaHostTouched = true;
-    return fetchFridaSnippet();
+  function showMtls(configured) {
+    parts.mtlsState.textContent = configured ? "A client certificate is in use." : "No client certificate is set.";
+    parts.mtlsRemove.hidden = !configured;
   }
-
-  function saveMtls(certEl, keyEl) {
-    var proj = currentProject();
-    var cert = certEl ? certEl.value.trim() : "";
-    var key = keyEl ? keyEl.value.trim() : "";
-    if (!cert || !key) { state.error = "Both client certificate PEM and private key PEM are required."; render(); return; }
-    state.busy = true; render();
-    api("/api/projects/" + encodeURIComponent(proj) + "/mtls", {
+  function putMtls(proj, cert, key, done) {
+    busy("mtls", true);
+    return api("/api/projects/" + encodeURIComponent(proj) + "/mtls", {
       method: "PUT", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ client_cert_pem: cert, client_key_pem: key }),
-    }).then(function (r) { return r.json().then(function (d) { if (!r.ok) throw new Error(d.detail || ("HTTP " + r.status)); return d; }); })
-      .then(function (d) {
-        state.busy = false; state.message = "mTLS client certificate saved (encrypted at rest) for project " + proj + ".";
-        state.mtls = { configured: !!d.configured, project: proj };
-        toast("mTLS saved", state.message, "success");
-        render();
-      }).catch(function (e) { state.busy = false; state.error = "mTLS save failed: " + e.message; render(); });
+    }).then(readJson).then(function () { showMtls(!!cert); status("mtlsStatus", done); return true; })
+      .catch(function (e) { status("mtlsStatus", "The certificate was not changed: " + e.message, true); })
+      .then(function (ok) { busy("mtls", false); return ok; });
+  }
+  function saveMtls(proj, certEl, keyEl) {
+    var cert = certEl.value.trim(), key = keyEl.value.trim();
+    if (!cert || !key) return status("mtlsStatus", "Paste both the certificate and its private key.", true);
+    putMtls(proj, cert, key, "Saved. The proxy uses it for " + proj + ".").then(function (ok) { if (ok) { certEl.value = ""; keyEl.value = ""; } });
+  }
+  function clearMtls(proj) {
+    window.proxsynthUi.confirmDialog({
+      title: "Remove the client certificate?", message: "Requests of " + proj + " are sent without it. The private key cannot be read back from Proxsynth.",
+      confirmText: "Remove", danger: true,
+    }).then(function (ok) { if (ok) putMtls(proj, "", "", "The client certificate was removed."); });
   }
 
-  function clearMtls() {
-    var proj = currentProject();
-    state.busy = true; render();
-    api("/api/projects/" + encodeURIComponent(proj) + "/mtls", {
-      method: "PUT", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ client_cert_pem: "", client_key_pem: "" }),
-    }).then(function () { state.busy = false; state.mtls = { configured: false, project: proj }; state.message = "mTLS cleared."; render(); })
-      .catch(function (e) { state.busy = false; state.error = e.message; render(); });
-  }
-
-  function bundleReadError(res) {
-    return res.text().then(function (raw) {
-      if (!raw) return "HTTP " + res.status;
-      try {
-        var j = JSON.parse(raw);
-        var d = j.detail || j.error || j.message;
-        if (d && typeof d === "object") d = d.message || JSON.stringify(d);
-        return String(d || raw);
-      } catch (e) {
-        return String(raw).slice(0, 300);
-      }
-    });
-  }
-
-  function bundleImported(d) {
-    state.busy = false;
-    state.error = "";
-    var extracted = d.extracted_evidence !== undefined ? d.extracted_evidence : (d.evidence_imported || 0);
-    var msg = "Bundle imported into project '" + d.project + "': " + (d.findings_imported || 0) +
-      " finding(s), " + (d.evidence_imported || 0) + " evidence record(s), " + extracted + " extracted evidence file(s).";
-    if (d.hash_mismatch) msg += " Skipped " + d.hash_mismatch + " hash-mismatch entr" + (d.hash_mismatch === 1 ? "y" : "ies") + ".";
-    if (d.rejected_entries) msg += " Rejected " + d.rejected_entries + " unsafe/unknown entr" + (d.rejected_entries === 1 ? "y" : "ies") + ".";
-    state.message = msg;
-    toast("Bundle imported", msg, "success");
-    var a = getApp(); if (a && typeof a.fetchProjects === "function") a.fetchProjects();
-    render();
-  }
-
-  function bundleImportFailed(e) {
-    state.busy = false;
-    state.error = "Import failed: " + (e && e.message ? e.message : String(e));
-    render();
-  }
-
-  function importBundle(fileInput, overrideInput) {
-    var file = fileInput && fileInput.files && fileInput.files[0];
-    if (!file) { state.error = "Choose a bundle .json or .zip file first."; render(); return; }
-    var override = overrideInput ? overrideInput.value.trim() : "";
-    var fname = String(file.name || "").toLowerCase();
-    state.busy = true; state.error = ""; state.message = "";
-    render();
-    if (fname.slice(-4) === ".zip") {
-      // Secure zip import: multipart upload via FormData (do NOT force Content-Type).
+  function importBundle(file, override) {
+    if (!file) return status("bundleStatus", "Choose a .json or .zip bundle first.", true);
+    busy("bundle", true);
+    status("bundleStatus", "");
+    var sent;
+    if (/\.zip$/i.test(file.name || "")) {
       var fd = new FormData();
-      fd.append("file", file, file.name || "bundle.zip");
+      fd.append("file", file, file.name);
       if (override) fd.append("project", override);
-      api("/api/projects/bundle/import-zip", { method: "POST", body: fd })
-        .then(function (r) {
-          if (!r.ok) return bundleReadError(r).then(function (m) { throw new Error(m); });
-          return r.json();
-        })
-        .then(bundleImported)
-        .catch(bundleImportFailed);
-      return;
+      sent = api("/api/projects/bundle/import-zip", { method: "POST", body: fd });
+    } else {
+      sent = file.text().then(function (raw) {
+        var bundle;
+        try { bundle = JSON.parse(raw); } catch (e) { throw new Error("the file is not valid JSON (" + e.message + ")"); }
+        return api("/api/projects/bundle/import", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ bundle: bundle, project: override || null }),
+        });
+      });
     }
-    var reader = new FileReader();
-    reader.onload = function () {
-      var bundle;
-      try { bundle = JSON.parse(String(reader.result || "")); } catch (e) { bundleImportFailed(new Error("Invalid JSON bundle: " + e.message)); return; }
-      api("/api/projects/bundle/import", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ bundle: bundle, project: override || null }),
-      }).then(function (r) {
-        if (!r.ok) return bundleReadError(r).then(function (m) { throw new Error(m); });
-        return r.json();
-      }).then(bundleImported).catch(bundleImportFailed);
-    };
-    reader.onerror = function () { bundleImportFailed(new Error("Failed to read bundle file.")); };
-    reader.readAsText(file);
+    sent.then(readJson).then(function (d) {
+      var files = d.extracted_evidence !== undefined ? d.extracted_evidence : (d.evidence_imported || 0);
+      var msg = "Imported into " + d.project + ": " + (d.findings_imported || 0) + " findings, " + (d.evidence_imported || 0) + " evidence records, " + files + " evidence files.";
+      if (d.hash_mismatch) msg += " " + d.hash_mismatch + " skipped because the hash did not match.";
+      if (d.rejected_entries) msg += " " + d.rejected_entries + " rejected as unsafe or unknown.";
+      status("bundleStatus", msg);
+      var a = getApp(); if (a && typeof a.fetchProjects === "function") a.fetchProjects();
+    }).catch(function (e) { status("bundleStatus", "The bundle was not imported: " + (e && e.message ? e.message : e), true); })
+      .then(function () { busy("bundle", false); });
   }
 
-  function render() {
-    var mount = document.getElementById("settingsMount");
-    if (!mount) return;
+  function block(part, title, note, body) {
+    return el("section", { class: "ds-block", "data-part": part }, [
+      el("h2", { class: "ds-block__title", text: title }),
+      el("p", { class: "ds-block__note", text: note }),
+      el("div", { class: "ds-block__body" }, body),
+    ]);
+  }
+  function download(label, path) { return el("a", { class: "ds-btn", href: keyed(path), target: "_blank", rel: "noopener", text: label }); }
+  function hold(name, node) { parts[name] = node; return node; }
+
+  function build(mount, proj) {
     clear(mount);
-    var proj = currentProject();
-    var wrap = el("div", { style: { height: "100%", overflowY: "auto", padding: "12px", background: "var(--ds-void)", color: "var(--ds-ink)", fontFamily: "var(--ds-mono)", boxSizing: "border-box" } });
-    if (window.proxsynthUi && window.proxsynthUi.isGlobalProject()) {
-      var bannerHost = el("div");
-      window.proxsynthUi.renderAllProjectBanner(bannerHost);
-      wrap.appendChild(bannerHost);
+    parts = {};
+    var field = window.proxsynthUi.field;
+    var blocks = el("div", { class: "ds-blocks" });
+    window.proxsynthUi.renderAllProjectBanner(blocks);
+
+    var host = el("input", { id: "fridaHostInput", type: "text", class: "ds-input ds-mono", value: state.fridaHost });
+    var port = el("input", { id: "fridaPortInput", type: "text", inputmode: "numeric", class: "ds-input ds-mono", value: state.fridaPort });
+    function apply() { state.fridaHost = host.value; state.fridaPort = port.value; fetchFridaSnippet(); }
+    host.addEventListener("change", apply);
+    port.addEventListener("change", apply);
+    function preset(label, value) {
+      return el("button", { type: "button", class: "ds-btn ds-btn--sm", text: label, onclick: function () { if (value) { host.value = value; apply(); } else { host.focus(); host.select(); } } });
     }
-    wrap.appendChild(el("div", { style: { fontSize: "14px", fontWeight: "700", marginBottom: "4px" }, text: "Scope & Settings" }));
-    wrap.appendChild(el("div", { style: { fontSize: "11px", color: "var(--ds-ink-dim)", marginBottom: "12px" }, text: "Active project: " + proj + " · Root CA wizard, per-project mTLS, project bundle export/import." }));
-    if (state.error) wrap.appendChild(el("div", { style: { padding: "8px 10px", marginBottom: "10px", borderRadius: "8px", background: "var(--ds-confirmed-wash)", border: "1px solid var(--ds-confirmed)", color: "var(--ds-confirmed)", fontSize: "11px" }, text: state.error }));
-    if (state.message) wrap.appendChild(el("div", { style: { padding: "8px 10px", marginBottom: "10px", borderRadius: "8px", background: "var(--ds-verified-wash)", border: "1px solid var(--ds-verified)", color: "var(--ds-verified)", fontSize: "11px" }, text: state.message }));
+    blocks.appendChild(block("ca", "Certificate for test devices", "Install it on a device so Proxsynth can read that device's HTTPS traffic.", [
+      el("div", { class: "ds-toolbar" }, [
+        download("PEM (.crt)", "/api/ca/export?format=pem"), download("DER (.cer)", "/api/ca/export?format=der"), download("Android system (.0)", "/api/ca/export?format=android"),
+      ]),
+      hold("fingerprint", el("p", { class: "ds-mono ds-cell-wrap ds-text-dim", text: "Loading the certificate details…" })),
+      el("p", { class: "ds-text-dim" }, ["For the Android system store, copy the .0 file to ", el("code", { class: "ds-mono ds-cell-wrap", text: "/system/etc/security/cacerts/" }), " on a rooted device or emulator."]),
+      el("details", { class: "ds-more" }, [
+        el("summary", { text: "Frida script for apps that pin certificates" }),
+        el("div", { class: "ds-block__body", style: { padding: "8px 0 0" } }, [
+          el("div", { class: "ds-form-pair" }, [field("Address of this computer", host), field("Proxy port", port)]),
+          el("div", { class: "ds-toolbar" }, [preset("This computer", "127.0.0.1"), preset("Android emulator", "10.0.2.2"), preset("Custom LAN IP", "")]),
+          el("p", { class: "ds-text-dim", text: "A physical phone needs the LAN address of this computer, and the proxy has to listen on 0.0.0.0." }),
+          hold("frida", el("pre", { class: "ds-codeview", style: { maxHeight: "260px" }, text: "Loading the script…" })),
+          el("div", { class: "ds-toolbar" }, [el("button", { type: "button", class: "ds-btn", text: "Copy script", onclick: function () { if (state.frida) copyText(fridaText()); } })]),
+        ]),
+      ]),
+    ]));
 
-    // Root CA Wizard
-    var ca = section("Root CA Wizard", "Install the Proxsynth Root CA on test devices so HTTPS interception is trusted.");
-    if (state.caInfo && state.caInfo.metadata) {
-      var meta = state.caInfo.metadata;
-      ca.appendChild(el("div", { style: { fontSize: "11px", color: "var(--ds-ink-dim)", wordBreak: "break-word", marginBottom: "8px" }, text: "SHA-256: " + (meta.sha256_fingerprint || meta.fingerprint_sha256 || meta.fingerprint || "available") }));
-    } else {
-      ca.appendChild(el("div", { style: { fontSize: "11px", color: "var(--ds-ink-mute)", marginBottom: "8px" }, text: "Loading CA metadata…" }));
-    }
-    var dl = el("div", { style: { display: "flex", flexWrap: "wrap", gap: "6px", marginBottom: "10px" } });
-    [["Download PEM (.crt)", "/api/ca/export?format=pem"], ["Download DER (.cer)", "/api/ca/export?format=der"], ["Android System CA (.0 hash)", "/api/ca/export?format=android"]].forEach(function (p) {
-      dl.appendChild(el("a", { class: "ds-btn", href: keyed(p[1]), target: "_blank", rel: "noopener", style: { textDecoration: "none" }, text: p[0] }));
-    });
-    ca.appendChild(dl);
-    ca.appendChild(el("div", { style: { fontSize: "10px", color: "var(--ds-ink-mute)", marginBottom: "6px" }, text: "Android system CA: push the downloaded <subject_hash_old>.0 file to /system/etc/security/cacerts/ (rooted device/emulator)." }));
-    // Target proxy host/port selector for physical devices (LAN IP), Android AVD (10.0.2.2) or local desktop.
-    var fridaCtrl = el("div", { class: "ds-toolbar", style: { display: "flex", flexWrap: "wrap", gap: "6px", alignItems: "center", marginBottom: "8px" } });
-    fridaCtrl.appendChild(el("span", { style: { fontSize: "10px", fontWeight: "700", color: "var(--ds-signal)" }, text: "FRIDA TARGET PROXY" }));
-    var hostInput = el("input", { id: "fridaHostInput", type: "text", class: "ds-input", placeholder: "LAN IP / host (e.g. 192.168.1.20)", value: state.fridaHost || "127.0.0.1", style: { width: "170px" } });
-    hostInput.value = state.fridaHost || "127.0.0.1";
-    var portInput = el("input", { id: "fridaPortInput", type: "text", class: "ds-input", placeholder: "port", value: state.fridaPort || "8088", style: { width: "72px" } });
-    portInput.value = state.fridaPort || "8088";
-    function commitFridaInputs() { applyFridaTarget(hostInput.value, portInput.value); }
-    hostInput.addEventListener("change", commitFridaInputs);
-    portInput.addEventListener("change", commitFridaInputs);
-    hostInput.addEventListener("keydown", function (ev) { if (ev.key === "Enter") commitFridaInputs(); });
-    portInput.addEventListener("keydown", function (ev) { if (ev.key === "Enter") commitFridaInputs(); });
-    fridaCtrl.appendChild(hostInput);
-    fridaCtrl.appendChild(el("span", { style: { color: "var(--ds-ink-mute)" }, text: ":" }));
-    fridaCtrl.appendChild(portInput);
-    [["127.0.0.1 Local", "127.0.0.1"], ["10.0.2.2 Android AVD", "10.0.2.2"], ["Custom LAN IP", ""]].forEach(function (preset) {
-      fridaCtrl.appendChild(el("button", {
-        type: "button", class: "ds-btn", style: { fontSize: "10px", padding: "3px 7px" }, text: preset[0],
-        onclick: function () {
-          if (preset[1]) {
-            hostInput.value = preset[1];
-            applyFridaTarget(preset[1], portInput.value);
-          } else {
-            hostInput.focus();
-            hostInput.select();
-          }
-        },
-      }));
-    });
-    fridaCtrl.appendChild(el("button", {
-      type: "button", class: "ds-btn ds-btn--primary", style: { fontSize: "10px", padding: "3px 7px" }, text: "Apply",
-      onclick: commitFridaInputs,
-    }));
-    ca.appendChild(fridaCtrl);
-    ca.appendChild(el("div", { style: { fontSize: "10px", color: "var(--ds-ink-mute)", marginBottom: "6px" }, text: "Physical Android devices need the host LAN IP (and proxy bound to 0.0.0.0); Android Emulator uses 10.0.2.2. Frida SSL-pinning bypass snippet:" }));
-    if (state.frida) {
-      var fridaBox = el("pre", { class: "ds-codeview", style: { margin: "0 0 6px", padding: "8px", fontSize: "10px", whiteSpace: "pre-wrap", wordBreak: "break-word", maxHeight: "180px", overflow: "auto" }, text: String(state.frida.launch_snippet || "") + "\n--- frida script ---\n" + String(state.frida.frida_script || "") });
-      ca.appendChild(fridaBox);
-      ca.appendChild(el("button", { class: "ds-btn ds-btn--primary", text: "Copy Frida Launch + Script", onclick: function () { copyText(String(state.frida.launch_snippet || "") + "\n\n" + String(state.frida.frida_script || "")); } }));
-    }
-    wrap.appendChild(ca);
+    var cert = el("textarea", { class: "ds-textarea", rows: "4", spellcheck: "false", placeholder: "-----BEGIN CERTIFICATE-----" });
+    var key = el("textarea", { class: "ds-textarea", rows: "4", spellcheck: "false", placeholder: "-----BEGIN PRIVATE KEY-----" });
+    blocks.appendChild(block("mtls", "Client certificate (mTLS)", "For targets that ask the client for a certificate. It is stored encrypted for " + proj + " and is never shown again.", [
+      hold("mtlsState", el("p", { text: "Checking…" })),
+      field("Certificate (PEM)", cert), field("Private key (PEM)", key),
+      el("div", { class: "ds-toolbar" }, [
+        el("button", { type: "button", class: "ds-btn ds-btn--primary", text: "Save certificate", onclick: function () { saveMtls(proj, cert, key); } }),
+        hold("mtlsRemove", el("button", { type: "button", class: "ds-btn ds-btn--danger", text: "Remove certificate", hidden: true, onclick: function () { clearMtls(proj); } })),
+      ]),
+      hold("mtlsStatus", el("p", { role: "status", hidden: true })),
+    ]));
 
-    // Per-project mTLS
-    var mt = section("Per-Project mTLS Client Certificate", "Client cert/key are AES-encrypted at rest and never returned by the API. The forward proxy loads them into httpx/SSLContext for this project.");
-    var configured = !!(state.mtls && state.mtls.configured);
-    mt.appendChild(el("div", { style: { fontSize: "11px", marginBottom: "8px", color: configured ? "var(--ds-verified)" : "var(--ds-ink-dim)" }, text: "Project '" + proj + "': " + (configured ? "mTLS CONFIGURED" : "not configured") }));
-    var certArea = el("textarea", { rows: "4", placeholder: "-----BEGIN CERTIFICATE----- (client certificate PEM)", style: inpStyle({ marginBottom: "6px", resize: "vertical" }) });
-    var keyArea = el("textarea", { rows: "4", placeholder: "-----BEGIN PRIVATE KEY----- (client private key PEM)", style: inpStyle({ marginBottom: "6px", resize: "vertical" }) });
-    certArea.value = ""; keyArea.value = "";
-    mt.appendChild(certArea); mt.appendChild(keyArea);
-    var mtRow = el("div", { style: { display: "flex", gap: "6px", flexWrap: "wrap" } });
-    mtRow.appendChild(el("button", { class: "ds-btn ds-btn--primary", text: state.busy ? "Saving…" : "Save mTLS Cert & Key", disabled: state.busy, onclick: function () { saveMtls(certArea, keyArea); } }));
-    mtRow.appendChild(el("button", { class: "ds-btn ds-btn--danger", text: "Clear mTLS", disabled: state.busy, onclick: clearMtls }));
-    mt.appendChild(mtRow);
-    wrap.appendChild(mt);
-
-    // Project Bundle
-    var bd = section("Project Bundle Export / Import", "Portable JSON bundle: project settings, EngagementScope, findings, evidence metadata/hashes and optional HTTP logs.");
-    var expRow = el("div", { style: { display: "flex", gap: "6px", flexWrap: "wrap", marginBottom: "10px" } });
-    expRow.appendChild(el("a", { class: "ds-btn", href: keyed("/api/projects/" + encodeURIComponent(proj) + "/bundle/export?include_http_logs=false"), target: "_blank", rel: "noopener", style: { textDecoration: "none" }, text: "Export Bundle (no logs)" }));
-    expRow.appendChild(el("a", { class: "ds-btn", href: keyed("/api/projects/" + encodeURIComponent(proj) + "/bundle/export?include_http_logs=true"), target: "_blank", rel: "noopener", style: { textDecoration: "none" }, text: "Export Bundle (+ HTTP logs)" }));
-    expRow.appendChild(el("a", { class: "ds-btn ds-btn--primary", href: keyed("/api/projects/" + encodeURIComponent(proj) + "/bundle/export?format=zip&include_http_logs=false"), target: "_blank", rel: "noopener", style: { textDecoration: "none" }, text: "Export Bundle (.zip + evidence)" }));
-    bd.appendChild(expRow);
-    var fileInput = el("input", { type: "file", accept: ".json,.zip,application/json,application/zip", style: inpStyle({ marginBottom: "6px" }) });
-    var overrideInput = el("input", { type: "text", placeholder: "Import as project (optional override)", style: inpStyle({ marginBottom: "6px" }) });
-    bd.appendChild(fileInput); bd.appendChild(overrideInput);
-    bd.appendChild(el("button", { class: "ds-btn ds-btn--primary", text: state.busy ? "Working…" : "Import Bundle", disabled: state.busy, onclick: function () { importBundle(fileInput, overrideInput); } }));
-    wrap.appendChild(bd);
-
-    mount.appendChild(wrap);
+    var base = "/api/projects/" + encodeURIComponent(proj) + "/bundle/export?";
+    var file = el("input", { type: "file", class: "ds-input", accept: ".json,.zip,application/json,application/zip" });
+    var name = el("input", { type: "text", class: "ds-input" });
+    blocks.appendChild(block("bundle", "Move a project", "A bundle holds the settings, scope, findings and evidence of a project, so you can open it in another Proxsynth.", [
+      el("div", { class: "ds-toolbar" }, [
+        download("Export with evidence (.zip)", base + "format=zip&include_http_logs=false"),
+        download("Export (.json)", base + "include_http_logs=false"),
+        download("Export with requests (.json)", base + "include_http_logs=true"),
+      ]),
+      el("div", { class: "ds-form-pair" }, [field("Bundle to import", file), field("Import as project", name, "Optional. Empty keeps the name in the bundle.")]),
+      el("div", { class: "ds-toolbar" }, [el("button", { type: "button", class: "ds-btn", text: "Import bundle", onclick: function () { importBundle(file.files[0], name.value.trim()); } })]),
+      hold("bundleStatus", el("p", { role: "status", hidden: true })),
+    ]));
+    mount.appendChild(el("div", { class: "ds-work" }, [blocks]));
   }
 
   window.proxsynthSettings = { refresh: refresh, state: state, open: function () { var a = getApp(); if (a) a.currentAppTab = "settings"; refresh(); } };
-  window.addEventListener("proxsynth-project-changed", function () { if (document.getElementById("settingsMount")) refresh(); });
-  document.addEventListener("DOMContentLoaded", function () { setTimeout(function () { if (document.getElementById("settingsMount")) refresh(); }, 800); });
+  window.addEventListener("proxsynth-project-changed", refresh);
+  document.addEventListener("DOMContentLoaded", function () { setTimeout(refresh, 800); });
 })();

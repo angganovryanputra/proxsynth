@@ -19,16 +19,14 @@
     return targetUrl + (targetUrl.indexOf("?") !== -1 ? "&" : "?") + "q=" + FUZZ_MARKER;
   }
 
-  function loadPayload(payload, category) {
+  function loadPayload(payload) {
     var a = getApp();
     if (!a) return;
     a.fuzzerForm.url = ensureFuzzerMarker(a.fuzzerForm.url);
-    a.fuzzerForm.category = category || "custom";
+    // "custom" keeps this payload. Any other category would load its own list over it.
+    a.fuzzerForm.category = "custom";
     a.fuzzerForm.payloadsRaw = String(payload || "");
     a.currentAppTab = "fuzzer";
-    if (typeof a.loadFuzzerCategory === "function") { try { a.loadFuzzerCategory(); } catch (e) { } }
-    // Re-apply custom payloads after category reload (loadFuzzerCategory may overwrite).
-    a.fuzzerForm.category = category || "custom";
   }
   window.proxsynthFuzzer = { open: open, loadPayload: loadPayload };
 })();

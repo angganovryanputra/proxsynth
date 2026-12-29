@@ -1,4 +1,4 @@
-"""Static assertions for the Multi-Domain Console UI (no browser required)."""
+"""Static assertions for the "Other systems" screen (no browser required)."""
 
 import re
 import unittest
@@ -22,9 +22,7 @@ class DomainUiStaticTests(unittest.TestCase):
             "frontend/index.html must include <script src='/static/js/domains.js'></script>",
         )
 
-    def test_console_branding_launcher_and_platform_tabs(self):
-        self.assertIn("Multi-Domain Console", self.js)
-        self.assertIn("Domains", self.js)
+    def test_platform_tabs(self):
         for tab in ("WEB", "NETWORK", "AD", "MOBILE", "FIRMWARE", "OT"):
             self.assertIn(f'"{tab}"', self.js, f"platform tab {tab} missing from TABS")
 
@@ -42,7 +40,7 @@ class DomainUiStaticTests(unittest.TestCase):
             "debuggable",
             "cyclonedx",
             "purdue",
-            "iec62443",
+            "iec62443_ref",
             "services",
         ):
             self.assertIn(marker, self.js, f"expected platform block field '{marker}'")
@@ -70,8 +68,8 @@ class DomainUiStaticTests(unittest.TestCase):
     def test_dom_rendering_is_xss_safe(self):
         self.assertNotIn("innerHTML", self.js)
         self.assertIsNone(re.search(r"innerHTML\s*=\s*`", self.js))
-        self.assertIn("createElement", self.js)
         self.assertIn("createTextNode", self.js)
+        self.assertIn("window.proxsynthUi", self.js)
         self.assertIn("textContent", self.js)
         self.assertNotRegex(self.js, r"\balert\s*\(")
         self.assertIn("window.proxsynthDomains", self.js)

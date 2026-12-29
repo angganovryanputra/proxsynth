@@ -94,17 +94,17 @@
     ops.forEach(function (op) { stats[op.type] = (stats[op.type] || 0) + 1; });
     var summary = document.createElement("div");
     summary.className = "ds-diff-summary";
-    summary.appendChild(document.createTextNode("Baseline ⇄ Current · +" + stats.add + " added · -" + stats.del + " removed · " + stats.same + " unchanged"));
+    summary.appendChild(document.createTextNode(stats.add + (stats.add === 1 ? " line added, " : " lines added, ") + stats.del + " removed, " + stats.same + " unchanged"));
     mount.appendChild(summary);
 
     var header = document.createElement("div");
     header.className = "ds-diff-row ds-diff-header";
     var h1 = document.createElement("span");
     h1.className = "ds-diff-cell";
-    h1.textContent = "BASELINE (pinned)";
+    h1.textContent = "Baseline";
     var h2 = document.createElement("span");
     h2.className = "ds-diff-cell";
-    h2.textContent = "CURRENT RESPONSE";
+    h2.textContent = "This response";
     header.appendChild(h1);
     header.appendChild(h2);
     mount.appendChild(header);
@@ -138,7 +138,6 @@
     });
   }
 
-  var lastDiffSig = "";
   function renderRepeaterDomDiff() {
     var mount = document.getElementById("repeaterDomDiffMount");
     if (!mount) return;
@@ -148,18 +147,19 @@
     var baseline = tab.baselineResponse;
     var current = tab.response;
     if (!baseline || !current) {
-      if (lastDiffSig !== "empty") {
-        lastDiffSig = "empty";
+      if (mount.dataset.diff !== "empty") {
+        mount.dataset.diff = "empty";
         while (mount.firstChild) mount.removeChild(mount.firstChild);
-        mount.appendChild(document.createTextNode("Pin a baseline response (Set Current as Baseline) to diff subsequent sends line-by-line."));
+        mount.appendChild(document.createTextNode("Pin a response as the baseline to compare the next ones with it."));
       }
       return;
     }
     var baseBody = baseline.response_body || "";
     var curBody = current.response_body || "";
     var sig = String(baseline.id || baseline.status_code || baseBody.length) + "|" + baseBody.length + "|" + String(current.id || current.status_code || curBody.length) + "|" + curBody.length + "|" + (baseBody.slice(0, 64)) + "|" + (curBody.slice(0, 64));
-    if (sig === lastDiffSig) return;
-    lastDiffSig = sig;
+    // Kept on the element: it is a new, empty element each time the screen opens.
+    if (sig === mount.dataset.diff) return;
+    mount.dataset.diff = sig;
     renderSideBySide(mount, baseBody, curBody);
   }
 
@@ -168,21 +168,11 @@
     var mount = document.getElementById("bolaDomDiffMount");
     if (!mount || !candidate) return;
     while (mount.firstChild) mount.removeChild(mount.firstChild);
-    var header = document.createElement("div");
-    header.className = "ds-toolbar";
-    header.style.padding = "8px 10px";
-    header.style.borderBottom = "1px solid var(--ds-line)";
-    var title = document.createElement("span");
-    title.style.fontWeight = "700";
-    title.style.color = "var(--ds-signal)";
-    title.textContent = "BOLA Response Diff · " + (candidate.method || "GET") + " " + (candidate.path || candidate.url || "");
-    header.appendChild(title);
-    var closeBtn = document.createElement("button");
-    closeBtn.className = "ds-btn";
-    closeBtn.textContent = "Close";
-    closeBtn.addEventListener("click", function () { while (mount.firstChild) mount.removeChild(mount.firstChild); });
-    header.appendChild(closeBtn);
-    mount.appendChild(header);
+    var el = window.proxsynthUi.el;
+    mount.appendChild(el("div", { class: "ds-toolbar" }, [
+      el("strong", { class: "ds-cell-wrap", text: "Compare " + (candidate.method || "GET") + " " + (candidate.path || candidate.url || "") }),
+      el("div", { class: "ds-toolbar__end" }, [el("button", { type: "button", class: "ds-btn ds-btn--sm", text: "Close", onclick: function () { while (mount.firstChild) mount.removeChild(mount.firstChild); } })])
+    ]));
     var baseline = String(candidate.response_body || "");
     var current = "";
     var roleName = "";
@@ -199,22 +189,13 @@
         if (a.evidence) { current = String(a.evidence); roleName = r; }
       });
     }
-    var body = document.createElement("div");
-    body.style.padding = "8px 10px";
-    mount.appendChild(body);
-    if (!baseline && !current) {
-      body.appendChild(document.createTextNode("No primary response body or vulnerable role evidence available to diff for this candidate."));
+    if (!baseline || !current) {
+      mount.appendChild(el("p", { class: "ds-text-dim", text: (!baseline && !current ? "Neither answer was stored" : !current ? "No answer for another user was stored" : "The answer for the owner was not stored") + ", so there is nothing to compare. Replay this address first." }));
       return;
     }
-    var label = document.createElement("div");
-    label.style.fontSize = "10px";
-    label.style.color = "var(--ds-ink-dim)";
-    label.style.marginBottom = "6px";
-    label.textContent = "Baseline: primary response (" + baseline.length + " B) vs Current: " + (roleName ? "role '" + roleName + "' evidence" : "evidence") + " (" + current.length + " B)";
-    var diffHost = document.createElement("div");
-    diffHost.className = "ds-diff-host";
-    body.appendChild(label);
-    body.appendChild(diffHost);
+    mount.appendChild(el("p", { class: "ds-text-dim", text: "Left: the owner. Right: " + (roleName ? "the user " + roleName : "the stored evidence") + "." }));
+    var diffHost = el("div", { class: "ds-diff-host" });
+    mount.appendChild(diffHost);
     renderSideBySide(diffHost, baseline, current);
   }
 

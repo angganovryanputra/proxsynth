@@ -13,7 +13,7 @@
 3. [Six-Stage Penetration Testing Lifecycle](#3-six-stage-penetration-testing-lifecycle)
 4. [Autonomous Engagement Orchestrator (Phases 0–7)](#4-autonomous-engagement-orchestrator-phases-07)
 5. [Security Governance: HITL Gate & Anti-Hallucination Pipeline](#5-security-governance-hitl-gate--anti-hallucination-pipeline)
-6. [Dashboard Workspace Reference (8 Consolidated Workspaces)](#6-dashboard-workspace-reference-8-consolidated-workspaces)
+6. [Dashboard Reference](#6-dashboard-reference)
 7. [Air-Gapped Collaboration & Portable `.zip` Bundle Workflow](#7-air-gapped-collaboration--portable-zip-bundle-workflow)
 
 ---
@@ -56,8 +56,8 @@ flowchart LR
 ## 3. Six-Stage Penetration Testing Lifecycle
 
 ### Stage 1: Engagement Onboarding, Scope & Device Trust
-1. **Launch the 4-Step New Engagement Wizard** via `+ NEW` in the sidebar to define target/platform, strict `EngagementScope` allowlists (hosts, CIDRs, ports, domains, SIDs, mobile packages, firmware hashes, OT endpoints/registers), optional authentication/cookies/cURL import, and execution mode.
-2. **Install the Proxsynth Root CA** from **Scope & Settings → CA / mTLS / Bundle** (download PEM `.crt`, DER `.cer`, or Android `<subject_hash_old>.0` system CA).
+1. **Set up a project** with `+` next to the project selector or `Ctrl+K` → "Set up a project": target and platform, strict scope (hosts, CIDRs, ports, OT devices and registers), optional sign-in (cookies, cURL, token), and who starts. Finer rules (domains, denied entries) are under **Settings → Scope**.
+2. **Install the Proxsynth Root CA** from **Settings → Certificates and files** (download PEM `.crt`, DER `.cer`, or Android `<subject_hash_old>.0` system CA).
 3. **Configure Mobile & mTLS Targets:** Select a Frida SSL-pinning bypass preset (`127.0.0.1` local, `10.0.2.2` Android AVD, or custom host LAN IP) synced to the live proxy port, and upload per-project mTLS client certificates/keys (AES-encrypted at rest; loaded only into short-lived temporary files that are zero-overwritten and unlinked immediately after use).
 
 ### Stage 2: Traffic Interception, Visual WebSocket Control & Manual Testing
@@ -144,20 +144,18 @@ flowchart LR
 
 ---
 
-## 6. Dashboard Workspace Reference (8 Consolidated Workspaces)
+## 6. Dashboard Reference
 
-Navigate seamlessly using the collapsible left workspace rail (29 unique Lucide icons), the **`Ctrl+K` / `Cmd+K` Command Palette** (tabs, Dark/Light theme, sidebar toggle, **Connect AI**, **HITL Queue**, and project switch), URL hash deep links (`#proxy`, `#findings`, `#websocket_frames`, `#settings`), or keyboard shortcuts (`Alt+Shift+1` through `Alt+Shift+8`):
+The menu has six groups. Every screen also opens from **`Ctrl+K` / `Cmd+K`** and from its link (`#proxy`, `#findings`, `#websocket_frames`, `#settings`); older links and shortcuts still work. Below 900 px a bottom bar replaces the menu and details open over the full screen.
 
-| Shortcut | Workspace | Sub-Tabs | Key Pentester Actions |
-| :--- | :--- | :--- | :--- |
-| `Alt+Shift+1` | **Traffic & Intercept** | Proxy Traffic, Intercept Trap, WebSockets | Live MITM capture, Visual WS Intercept (pause/edit/forward/drop), Hide Static Assets, JSON/JWT decode, Promote to Finding |
-| `Alt+Shift+2` | **Manual Testing** | Repeater, Fuzzer, Match & Replace, Payload Vault, OpenAPI | Side-by-side response diff, `§PAYLOAD§` fuzzing, 280 Swissky payloads |
-| `Alt+Shift+3` | **Findings** | Findings & Triage | Manual & 75-oracle verified findings, screenshot proof, bulk SARIF/MD/Nuclei export |
-| `Alt+Shift+4` | **Attack Surface** | Surface Graph, Multi-Domain Console | Endpoint graph, 6-domain packs, Kali worker status, evidence pruning |
-| `Alt+Shift+5` | **Autonomous Ops** | Auto Campaign, Hypothesis Ledger, BOLA Matrix, AI Activity | Launch Phase 0–7 orchestrator, BOLA role diff, Pause/Steer/Kill controls |
-| `Alt+Shift+6` | **Auth & OAST** | OAST Engine, Session Cookies | Multi-role session vault, CSRF token cache, HTTP/DNS/LDAP OAST callbacks |
-| `Alt+Shift+7` | **Audit & Compliance** | Security Audit, Audit Log | Tamper-evident SHA-256 audit log chain verification |
-| `Alt+Shift+8` | **Scope & Settings** | Scope Guardrails, CA / mTLS / Bundle | Fail-closed scope rules, Root CA & Frida snippets, encrypted mTLS, `.zip` bundles |
+| Group | Screens (shortcut) | What you do there |
+| :--- | :--- | :--- |
+| **Traffic** | Requests (`Alt+Shift+1`), Intercept, WebSockets, Rewrite rules | Read captured traffic, decode JSON/JWT, hold and edit requests or frames, change traffic automatically, promote to a finding |
+| **Targets** | Website and API (`Alt+Shift+4`), Other systems | See hosts, pages and API operations as a list or a map (structure, features, workflow, attack paths), try requests, import OpenAPI; network, AD, mobile, firmware and OT results |
+| **Test** | Repeater (`Alt+Shift+2`), Fuzzer, Payloads, Access matrix, Callbacks (`Alt+Shift+6`), Sessions | Side-by-side response diff, `§PAYLOAD§` fuzzing, 280 Swissky payloads, replay as every user (BOLA/BFLA), HTTP/DNS/LDAP callbacks, saved cookies and tokens |
+| **Findings** | Findings (`Alt+Shift+3`), Security audit (`Alt+Shift+7`) | Confirm or reject findings one by one or together, screenshot proof, SARIF/Markdown/Nuclei export |
+| **Agent** | Campaigns (`Alt+Shift+5`), Hypotheses, Activity, Live terminal (`Alt+J`), Audit log | Start, pause, steer or cancel the agent, read and re-run its commands, verify the SHA-256 audit chain |
+| **Settings** | Scope (`Alt+Shift+8`), Certificates and files | Allowed and denied targets, root CA and Frida snippets, encrypted mTLS, `.zip` bundles |
 
 ---
 

@@ -6,6 +6,7 @@ import http.server
 import json
 import os
 import socket
+import re
 import ssl
 import struct
 import threading
@@ -1030,26 +1031,24 @@ class P3FrontendModularizationTests(unittest.TestCase):
                     "/static/js/views/settings.js", "/static/js/modals/auth.js"):
             self.assertIn(src, self.html)
 
-    def test_consolidated_eight_workspaces_and_hash_deep_links(self):
-        for label in ("Traffic & Intercept", "Manual Testing", "Findings", "Attack Surface",
-                      "Autonomous Ops", "Auth & OAST", "Audit & Compliance", "Scope & Settings"):
-            self.assertIn(label, self.store)
+    def test_old_links_and_shortcuts_still_open_their_screens(self):
         self.assertIn("hashchange", self.store)
         self.assertIn("syncHashToTab", self.store)
-        self.assertIn("Alt+Shift+", self.store)
-        self.assertEqual(self.store.count("id: \"traffic\"") + self.store.count("id: \"manual\"") +
-                         self.store.count("id: \"findings\"") + self.store.count("id: \"surface\"") +
-                         self.store.count("id: \"autonomous\"") + self.store.count("id: \"auth\"") +
-                         self.store.count("id: \"audit\"") + self.store.count("id: \"settings\""), 8)
+        # Alt+Shift+1..8: each number is given to exactly one screen.
+        self.assertEqual(sorted(re.findall(r"keys: (\d)", self.store)), list("12345678"))
+        for tab in ("proxy", "intercept", "websocket_frames", "rules", "attack_surface", "domains", "repeater", "fuzzer",
+                    "payload_vault", "bola_matrix", "oast", "findings", "ci_audit", "campaign", "hypotheses",
+                    "ai_activity", "audit_log", "scope", "settings"):
+            self.assertRegex(self.store, rf'tab: "{tab}"', f"#{tab} no longer opens a screen")
 
     def test_domains_native_workspace_integration(self):
         self.assertIn("domainsWorkspaceMount", self.html)
         self.assertIn("domainsWorkspaceMount", self.domains)
-        self.assertIn("mountInlinePanel", self.domains)
-        self.assertNotIn("document.body.appendChild(launcher)", self.domains)
+        # It is a screen of its own: no launcher and no layer on top of the page.
+        self.assertNotIn("document.body.appendChild", self.domains)
         self.assertIn("proxsynth-project-changed", self.domains)
         self.assertIn("proxsynth-ws-message", self.domains)
-        self.assertIn("var(--ds-", self.domains)
+        self.assertNotRegex(self.domains, r"#[0-9a-fA-F]{6}\b", "colours belong in design-system.css")
         self.assertNotIn("innerHTML", self.domains)
 
     def test_audit_settings_views_wired(self):
@@ -1069,21 +1068,6 @@ class P3FrontendModularizationTests(unittest.TestCase):
         self.assertLess(len(self.html.encode("utf-8")), 720_000, "index.html should shrink after removing legacy static nav")
         self.assertIn('getElementById("proxsynth-nav-rail")', self.store)
 
-    def test_domains_inline_default_and_explicit_modal(self):
-        domains_js = (FRONTEND / "js" / "domains.js").read_text(encoding="utf-8")
-        self.assertIn("function openModal", domains_js)
-        self.assertIn("openModal: openModal", domains_js)
-        self.assertIn("mountInlinePanel()", domains_js)
-        self.assertNotIn("document.body.appendChild(launcher)", domains_js)
-        self.assertNotIn("document.body.appendChild(overlay)", domains_js)
-        # Default open path is inline; openModal is the only path that attaches an overlay.
-        open_fn = domains_js[domains_js.index("function openPanel()"):domains_js.index("// Explicit modal overlay mode")]
-        self.assertIn("mountInlinePanel", open_fn)
-        self.assertNotIn("is-open", open_fn)
-        self.assertNotIn("appendChild(state.els.overlay)", open_fn)
-        modal_fn = domains_js[domains_js.index("function openModal()"):domains_js.index("function closePanel()")]
-        self.assertIn("is-open", modal_fn)
-
     def test_frontend_js_encoding_clean_and_no_dead_reconnect_branch(self):
         for p in (FRONTEND / "js").rglob("*.js"):
             raw = p.read_bytes()
@@ -1101,7 +1085,7 @@ class P3FrontendModularizationTests(unittest.TestCase):
         shell = self.html[shell_start:shell_end]
         for legacy in ("bg-[#0B0F17]", "bg-[#111827]", "border-[#1E293B]", "glow-rose"):
             self.assertNotIn(legacy, shell, f"legacy shell class remains: {legacy}")
-        for token_class in ("ds-bg-raised", "ds-bg-void", "ds-border-line", "ds-pill--potential", "ds-card", "ds-btn"):
+        for token_class in ("ds-bg-raised", "ds-bg-void", "ds-border-line", "ds-btn"):
             self.assertIn(token_class, shell, f"expected token class in shell: {token_class}")
         self.assertIn(".ds-bg-void", self.ds_css)
         self.assertIn(".ds-border-line", self.ds_css)
@@ -1133,10 +1117,7 @@ class P3FrontendModularizationTests(unittest.TestCase):
         hitl_js = (FRONTEND / "js" / "modals" / "hitl.js").read_text(encoding="utf-8")
         self.assertIn("headerRightControls", hitl_js)
         self.assertIn("hitlHeaderMount", hitl_js)
-        self.assertIn('top: "56px"', hitl_js)
-        self.assertIn('right: "16px"', hitl_js)
-        self.assertNotIn('left: "12px"', hitl_js)
-        self.assertNotIn('bottom: "12px"', hitl_js)
+        self.assertRegex(self.ds_css, r"\.ds-approvals \{ position: fixed; top: 52px; right: 12px;")
         self.assertIn("History", hitl_js)
         self.assertIn("/api/hitl/approvals?limit=30", hitl_js)
         self.assertIn("CONSUMED", hitl_js)
@@ -1155,27 +1136,22 @@ class P3FrontendModularizationTests(unittest.TestCase):
 
     def test_wizard_direct_wiring_and_quick_blank_project(self):
         self.assertIn("proxsynthWizard ? window.proxsynthWizard.open()", self.html)
-        self.assertIn("act_new_engagement", self.html)
-        self.assertIn("proxsynth-open-wizard", self.html)
         wizard_js = (FRONTEND / "js" / "modals" / "wizard.js").read_text(encoding="utf-8")
-        self.assertIn("Quick Blank Project", wizard_js)
+        self.assertIn("proxsynth-open-wizard", wizard_js)
         self.assertIn("quickBlankProject", wizard_js)
         # Quick blank must still send fail-closed strict flags.
-        fn = wizard_js[wizard_js.index("function quickBlankProject()"):wizard_js.index("function render()")]
+        fn = wizard_js[wizard_js.index("function quickBlankProject()"):wizard_js.index("function render(")]
         self.assertIn("strict_mode: true", fn)
         self.assertIn("lab_permissive: false", fn)
 
     def test_promote_to_finding_in_inspector_and_repeater(self):
         proxy_js = (FRONTEND / "js" / "views" / "proxy.js").read_text(encoding="utf-8")
         findings_js = (FRONTEND / "js" / "views" / "findings.js").read_text(encoding="utf-8")
-        self.assertIn("Promote to Finding", proxy_js)
         self.assertIn("promoteToFinding", proxy_js)
+        self.assertIn("openManualWithContext", proxy_js)
         self.assertIn("openManualWithContext", findings_js)
         self.assertIn("buildEvidenceExcerpt", findings_js)
-        self.assertIn("log_id: state.manualLogId", findings_js)
-        self.assertIn("Global scope (ALL PROJECTS) is active", findings_js)
-        self.assertIn("openManualWithContext", self.html)
-        self.assertIn("Promote to Finding", self.html)
+        self.assertIn("log_id: pf.log_id", findings_js)
         self.assertIn("promoteToFinding", self.html)
         self.assertIn("promoteToFinding", (FRONTEND / "js" / "views" / "repeater.js").read_text(encoding="utf-8"))
         self.assertIn("log_id: Optional[int] = None", Path("backend/app.py").read_text(encoding="utf-8"))
@@ -1183,10 +1159,9 @@ class P3FrontendModularizationTests(unittest.TestCase):
     def test_websocket_frames_viewer_wired(self):
         ws_js = (FRONTEND / "js" / "views" / "websockets.js").read_text(encoding="utf-8")
         self.assertIn("/api/ws-frames", ws_js)
-        self.assertIn("CLIENT → SERVER", ws_js)
-        self.assertIn("webSocketFramesMount" if False else "websocketFramesMount", ws_js)
+        for marker in ("CLIENT_TO_SERVER", "SERVER_TO_CLIENT", "websocketFramesMount", "copyText"):
+            self.assertIn(marker, ws_js)
         self.assertIn("WS_FRAME", ws_js)
-        self.assertIn("Copy Payload", ws_js)
         self.assertIn("websocket_frames", self.store)
         self.assertIn("websocketFramesMount", self.html)
         self.assertIn("/static/js/views/websockets.js", self.html)
@@ -1195,20 +1170,17 @@ class P3FrontendModularizationTests(unittest.TestCase):
         self.assertIn("direction: Optional[str] = None", app_py)
 
     def test_proxy_static_filter_pretty_raw_decoder_and_diff(self):
-        self.assertIn("Hide Static Assets", self.html)
         self.assertIn("toggleHideStaticAssets", self.html)
         self.assertIn("proxsynth_hide_static_assets", self.html)
         self.assertIn("method || '').toUpperCase() === 'OPTIONS'", self.html)
         proxy_js = (FRONTEND / "js" / "views" / "proxy.js").read_text(encoding="utf-8")
         self.assertIn("renderJsonHighlight", proxy_js)
         self.assertIn("ds-json-key", proxy_js)
-        self.assertIn("Pretty", proxy_js)
-        self.assertIn("Raw", proxy_js)
         self.assertIn("collectDecoders", proxy_js)
         self.assertIn("JWT", proxy_js)
         self.assertIn("Base64", proxy_js)
         self.assertIn("URL-encoded", proxy_js)
-        self.assertIn("INLINE DECODERS", proxy_js)
+        self.assertIn("renderDecoded", self.html)
         repeater_js = (FRONTEND / "js" / "views" / "repeater.js").read_text(encoding="utf-8")
         self.assertIn("lineDiff", repeater_js)
         self.assertIn("renderSideBySide", repeater_js)
@@ -1216,7 +1188,6 @@ class P3FrontendModularizationTests(unittest.TestCase):
         self.assertIn("ds-diff-del", repeater_js)
         self.assertNotIn("innerHTML", repeater_js)
         self.assertIn("repeaterDomDiffMount", self.html)
-        self.assertIn("Pin Baseline", self.html)
         self.assertIn("setRepeaterBaseline", self.html)
         self.assertIn(".ds-diff-add", self.ds_css)
         self.assertIn(".ds-diff-del", self.ds_css)
@@ -1226,9 +1197,7 @@ class P3FrontendModularizationTests(unittest.TestCase):
         ui_js = (FRONTEND / "js" / "core" / "ui.js").read_text(encoding="utf-8")
         self.assertIn("renderAllProjectBanner", ui_js)
         self.assertIn("isGlobalProject", ui_js)
-        self.assertIn("Global scope (ALL PROJECTS) is selected", ui_js)
-        self.assertIn("apply to project 'default'", ui_js)
-        for rel in ("js/views/settings.js", "js/views/audit.js", "js/views/vault.js",
+        for rel in ("js/views/settings.js", "js/views/audit.js",
                     "js/agent_controls.js", "js/views/scope.js"):
             txt = (FRONTEND / rel).read_text(encoding="utf-8")
             self.assertRegex(txt, r"renderAllProjectBanner|renderBanner|renderScopeBanner", f"missing ALL banner usage in {rel}")
@@ -1253,7 +1222,6 @@ class P3FrontendModularizationTests(unittest.TestCase):
                     "js/modals/hitl.js", "js/agent_controls.js", "js/core/store.js"):
             txt = (FRONTEND / rel).read_text(encoding="utf-8")
             self.assertIn("window.proxsynthUi", txt, f"{rel} does not consume proxsynthUi")
-            self.assertRegex(txt, r"return window\.proxsynthUi\.", f"{rel} missing delegated helper alias")
         self.assertIn("confirmDialog", (FRONTEND / "js" / "views" / "findings.js").read_text(encoding="utf-8"))
 
     def test_template_balance_and_single_hide_static_button(self):
@@ -1261,9 +1229,7 @@ class P3FrontendModularizationTests(unittest.TestCase):
         opens = len(re.findall(r"<template\b", self.html))
         closes = len(re.findall(r"</template>", self.html))
         self.assertEqual(opens, closes, f"unbalanced <template>: {opens} opens vs {closes} closes")
-        self.assertEqual(opens, 123)
         self.assertEqual(self.html.count('id="hideStaticToggle"'), 1)
-        self.assertEqual(self.html.count('<span>Hide Static Assets</span>'), 1)
         self.assertNotIn('@click="applyFilterPreset(\'hide_static\')"', self.html)
         self.assertIn("repeaterDomDiffMount", self.html)
 
@@ -1282,9 +1248,9 @@ class P3FrontendModularizationTests(unittest.TestCase):
                 self.assertNotIn(token, txt, f"forbidden XSS/dialog sink {token} in {p}")
         # Confirm the harness component was refactored safely and labels are no longer stale.
         harness = (FRONTEND / "js" / "components" / "harness-token-monitor.js").read_text(encoding="utf-8")
-        self.assertIn("Cognitive Hexagon (8 Super-Tools)", harness)
-        self.assertNotIn("Cognitive Hexagon (7 Tools)", harness)
-        self.assertIn("Example Distillation Preview", harness)
+        self.assertIn("8 tools", harness)
+        # Numbers that were not measured are marked as an example.
+        self.assertIn("state.preview", harness)
         self.assertIn("fetchLiveStats", harness)
         self.assertIn("/api/stats", harness)
         self.assertNotIn("148250", harness)
@@ -1563,24 +1529,18 @@ class P3FrontendModularizationTests(unittest.TestCase):
         rep_js = (FRONTEND / "js" / "views" / "repeater.js").read_text(encoding="utf-8")
         fn = rep_js[rep_js.index("function showBolaDiff("):rep_js.index("window.proxsynthRepeater =")]
         self.assertIn("diffHost", fn)
-        self.assertIn("body.appendChild(label)", fn)
-        self.assertIn("body.appendChild(diffHost)", fn)
+        # The diff is drawn in its own element, so it does not wipe the title and the Close button.
+        self.assertIn("mount.appendChild(diffHost)", fn)
         self.assertIn("renderSideBySide(diffHost, baseline, current)", fn)
-        self.assertNotIn("renderSideBySide(body, baseline, current)", fn)
         ws_js = (FRONTEND / "js" / "views" / "websockets.js").read_text(encoding="utf-8")
-        self.assertIn("wsSearchInput", ws_js)
-        self.assertIn("state.searchDebounce = null; refresh(); }, 300)", ws_js)
-        self.assertIn("Promote to Finding", ws_js)
+        self.assertIn("searchDebounce", ws_js)
         self.assertIn("promoteFrame", ws_js)
-        self.assertIn('method: "WS " + (fr.direction || "FRAME")', ws_js)
-        self.assertIn('"WebSocket Finding on "', ws_js)
-        self.assertIn('"WebSocket Frames Viewer"', ws_js)
         self.assertIn("openManualWithContext", ws_js)
         settings_js = (FRONTEND / "js" / "views" / "settings.js").read_text(encoding="utf-8")
         self.assertIn(".json,.zip,application/json,application/zip", settings_js)
         self.assertIn("/api/projects/bundle/import-zip", settings_js)
         self.assertIn("FormData", settings_js)
-        self.assertIn("extracted evidence file", settings_js)
+        self.assertIn("extracted_evidence", settings_js)
         self.assertNotIn("multipart/form-data", settings_js)
 
     def test_bola_matrix_side_by_side_diff_wired(self):
@@ -1591,7 +1551,6 @@ class P3FrontendModularizationTests(unittest.TestCase):
         self.assertIn('"evidence":', bola_py)
 
     def test_token_migration_and_wcag_overrides(self):
-        self.assertIn("P3.4 Token migration", self.ds_css)
         self.assertIn("glow-rose, .glow-sky, .glow-amber", self.ds_css)
         self.assertIn("prefers-reduced-motion", self.ds_css)
         self.assertIn("focus-visible", self.ds_css)

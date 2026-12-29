@@ -13,7 +13,7 @@ window.OastModule = {
       oastDescriptionInput: 'AI Agent Blind Vulnerability Probe',
       isGeneratingOast: false,
       oastSearchQuery: '',
-      oastProtocols: { http: { active: true }, dns: { active: false }, ldap: { active: false } },
+      oastProtocols: { http_callback_url: '', dns: { running: false }, ldap: { running: false } },
       oastCurrentPage: 1,
       oastPageSize: 25,
 
@@ -64,9 +64,7 @@ window.OastModule = {
     async generateNewOastToken() {
       let proj = this.selectedProject;
       if (!proj || proj === 'ALL') {
-        proj = typeof this.resolveConcreteProject === 'function'
-          ? this.resolveConcreteProject('Select target project to generate this OAST canary token:')
-          : prompt('Please enter target project for this token:', 'default');
+        proj = await this.resolveConcreteProject('Which project is this callback address for?');
         if (!proj) return;
       }
       this.isGeneratingOast = true;
@@ -83,12 +81,12 @@ window.OastModule = {
         if (resp.ok) {
           this.latestOastTokenData = await resp.json();
           this.showToast({
-            title: 'OAST Token Generated',
-            message: `Token ${this.latestOastTokenData.token} ready for injection into '${proj}'!`
+            title: 'Callback address created',
+            message: `For the project ${proj}.`
           });
         }
       } catch (err) {
-        alert('Failed to generate OAST token: ' + err);
+        window.proxsynthUi.toast('No callback address was created', String(err), 'error');
       } finally {
         this.isGeneratingOast = false;
       }
@@ -96,15 +94,13 @@ window.OastModule = {
 
     async triggerOastCanarySprayUI() {
       if (!this.oastSprayForm.target_url.trim()) {
-        alert('Please enter a valid target URL to spray.');
+        window.proxsynthUi.toast('Enter a target URL first', '', 'error');
         return;
       }
 
       let proj = this.selectedProject;
       if (!proj || proj === 'ALL') {
-        proj = typeof this.resolveConcreteProject === 'function'
-          ? this.resolveConcreteProject('Select target project for OAST canary spraying:')
-          : prompt('Please enter target project for canary spray:', 'default');
+        proj = await this.resolveConcreteProject('Which project should this test belong to?');
         if (!proj) return;
       }
 
@@ -113,13 +109,13 @@ window.OastModule = {
 
       let parsedHeaders = null;
       if (this.oastSprayForm.headers_raw.trim()) {
-        try {
-          parsedHeaders = JSON.parse(this.oastSprayForm.headers_raw.trim());
-        } catch (e) {
-          alert('Headers must be valid JSON: ' + e);
+        const parsed = window.proxsynthUi.parseHeaders(this.oastSprayForm.headers_raw);
+        if (parsed.bad.length) {
+          window.proxsynthUi.toast('Check the headers', `"${parsed.bad[0]}" is not written as Name: value.`, 'error');
           this.isSprayingCanaries = false;
           return;
         }
+        parsedHeaders = parsed.headers;
       }
 
       let parsedParams = null;
@@ -144,26 +140,27 @@ window.OastModule = {
 
         if (resp.ok) {
           this.oastSprayResult = await resp.json();
+          this.showOastSprayModal = false;
           const count = this.oastSprayResult.total_canaries_sprayed || 0;
           const hits = this.oastSprayResult.confirmed_vulnerabilities_count || 0;
           this.showToast({
-            title: 'Canary Spray Finished',
-            message: `Sprayed ${count} canaries across ${this.oastSprayResult.parameters_tested.length} parameters. Immediate hits: ${hits}`
+            title: hits ? 'The target called back' : 'Test sent',
+            message: `${count} callback addresses in ${this.oastSprayResult.parameters_tested.length} parameters. ${hits ? hits + ' callbacks so far.' : 'A callback can still arrive later.'}`
           });
           await this.fetchOastEvents();
         } else {
           const err = await resp.text();
-          alert('Spray error: ' + err);
+          window.proxsynthUi.toast('The test did not run', err, 'error');
         }
       } catch (err) {
-        alert('Spray failed: ' + err);
+        window.proxsynthUi.toast('The test did not run', String(err), 'error');
       } finally {
         this.isSprayingCanaries = false;
       }
     },
 
     async clearAllOastEvents() {
-      if (!confirm('Clear all recorded out-of-band callback events?')) return;
+      if (!await window.proxsynthUi.confirmDialog({ title: 'Delete all recorded callbacks?', message: 'Tokens keep working. Only the received callbacks are deleted.', confirmText: 'Delete', danger: true })) return;
       const proj = this.selectedProject;
       try {
         const resp = await fetch(`/api/oast/events?project=${encodeURIComponent(proj)}`, {
@@ -172,8 +169,7 @@ window.OastModule = {
         if (resp.ok) {
           this.oastEvents = [];
           this.showToast({
-            title: 'OAST Cleared',
-            message: 'Out-of-band events ledger wiped clean.'
+            title: 'Callbacks deleted'
           });
         }
       } catch (err) {

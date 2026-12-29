@@ -1,5 +1,4 @@
-/* Proxsynth WebSocket Frames Viewer — browses WebSocketFrameLog rows captured by the
-   forward proxy MITM relay (ws:// and wss://). Safe DOM rendering only. */
+/* WebSockets: frames that passed through the proxy, and frames that wait for a decision. */
 (function () {
   if (window.proxsynthWebSockets) return;
 
@@ -15,30 +14,12 @@
   };
   var refreshTimer = null;
 
-  function ui() { return window.proxsynthUi || null; }
-  function el(tag, attrs, children) {
-    var u = ui();
-    if (u) return u.el(tag, attrs, children);
-    var node = document.createElement(tag);
-    Object.keys(attrs || {}).forEach(function (k) {
-      if (k === "class") node.className = attrs[k];
-      else if (k === "text") node.textContent = attrs[k];
-      else if (k === "style" && typeof attrs[k] === "object") Object.assign(node.style, attrs[k]);
-      else if (k.indexOf("on") === 0 && typeof attrs[k] === "function") node.addEventListener(k.slice(2), attrs[k]);
-      else if (attrs[k] !== null && attrs[k] !== undefined) node.setAttribute(k, String(attrs[k]));
-    });
-    (children || []).forEach(function (c) {
-      if (c === null || c === undefined) return;
-      if (typeof c === "string" || typeof c === "number") node.appendChild(document.createTextNode(String(c)));
-      else if (c.nodeType) node.appendChild(c);
-    });
-    return node;
-  }
-  function clear(n) { var u = ui(); if (u) u.clear(n); else if (n) while (n.firstChild) n.removeChild(n.firstChild); }
-  function api(path, opts) { var u = ui(); return u ? u.api(path, opts) : fetch(path, opts); }
-  function getApp() { var u = ui(); if (u) return u.getApp(); try { return window.Alpine && Alpine.$data ? Alpine.$data(document.querySelector("[x-data]")) : null; } catch (e) { return null; } }
-  function toast(t, m, ty) { var u = ui(); if (u) u.toast(t, m, ty); }
-  function copyText(t) { var u = ui(); if (u) u.copyText(t); }
+  function el(tag, attrs, children) { return window.proxsynthUi.el(tag, attrs, children); }
+  function clear(n) { return window.proxsynthUi.clear(n); }
+  function api(path, opts) { return window.proxsynthUi.api(path, opts); }
+  function getApp() { return window.proxsynthUi.getApp(); }
+  function toast(t, m, ty) { return window.proxsynthUi.toast(t, m, ty); }
+  function copyText(t) { return window.proxsynthUi.copyText(t); }
 
   function projectParam() {
     var a = getApp();
@@ -99,7 +80,7 @@
       refreshWsIntercept();
     }).catch(function (err) {
       state.loading = false;
-      state.error = "Failed to load WebSocket frames: " + (err && err.message ? err.message : err);
+      state.error = "The frames did not load: " + (err && err.message ? err.message : err);
       render();
     });
   }
@@ -136,12 +117,11 @@
       return res.json();
     }).then(function (data) {
       state.wsIntercept.enabled = !!(data && (data.enabled || (data.ws_intercept && data.ws_intercept.enabled)));
-      toast("WS Intercept " + (state.wsIntercept.enabled ? "ON" : "OFF"),
-        state.wsIntercept.enabled ? "Incoming WebSocket frames will pause for operator review (30s auto-forward)." : "WebSocket frames flow normally with zero latency.",
-        state.wsIntercept.enabled ? "warning" : "info");
+      toast(state.wsIntercept.enabled ? "Frame intercept is on" : "Frame intercept is off",
+        state.wsIntercept.enabled ? "Each frame waits for you, and is forwarded by itself after 30 seconds." : "", "info");
       refreshWsIntercept();
     }).catch(function (err) {
-      toast("WS Intercept toggle failed", err && err.message ? err.message : String(err), "error");
+      toast("Frame intercept was not changed", err && err.message ? err.message : String(err), "error");
     });
   }
 
@@ -156,41 +136,11 @@
       if (!res.ok) throw new Error("HTTP " + res.status);
       return res.json();
     }).then(function () {
-      toast("WS Frame " + (action === "drop" ? "Dropped" : "Forwarded"), "Frame " + String(frameId).slice(0, 8) + " resolved.", "success");
+toast(action === "drop" ? "Frame dropped" : "Frame forwarded", "", "success");
       refreshWsIntercept();
     }).catch(function (err) {
-      toast("WS Frame resolve failed", err && err.message ? err.message : String(err), "error");
+      toast("The frame is still waiting", err && err.message ? err.message : String(err), "error");
     });
-  }
-
-  function renderWsInterceptPanel() {
-    if (!state.wsIntercept.enabled && (!state.wsIntercept.pending || !state.wsIntercept.pending.length)) return null;
-    var panel = el("div", {
-      id: "wsInterceptPanel",
-      class: "ds-banner ds-banner--warn",
-      style: { margin: "8px 12px 0", padding: "8px 10px", fontFamily: "var(--ds-sans)", fontSize: "11px" },
-    });
-    var phead = el("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", marginBottom: "6px" } });
-    phead.appendChild(el("span", { style: { fontWeight: "700", color: "var(--ds-potential)" }, text: "WS Intercept pending (" + (state.wsIntercept.pending || []).length + ")" }));
-    phead.appendChild(el("span", { style: { fontSize: "10px", color: "var(--ds-ink-mute)" }, text: "Auto-forwards after 30s if left unresolved" }));
-    panel.appendChild(phead);
-    if (!state.wsIntercept.pending || !state.wsIntercept.pending.length) {
-      panel.appendChild(el("div", { style: { color: "var(--ds-ink-dim)" }, text: "Listening for WebSocket frames... capture ws:// or wss:// traffic through the proxy." }));
-      return panel;
-    }
-    state.wsIntercept.pending.forEach(function (fr) {
-      var card = el("div", { style: { padding: "7px 8px", marginBottom: "6px", borderRadius: "7px", border: "1px solid var(--ds-line)", background: "var(--ds-raised)" } });
-      card.appendChild(el("div", { style: { fontFamily: "var(--ds-mono)", fontSize: "10px", color: "var(--ds-ink-dim)", marginBottom: "4px" }, text: (fr.direction || "") + " | " + (fr.opcode || "TEXT") + " | " + (fr.url || "-") + " | " + String(fr.frame_id || fr.id || "") }));
-      var ta = el("textarea", { id: "wsInterceptEdit_" + String(fr.frame_id || fr.id), class: "ds-input", "aria-label": "Edit WebSocket frame payload", style: { width: "100%", minHeight: "48px", boxSizing: "border-box", marginBottom: "5px" } });
-      ta.value = String(fr.payload === null || fr.payload === undefined ? (fr.payload_preview || "") : fr.payload);
-      card.appendChild(ta);
-      var row = el("div", { style: { display: "flex", gap: "6px" } });
-      row.appendChild(el("button", { type: "button", class: "ds-btn ds-btn--primary", text: "Forward", style: { fontSize: "10px", padding: "4px 9px" }, onclick: function () { resolveWsInterceptFrame(fr.frame_id || fr.id, "forward", ta.value); } }));
-      row.appendChild(el("button", { type: "button", class: "ds-btn ds-btn--danger", text: "Drop", style: { fontSize: "10px", padding: "4px 9px" }, onclick: function () { resolveWsInterceptFrame(fr.frame_id || fr.id, "drop", null); } }));
-      card.appendChild(row);
-      panel.appendChild(card);
-    });
-    return panel;
   }
 
   function promoteFrame(fr) {
@@ -214,128 +164,147 @@
       project: project,
       method: "WS " + (fr.direction || "FRAME"),
       url: fr.url || "",
-      title: "WebSocket Finding on " + (fr.url || "ws://"),
+      title: "WebSocket finding on " + (fr.url || "ws://"),
       evidence: evidence,
-      source: "WebSocket Frames Viewer",
+      source: "WebSockets",
     });
+  }
+
+  function direction(fr) {
+    return { CLIENT_TO_SERVER: "To the server", SERVER_TO_CLIENT: "From the server" }[String(fr.direction || "").toUpperCase()] || String(fr.direction || "");
+  }
+
+  /* Built once: a new frame never replaces the search box or a frame that is being edited. */
+  var view = null;
+  function build(mount) {
+    clear(mount);
+    view = { cards: {} };
+    var search = el("input", { id: "wsSearchInput", type: "search", class: "ds-input ds-fill", placeholder: "Search content or address", "aria-label": "Search frames", value: state.filters.search });
+    search.addEventListener("input", function () {
+      state.filters.search = search.value;
+      renderList();
+      if (state.searchDebounce) clearTimeout(state.searchDebounce);
+      // The server searches every stored frame, not only the 200 on screen.
+      state.searchDebounce = setTimeout(function () { state.searchDebounce = null; refresh(); }, 300);
+    });
+    function pick(key, label, options) {
+      var node = el("select", { class: "ds-select", "aria-label": label }, options.map(function (o) { return el("option", { value: o[0], text: o[1] }); }));
+      node.value = state.filters[key];
+      node.addEventListener("change", function () { state.filters[key] = node.value; refresh(); });
+      return node;
+    }
+    view.toggle = el("button", { type: "button", id: "wsInterceptToggle", class: "ds-btn", onclick: toggleWsIntercept });
+    view.error = el("p", { class: "ds-banner ds-banner--error", role: "alert", hidden: true });
+    view.waiting = el("section", { id: "wsInterceptPanel", class: "ds-waiting", "aria-label": "Frames that are waiting", hidden: true }, [
+      view.waitingTitle = el("p", {}), view.waitingList = el("div", {}),
+    ]);
+    view.list = el("div", { class: "ds-scroll", tabindex: "0", role: "region", "aria-label": "WebSocket frames" });
+    view.detail = el("section", { class: "ds-split__detail", "aria-label": "Frame", hidden: true });
+    view.split = el("div", { class: "ds-split" }, [
+      el("section", { class: "ds-split__list" }, [
+        el("div", { class: "ds-toolbar ds-toolbar--bar" }, [
+          search,
+          pick("direction", "Direction", [["ALL", "Both directions"], ["CLIENT_TO_SERVER", "To the server"], ["SERVER_TO_CLIENT", "From the server"]]),
+          pick("opcode", "Kind", [["ALL", "Every kind"], ["TEXT", "Text"], ["BINARY", "Binary"], ["PING", "Ping"], ["PONG", "Pong"], ["CLOSE", "Close"]]),
+          view.toggle,
+        ]), view.error, view.waiting, view.list,
+      ]), view.detail,
+    ]);
+    view.split.style.setProperty("--split", "58%");
+    mount.appendChild(view.split);
   }
 
   function render() {
     var mount = document.getElementById("websocketFramesMount");
     if (!mount) return;
-    clear(mount);
-    var wrap = el("div", { class: "ds-bg-void", style: { display: "flex", flexDirection: "column", height: "100%", color: "var(--ds-ink)", fontFamily: "var(--ds-mono)" } });
+    if (!view || !mount.contains(view.split)) { build(mount); }
+    view.error.textContent = state.error; view.error.hidden = !state.error;
+    renderIntercept(); renderList(); renderDetail();
+  }
 
-    var head = el("div", { class: "ds-toolbar", style: { display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center", padding: "10px 12px", borderBottom: "1px solid var(--ds-line)", background: "var(--ds-raised)" } });
-    head.appendChild(el("div", { style: { fontSize: "13px", fontWeight: "700" }, text: "WebSocket Frames" }));
-    head.appendChild(el("span", { class: "ds-pill ds-pill--agent", text: state.frames.length + " frames" }));
-
-    var search = el("input", { id: "wsSearchInput", type: "search", class: "ds-input", placeholder: "Search payload, URL, direction…", style: { minWidth: "200px", flex: "1 1 200px" } });
-    search.value = state.filters.search;
-    search.addEventListener("input", function () {
-      var val = search.value;
-      state.filters.search = val;
-      if (state.searchDebounce) clearTimeout(state.searchDebounce);
-      // Debounced server-side search across ALL persisted frames (not only loaded 200).
-      state.searchDebounce = setTimeout(function () { state.searchDebounce = null; refresh(); }, 300);
-      // Immediate client-side filter while typing; re-focus preserved input after render.
-      render();
-      var fresh = document.getElementById("wsSearchInput");
-      if (fresh) {
-        fresh.focus();
-        try { fresh.setSelectionRange(val.length, val.length); } catch (e) { }
-      }
+  function renderIntercept() {
+    var on = state.wsIntercept.enabled, pending = state.wsIntercept.pending || [];
+    view.toggle.textContent = on ? "Turn frame intercept off" : "Turn frame intercept on";
+    view.waiting.hidden = !on && !pending.length;
+    view.waitingTitle.textContent = pending.length ? pending.length + (pending.length === 1 ? " frame is" : " frames are") + " waiting. Each one is forwarded by itself after 30 seconds."
+      : "Intercept is on. The next frame stops here until you decide.";
+    var keep = {};
+    pending.forEach(function (fr) {
+      var id = String(fr.frame_id || fr.id);
+      keep[id] = true;
+      if (view.cards[id]) return;
+      var text = el("textarea", { id: "wsInterceptEdit_" + id, class: "ds-textarea", rows: "2", spellcheck: "false", "aria-label": "Content of the frame" });
+      text.value = String(fr.payload === null || fr.payload === undefined ? (fr.payload_preview || "") : fr.payload);
+      view.cards[id] = el("div", { class: "ds-waiting__item" }, [
+        el("p", {}, [direction(fr) + ", " + String(fr.opcode || "TEXT").toLowerCase() + " ", el("span", { class: "ds-mono ds-cell-wrap", text: fr.url || "" })]),
+        text,
+        el("div", { class: "ds-toolbar" }, [
+          el("button", { type: "button", class: "ds-btn ds-btn--sm ds-btn--primary", text: "Forward", onclick: function () { resolveWsInterceptFrame(id, "forward", text.value); } }),
+          el("button", { type: "button", class: "ds-btn ds-btn--sm ds-btn--danger", text: "Drop", onclick: function () { resolveWsInterceptFrame(id, "drop", null); } }),
+        ]),
+      ]);
+      view.waitingList.appendChild(view.cards[id]);
     });
-    head.appendChild(search);
+    Object.keys(view.cards).forEach(function (id) { if (!keep[id]) { view.cards[id].remove(); delete view.cards[id]; } });
+  }
 
-    var dirSel = el("select", { class: "ds-select", "aria-label": "Direction filter" });
-    [["ALL", "All directions"], ["CLIENT_TO_SERVER", "CLIENT → SERVER"], ["SERVER_TO_CLIENT", "SERVER → CLIENT"]].forEach(function (p) {
-      dirSel.appendChild(el("option", { value: p[0], text: p[1] }));
-    });
-    dirSel.value = state.filters.direction;
-    dirSel.addEventListener("change", function () { state.filters.direction = dirSel.value; refresh(); });
-    head.appendChild(dirSel);
+  function select(id) { state.selectedId = id; renderList(); renderDetail(); }
 
-    var opSel = el("select", { class: "ds-select", "aria-label": "Opcode filter" });
-    ["ALL", "TEXT", "BINARY", "PING", "PONG", "CLOSE"].forEach(function (o) { opSel.appendChild(el("option", { value: o, text: o })); });
-    opSel.value = state.filters.opcode;
-    opSel.addEventListener("change", function () { state.filters.opcode = opSel.value; refresh(); });
-    head.appendChild(opSel);
-
-    head.appendChild(el("button", { class: "ds-btn", text: "Refresh", onclick: refresh }));
-    head.appendChild(el("button", {
-      type: "button",
-      id: "wsInterceptToggle",
-      class: "ds-btn" + (state.wsIntercept.enabled ? " ds-btn--primary" : ""),
-      text: state.wsIntercept.enabled ? "WS Intercept: ON" : "WS Intercept: OFF",
-      title: "Toggle visual WebSocket frame intercept queue (default OFF)",
-      onclick: toggleWsIntercept,
-    }));
-    wrap.appendChild(head);
-    var wsInterceptPanel = renderWsInterceptPanel();
-    if (wsInterceptPanel) wrap.appendChild(wsInterceptPanel);
-
-    if (state.error) {
-      wrap.appendChild(el("div", { class: "ds-banner ds-banner--error", style: { margin: "8px 12px", padding: "7px 9px", borderRadius: "6px", fontSize: "11px" }, text: state.error }));
-    }
-
-    var body = el("div", { style: { flex: "1", display: "flex", minHeight: "0", overflow: "hidden" } });
-    var listWrap = el("div", { style: { flex: "1", overflow: "auto", minWidth: "0" } });
-    var detailWrap = el("aside", { class: "ds-card", style: { width: "min(460px, 45%)", borderLeft: "1px solid var(--ds-line)", background: "var(--ds-raised)", overflowY: "auto", padding: "12px", boxSizing: "border-box" } });
-    body.appendChild(listWrap);
-    body.appendChild(detailWrap);
-    wrap.appendChild(body);
-    mount.appendChild(wrap);
-
+  function renderList() {
     var rows = filteredClientSide();
-    if (state.loading && !state.frames.length) {
-      listWrap.appendChild(el("div", { style: { padding: "20px", fontSize: "12px", color: "var(--ds-ink-dim)" }, text: "Loading WebSocket frames…" }));
-    } else if (!rows.length) {
-      listWrap.appendChild(el("div", { style: { padding: "20px", fontSize: "12px", color: "var(--ds-ink-dim)", whiteSpace: "pre-wrap" }, text: "No WebSocket frames match this project/filter yet.\nCapture ws:// or wss:// traffic through the forward proxy on :8088 (the MITM relay persists frames to WebSocketFrameLog)." }));
-    } else {
-      var table = el("table", { class: "ds-table" });
-      var thead = el("thead");
-      var htr = el("tr");
-      ["Timestamp", "Direction", "Type", "URL / Host", "Payload Preview", "Length"].forEach(function (h) { htr.appendChild(el("th", { text: h })); });
-      thead.appendChild(htr); table.appendChild(thead);
-      var tbody = el("tbody");
-      rows.forEach(function (fr) {
+    var top = view.list.scrollTop;
+    clear(view.list);
+    if (!rows.length) {
+      var filtered = state.filters.search || state.filters.direction !== "ALL" || state.filters.opcode !== "ALL";
+      if (!state.error) view.list.appendChild(el("div", { class: "ds-state" }, state.loading && !state.frames.length ? [el("p", { class: "ds-state__title", text: "Loading frames" })] : [
+        el("p", { class: "ds-state__title", text: filtered ? "No match" : "No WebSocket frames yet" }),
+        el("p", { class: "ds-state__hint", text: filtered ? "No frame matches this search and these filters." : "Open a page or app that uses WebSockets through the proxy. Every message in both directions is listed here." }),
+      ]));
+      return;
+    }
+    view.list.appendChild(el("table", { class: "ds-table ds-table--stack" }, [
+      el("thead", {}, [el("tr", {}, ["Time", "Direction", "Content", "Address", "Size"].map(function (h) { return el("th", { text: h }); }))]),
+      el("tbody", {}, rows.map(function (fr) {
         var payload = String(fr.payload || "");
-        var tr = el("tr", { "aria-selected": String(fr.id) === String(state.selectedId) ? "true" : "false" });
-        tr.appendChild(el("td", { text: String(fr.timestamp || "").replace("T", " ").slice(0, 23) }));
-        var dirLabel = String(fr.direction || "").toUpperCase() === "CLIENT_TO_SERVER" ? "CLIENT → SERVER" : (String(fr.direction || "").toUpperCase() === "SERVER_TO_CLIENT" ? "SERVER → CLIENT" : String(fr.direction || ""));
-        tr.appendChild(el("td", {}, [el("span", { class: fr.direction === "CLIENT_TO_SERVER" ? "ds-pill ds-pill--potential" : "ds-pill ds-pill--verified", text: dirLabel })]));
-        tr.appendChild(el("td", { text: fr.opcode || "TEXT" }));
-        tr.appendChild(el("td", { title: fr.url || "", style: { maxWidth: "220px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }, text: fr.url || "-" }));
-        tr.appendChild(el("td", { title: payload.slice(0, 300), style: { maxWidth: "280px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: "var(--ds-ink-dim)" }, text: payload.slice(0, 120).replace(/\s+/g, " ") || "(empty)" }));
-        tr.appendChild(el("td", { style: { fontVariantNumeric: "tabular-nums" }, text: payload.length + " B" }));
-        tr.addEventListener("click", function () { state.selectedId = fr.id; render(); });
-        tbody.appendChild(tr);
-      });
-      table.appendChild(tbody);
-      listWrap.appendChild(table);
-    }
+        var opcode = String(fr.opcode || "TEXT").toUpperCase();
+        return el("tr", { class: "ds-row", "aria-selected": String(String(fr.id) === String(state.selectedId)), onclick: function () { select(fr.id); } }, [
+          el("td", { "data-label": "Time", text: String(fr.timestamp || "").replace("T", " ").slice(11, 23) }),
+          el("td", { "data-label": "Direction", text: direction(fr) + (opcode === "TEXT" ? "" : ", " + opcode.toLowerCase()) }),
+          el("td", { "data-label": "Content", class: "ds-mono ds-cell-wrap" }, [el("button", { type: "button", class: "ds-cell-link", text: payload.slice(0, 140).replace(/\s+/g, " ") || "(empty)", onclick: function (ev) { ev.stopPropagation(); select(fr.id); } })]),
+          el("td", { "data-label": "Address", class: "ds-mono ds-cell-wrap", text: fr.url || "" }),
+          el("td", { "data-label": "Size", class: "ds-cell-tight", text: payload.length + " B" }),
+        ]);
+      })),
+    ]));
+    view.list.scrollTop = top;
+  }
 
+  function renderDetail() {
     var fr = selectedFrame();
-    if (!fr) {
-      detailWrap.appendChild(el("div", { style: { fontSize: "12px", color: "var(--ds-ink-dim)" }, text: "Select a WebSocket frame to inspect its pretty-printed payload." }));
-    } else {
-      detailWrap.appendChild(el("div", { style: { fontSize: "13px", fontWeight: "700", marginBottom: "4px" }, text: String(fr.opcode || "TEXT") + " · " + String(fr.direction || "") }));
-      detailWrap.appendChild(el("div", { style: { fontSize: "10px", color: "var(--ds-ink-mute)", wordBreak: "break-word", marginBottom: "4px" }, text: (fr.url || "-") }));
-      detailWrap.appendChild(el("div", { style: { fontSize: "10px", color: "var(--ds-ink-mute)", marginBottom: "8px" }, text: "project: " + (fr.project || "default") + " · id #" + fr.id + " · " + String(fr.timestamp || "").replace("T", " ").slice(0, 23) + " · " + String(fr.payload || "").length + " B" }));
-      var pretty = prettyPayload(fr.payload || "");
-      var pre = el("pre", { class: "ds-codeview", style: { margin: "0 0 8px", padding: "8px", fontSize: "11px", whiteSpace: "pre-wrap", wordBreak: "break-word", maxHeight: "420px", overflow: "auto" }, text: pretty });
-      detailWrap.appendChild(pre);
-      var act = el("div", { style: { display: "flex", gap: "6px", flexWrap: "wrap" } });
-      act.appendChild(el("button", { class: "ds-btn ds-btn--primary", text: "Promote to Finding", title: "Open Add Manual Finding prefilled from this WebSocket frame", onclick: function () { promoteFrame(fr); } }));
-      act.appendChild(el("button", { class: "ds-btn", text: "Copy Payload", onclick: function () { copyText(String(fr.payload || "")); } }));
-      act.appendChild(el("button", { class: "ds-btn", text: "Copy Decoded View", onclick: function () { copyText(pretty); } }));
-      detailWrap.appendChild(act);
-    }
+    if (fr && view.shown === String(fr.id) && !view.detail.hidden) return; // keep scroll position and text selection
+    clear(view.detail);
+    view.shown = fr ? String(fr.id) : "";
+    view.detail.hidden = !fr;
+    view.split.classList.toggle("has-detail", !!fr);
+    if (!fr) return;
+    var pretty = prettyPayload(fr.payload);
+    view.detail.appendChild(el("div", { class: "ds-detail" }, [
+      el("div", { class: "ds-toolbar ds-toolbar--bar" }, [
+        el("button", { type: "button", class: "ds-btn", text: "Add as a finding", onclick: function () { promoteFrame(fr); } }),
+        el("button", { type: "button", class: "ds-btn", text: "Copy", title: "Copy the content as it was sent", onclick: function () { copyText(String(fr.payload || "")); } }),
+        pretty !== String(fr.payload || "") && fr.payload ? el("button", { type: "button", class: "ds-btn ds-btn--quiet", text: "Copy formatted", onclick: function () { copyText(pretty); } }) : null,
+        el("div", { class: "ds-toolbar__end" }, [el("button", { type: "button", class: "ds-btn ds-btn--sm ds-overlay-only", text: "Back to list", onclick: function () { select(null); } })]),
+      ]),
+      el("div", { class: "ds-detail__scroll" }, [
+        el("p", { class: "ds-mono ds-cell-wrap", text: fr.url || "" }),
+        el("p", { class: "ds-text-dim", text: [direction(fr), String(fr.opcode || "TEXT").toLowerCase(), String(fr.timestamp || "").replace("T", " ").slice(0, 23), "project " + (fr.project || "default")].join(", ") }),
+        el("pre", { class: "ds-codeview", text: pretty }),
+      ]),
+    ]));
   }
 
   window.proxsynthWebSockets = {
-    refresh: refresh,
+    refresh: refresh, render: render,
     refreshIntercept: refreshWsIntercept,
     toggleIntercept: toggleWsIntercept,
     state: state,
@@ -351,12 +320,8 @@
     }
   });
   window.addEventListener("proxsynth-project-changed", function () {
+    state.frames = []; state.selectedId = null;
     if (document.getElementById("websocketFramesMount")) scheduleRefresh(150);
   });
-  document.addEventListener("DOMContentLoaded", function () {
-    setTimeout(function () { if (document.getElementById("websocketFramesMount")) refresh(); }, 700);
-  });
-  if (document.readyState !== "loading") {
-    setTimeout(function () { if (document.getElementById("websocketFramesMount")) refresh(); }, 700);
-  }
+  setTimeout(function () { if (document.getElementById("websocketFramesMount")) refresh(); }, 700);
 })();

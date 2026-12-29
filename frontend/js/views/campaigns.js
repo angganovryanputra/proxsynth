@@ -1,6 +1,4 @@
-/* Proxsynth Autonomous Ops / Campaigns helper module (P3 modularization).
-   Tracks the active campaign id for Live Agent Terminal controls and keeps the
-   campaign view in sync with WebSocket telemetry. */
+/* Campaigns: remembers which campaign is active, for the agent controls. */
 (function () {
   if (window.proxsynthCampaigns) return;
   var lastList = [];
@@ -13,7 +11,9 @@
     return null;
   }
   function refresh() {
-    return api("/api/campaigns").then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
+    var a = getApp();
+    var p = a && a.selectedProject && a.selectedProject !== "ALL" ? "?project=" + encodeURIComponent(a.selectedProject) : "";
+    return api("/api/campaigns" + p).then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
       if (!d) return;
       lastList = d.campaigns || [];
       var active = null;
@@ -26,7 +26,6 @@
         var cid = active.campaign_id || active.id || "";
         if (cid) {
           try { localStorage.setItem("proxsynth_active_campaign_id", cid); } catch (e) { }
-          var a = getApp();
           if (a) a.activeCampaignId = cid;
         }
       }

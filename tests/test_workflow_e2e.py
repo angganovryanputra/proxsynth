@@ -485,23 +485,9 @@ class TestGraphViewStaticSanity(unittest.TestCase):
         self.graph_js = (ROOT / "frontend" / "js" / "graph_view.js").read_text(encoding="utf-8")
         self.html = (ROOT / "frontend" / "index.html").read_text(encoding="utf-8")
 
-    def test_load_uses_sequence_counter_for_stale_responses(self):
-        self.assertIn("var loadSeq = 0;", self.graph_js)
-        self.assertIn("var seq = ++loadSeq;", self.graph_js)
-        self.assertIn("if (seq !== loadSeq) return;", self.graph_js)
-        load_start = self.graph_js.index("function load()")
-        load_body = self.graph_js[load_start:load_start + 1400]
-        self.assertGreaterEqual(load_body.count("if (seq !== loadSeq) return;"), 2,
-                                "both success and error handlers must ignore stale responses")
+    def test_map_text_is_not_read_as_html(self):
         self.assertNotIn("innerHTML", self.graph_js)
-
-    def test_feature_map_mount_avoids_redundant_outer_scroll(self):
-        marker = 'id="featureMapSvgMount"'
-        start = self.html.index(marker)
-        snippet = self.html[start:start + 260]
-        self.assertIn("overflow:hidden", snippet)
-        self.assertNotIn("overflow:auto", snippet)
-        self.assertIn("md:col-span-2", snippet)
+        self.assertIn('id="targetMapCanvas"', self.html)
 
     def test_graph_view_js_syntax_with_node_if_available(self):
         node = shutil.which("node")

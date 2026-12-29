@@ -1802,8 +1802,6 @@ class BountyProgramUiStaticTests(unittest.TestCase):
 
     def test_bounty_ui_program_scope_markers_and_safe_dom(self):
         for marker in (
-            "Bug Bounty Custom Headers",
-            "Bug Bounty Program Scope",
             "bountyHeadersSection",
             "bountyProgramSection",
             "programImportForm",
@@ -1813,9 +1811,6 @@ class BountyProgramUiStaticTests(unittest.TestCase):
             "programPlatformSelect",
             "programScopeData",
             "programMergeCheckbox",
-            "Export Program Report (Markdown)",
-            "Analyze Duplicates",
-            "No program imported",
             "/program/import",
             "/program/report?format=markdown",
             "/program/duplicates",

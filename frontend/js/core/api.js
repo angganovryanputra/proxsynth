@@ -36,7 +36,7 @@
   function clearKey() {
     setKey("", false);
     var st = document.getElementById("apiKeyAuthStatus");
-    if (st) st.textContent = "API key cleared. Requests will use unauthenticated local mode.";
+    if (st) { st.className = ""; st.textContent = "The key was removed from this browser."; }
   }
 
   function appendKey(url) {
@@ -69,7 +69,7 @@
       var p = nativeFetch(input, nextInit);
       if (p && typeof p.then === "function") {
         return p.then(function (resp) {
-          if (resp && resp.status === 401) openAuthModal("Authentication required: enter the PROXSYNTH_API_KEY configured on the server.");
+          if (resp && resp.status === 401) openAuthModal("This server needs a key.");
           return resp;
         });
       }
@@ -97,84 +97,39 @@
 
   function ensureModal() {
     if (document.getElementById("apiKeyAuthModal")) return document.getElementById("apiKeyAuthModal");
-    var modal = el("div", {
-      id: "apiKeyAuthModal",
-      role: "dialog",
-      "aria-modal": "true",
-      "aria-label": "API Key Authentication",
-      style: {
-        display: "none", position: "fixed", inset: "0", zIndex: "10020",
-        background: "rgba(2,6,23,0.84)",
-        alignItems: "center", justifyContent: "center", padding: "16px",
-        fontFamily: "var(--ds-sans, ui-sans-serif, system-ui, sans-serif)",
-      },
-    });
-    var card = el("div", {
-      style: {
-        width: "min(460px, 96vw)", background: "var(--ds-raised, #111827)",
-        color: "var(--ds-ink, #e2e8f0)", border: "1px solid var(--ds-line-strong, #334155)",
-        borderRadius: "14px", padding: "18px", boxShadow: "0 20px 50px rgba(0,0,0,0.45)",
-      },
-    });
-    var title = el("h3", { style: { margin: "0 0 6px", fontSize: "16px", fontWeight: "700" } }, ["API Key Authentication"]);
-    var desc = el("p", { style: { margin: "0 0 12px", fontSize: "12px", color: "var(--ds-ink-dim, #94a3b8)" } }, [
-      "This Proxsynth server enforces PROXSYNTH_API_KEY. Enter the key to unlock REST, WebSocket and Multi-Domain Console calls."
-    ]);
-    var input = el("input", {
-      id: "apiKeyAuthInput", type: "password", autocomplete: "off", placeholder: "X-Proxsynth-Key",
-      style: {
-        width: "100%", boxSizing: "border-box", background: "var(--ds-void, #0b0f17)",
-        color: "var(--ds-ink, #e2e8f0)", border: "1px solid var(--ds-line-strong, #334155)",
-        borderRadius: "8px", padding: "9px 10px", fontFamily: "var(--ds-mono, monospace)", fontSize: "12px",
-      },
-    });
-    input.value = getKey();
-    var persistWrap = el("label", { style: { display: "flex", alignItems: "center", gap: "8px", margin: "10px 0", fontSize: "12px", color: "var(--ds-ink-dim, #94a3b8)" } });
+    var modal = el("div", { id: "apiKeyAuthModal", class: "ds-modal", role: "dialog", "aria-modal": "true", "aria-label": "API key", style: { display: "none", zIndex: "10065" } });
+    var input = el("input", { id: "apiKeyAuthInput", class: "ds-input", type: "password", autocomplete: "off" });
     var persist = el("input", { id: "apiKeyAuthPersist", type: "checkbox" });
     try { persist.checked = localStorage.getItem(PERSIST_FLAG) === "1"; } catch (e) { }
-    persistWrap.appendChild(persist);
-    persistWrap.appendChild(document.createTextNode("Remember key on this device (localStorage)"));
-    var status = el("div", { id: "apiKeyAuthStatus", style: { fontSize: "11px", minHeight: "18px", marginBottom: "10px", color: "var(--ds-ink-dim, #94a3b8)" } });
-    var row = el("div", { style: { display: "flex", gap: "8px", justifyContent: "flex-end", flexWrap: "wrap" } });
-    var btnStyle = {
-      padding: "7px 12px", borderRadius: "8px", fontSize: "12px", cursor: "pointer",
-      border: "1px solid var(--ds-line-strong, #334155)", background: "var(--ds-void, #0b0f17)",
-      color: "var(--ds-ink, #e2e8f0)",
-    };
-    function testKey() {
+    var status = el("p", { id: "apiKeyAuthStatus", role: "status" });
+    function say(text, cls) { status.className = cls || ""; status.textContent = text; }
+    // The key is tried first, so a typing error does not close the dialog.
+    function saveKey() {
       var candidate = String(input.value || "").trim();
-      status.textContent = "Testing key against /api/projects ...";
-      nativeFetch("/api/projects", { headers: { "X-Proxsynth-Key": candidate } }).then(function (r) {
-        if (r.ok) {
-          status.style.color = "var(--ds-verified, #34d399)";
-          status.textContent = "Key valid (HTTP " + r.status + ").";
-          setKey(candidate, persist.checked);
-        } else {
-          status.style.color = "var(--ds-confirmed, #fb7185)";
-          status.textContent = "Key rejected (HTTP " + r.status + ").";
-        }
-      }).catch(function (e) {
-        status.style.color = "var(--ds-confirmed, #fb7185)";
-        status.textContent = "Connection error: " + (e && e.message ? e.message : e);
-      });
+      say("Checking the key", "ds-text-dim");
+      save.disabled = true;
+      nativeFetch("/api/projects", { headers: candidate ? { "X-Proxsynth-Key": candidate } : {} }).then(function (r) {
+        if (r.status === 401 || r.status === 403) return say(candidate ? "The server does not accept this key." : "This server needs a key.", "ds-text-confirmed");
+        if (!r.ok) return say("The server answered " + r.status + ". Try again in a moment.", "ds-text-confirmed");
+        // setKey() dispatches "proxsynth-auth-changed"; the dashboard then reconnects REST and WebSocket.
+        setKey(candidate, persist.checked);
+        closeAuthModal();
+      }).catch(function () { say("The server cannot be reached.", "ds-text-confirmed"); }).then(function () { save.disabled = false; });
     }
-    function saveAndClose() {
-      // setKey() dispatches "proxsynth-auth-changed"; the Alpine dashboard listens to
-      // that event and reconnects both REST and WebSocket on the live instance.
-      setKey(String(input.value || "").trim(), persist.checked);
-      status.textContent = "Key stored. Reconnecting REST/WebSocket...";
-      closeAuthModal();
-    }
-    var testBtn = el("button", { type: "button", style: btnStyle, onclick: testKey }, ["Test Key"]);
-    var clearBtn = el("button", { type: "button", style: btnStyle, onclick: function () { input.value = ""; clearKey(); } }, ["Clear"]);
-    var saveBtn = el("button", { type: "button", style: Object.assign({}, btnStyle, { background: "var(--ds-signal, #22d3ee)", color: "#020617", fontWeight: "700", borderColor: "transparent" }), onclick: saveAndClose }, ["Save & Connect"]);
-    row.appendChild(clearBtn); row.appendChild(testBtn); row.appendChild(saveBtn);
-    card.appendChild(title); card.appendChild(desc); card.appendChild(input); card.appendChild(persistWrap); card.appendChild(status); card.appendChild(row);
+    var save = el("button", { type: "submit", class: "ds-btn ds-btn--primary" }, ["Use this key"]);
+    var card = el("form", { class: "ds-modal__card", novalidate: "" }, [
+      el("h2", { class: "ds-modal__title" }, ["API key"]),
+      status,
+      el("label", { class: "ds-field" }, [el("span", { text: "Key" }), input, el("small", { text: "The value of PROXSYNTH_API_KEY on the server." })]),
+      el("label", { class: "ds-check" }, [persist, el("span", { text: "Remember on this device" })]),
+      el("div", { class: "ds-modal__foot" }, [
+        el("button", { type: "button", class: "ds-btn ds-btn--quiet ds-foot-start", onclick: function () { input.value = ""; clearKey(); } }, ["Forget the key"]),
+        el("button", { type: "button", class: "ds-btn", onclick: function () { closeAuthModal(); } }, ["Cancel"]), save,
+      ]),
+    ]);
+    card.addEventListener("submit", function (ev) { ev.preventDefault(); saveKey(); });
     modal.appendChild(card);
-    modal.addEventListener("keydown", function (ev) {
-      if (ev.key === "Escape") closeAuthModal();
-      if (ev.key === "Enter" && ev.target === input) saveAndClose();
-    });
+    modal.addEventListener("keydown", function (ev) { if (ev.key === "Escape") { ev.stopPropagation(); closeAuthModal(); } });
     document.body.appendChild(modal);
     return modal;
   }
@@ -182,9 +137,10 @@
   function openAuthModal(message) {
     if (!document.body) return;
     var m = ensureModal();
+    if (m.style.display === "flex") return;   // Many requests fail at once; keep what is being typed.
     m.style.display = "flex";
     var st = document.getElementById("apiKeyAuthStatus");
-    if (st) st.textContent = message || (getKey() ? "Update or clear the API key." : "Enter the server API key.");
+    if (st) { st.className = ""; st.textContent = message || (getKey() ? "A key is stored. Enter another one to replace it." : "Only needed when the server was started with a key."); }
     var input = document.getElementById("apiKeyAuthInput");
     if (input) { input.value = getKey(); try { input.focus(); } catch (e) { } }
     document.dispatchEvent(new CustomEvent("proxsynth-auth-modal-open"));
@@ -197,32 +153,11 @@
 
   function requestAuthModal(message) { openAuthModal(message); }
 
-  // Global lock / key controls injected into the top bar when it exists.
-  function mountHeaderControls() {
-    var header = document.querySelector("header");
-    if (!header || document.getElementById("apiKeyHeaderBtn")) return;
-    // The dashboard header already renders API Key / Lock controls in markup; avoid duplicate pairs.
-    if (header.querySelector('[onclick*="proxsynthApi"]')) return;
-    var wrap = el("div", { id: "apiKeyHeaderBtn", style: { display: "inline-flex", gap: "4px" } });
-    var keyBtn = el("button", {
-      type: "button", title: "Configure PROXSYNTH_API_KEY", style: {
-        padding: "6px 8px", borderRadius: "6px", border: "1px solid var(--ds-line-strong, #334155)",
-        background: "var(--ds-void, #0b0f17)", color: "var(--ds-ink-dim, #94a3b8)", fontSize: "11px", cursor: "pointer",
-      }, onclick: function () { openAuthModal(); },
-    }, ["API Key"]);
-    var lockBtn = el("button", {
-      type: "button", title: "Lock / Clear stored API key", style: {
-        padding: "6px 8px", borderRadius: "6px", border: "1px solid var(--ds-line-strong, #334155)",
-        background: "var(--ds-void, #0b0f17)", color: "var(--ds-ink-dim, #94a3b8)", fontSize: "11px", cursor: "pointer",
-      }, onclick: function () { clearKey(); },
-    }, ["Lock"]);
-    wrap.appendChild(keyBtn); wrap.appendChild(lockBtn);
-    var right = header.lastElementChild || header;
-    right.insertBefore(wrap, right.firstChild);
-  }
-
-  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", mountHeaderControls);
-  else mountHeaderControls();
+  // The menu footer shows whether a key is stored (index.html binds apiKeySet).
+  window.addEventListener("proxsynth-auth-changed", function () {
+    var app = window.proxsynthAppInstance;
+    if (app) app.apiKeySet = !!getKey();
+  });
 
   window.proxsynthApi = {
     __installed: true,
