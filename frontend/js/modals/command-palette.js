@@ -1,5 +1,5 @@
 /* Proxsynth Command Palette (Ctrl+K / Cmd+K) — safe DOM-only, template-driven.
-   Supports navigation, theme/sidebar toggles, Connect AI, HITL queue, project switch. */
+   Screens first, then actions and projects. Every action of the menus can be found here. */
 (function () {
   if (window.proxsynthCommandPalette) return;
 
@@ -34,16 +34,7 @@
     if (tpl && tpl.content) {
       host.appendChild(tpl.content.cloneNode(true));
     } else {
-      // Safe fallback if the inline template is unavailable.
-      var ov = el("div", { class: "cp-overlay", "data-cp-overlay": "" });
-      var dlg = el("div", { class: "cp-dialog", role: "dialog", "aria-modal": "true", "aria-label": "Command Palette" });
-      var row = el("div", { class: "cp-input-row" });
-      row.appendChild(el("i", { "data-lucide": "search", class: "w-4 h-4", style: { color: "var(--ds-signal)" } }));
-      row.appendChild(el("input", { class: "cp-input", "data-cp-input": "", type: "text", placeholder: "Search commands, views, actions...", "aria-label": "Search commands", autocomplete: "off", spellcheck: "false" }));
-      dlg.appendChild(row);
-      dlg.appendChild(el("div", { class: "cp-list", "data-cp-list": "", role: "listbox", "aria-label": "Commands" }));
-      ov.appendChild(dlg);
-      host.appendChild(ov);
+      return null;
     }
     document.body.appendChild(host);
     overlay = host.querySelector("[data-cp-overlay]");
@@ -100,6 +91,13 @@
     } catch (e) { }
   }
 
+  // Words from the earlier menu, so that people still find a screen by its old name.
+  var OLD_NAMES = {
+    proxy: "traffic history http", rules: "match replace interception", attack_surface: "attack surface graph map endpoints", domains: "multi domain network active directory mobile firmware ot",
+    payload_vault: "vault", bola_matrix: "bola bfla authorization", oast: "oast out of band dns ldap listener", ci_audit: "ci cd pipeline compliance",
+    campaign: "auto campaign autopilot", hypotheses: "ledger memory", ai_activity: "cli commands", settings: "ca bundle mtls frida", scope: "guardrail strict engagement"
+  };
+
   function buildCommands() {
     var cmds = [];
     var store = window.proxsynthStore;
@@ -109,96 +107,41 @@
           if (t.action) return;
           cmds.push({
             id: "tab:" + t.tab,
-            title: "Go to " + t.label,
+            title: t.label,
             subtitle: ws.label,
-            category: "Navigate",
+            category: "Screen",
             icon: t.icon || ws.icon || "arrow-right",
-            keywords: (t.tab + " " + t.label + " " + ws.label).toLowerCase(),
+            keywords: (t.tab + " go to " + (OLD_NAMES[t.tab] || "")).toLowerCase(),
             run: function () { switchTab(t.tab); },
           });
         });
       });
     }
-    cmds.push({
-      id: "action:theme",
-      title: "Toggle Light / Dark Theme",
-      subtitle: "Switch interface color theme",
-      category: "Appearance",
-      icon: "sun-moon",
-      keywords: "theme light dark appearance toggle",
-      run: function () {
-        if (window.proxsynthUi && window.proxsynthUi.toggleTheme) window.proxsynthUi.toggleTheme();
-      },
-    });
-    cmds.push({
-      id: "action:sidebar",
-      title: "Toggle Sidebar",
-      subtitle: "Collapse or expand navigation rail (Ctrl+B)",
-      category: "Appearance",
-      icon: "panel-left",
-      keywords: "sidebar collapse expand rail navigation",
-      run: function () {
-        var a = getApp();
-        if (a && typeof a.toggleSidebar === "function") a.toggleSidebar();
-      },
-    });
-    cmds.push({
-      id: "action:connect-ai",
-      title: "Open Connect AI",
-      subtitle: "Configure MCP endpoint for your agent",
-      category: "Actions",
-      icon: "plug",
-      keywords: "connect ai mcp onboarding claude opencode cursor hermes",
-      run: function () {
-        if (window.proxsynthConnectAi && window.proxsynthConnectAi.open) window.proxsynthConnectAi.open();
-      },
-    });
-    cmds.push({
-      id: "action:sessions",
-      title: "Session Cookies",
-      subtitle: "Configure & inject session cookies",
-      category: "Actions",
-      icon: "cookie",
-      keywords: "session cookies auth inject token",
-      run: function () {
-        var app = getApp();
-        if (app && typeof app.openSessionModal === "function") app.openSessionModal();
-      },
-    });
-    cmds.push({
-      id: "action:apikey",
-      title: "Configure API Key",
-      subtitle: "Set or update PROXSYNTH_API_KEY for REST and WebSocket auth",
-      category: "Actions",
-      icon: "key-round",
-      keywords: "api key auth xsrf mcp token lock",
-      run: function () {
-        if (window.proxsynthApi && window.proxsynthApi.openAuthModal) window.proxsynthApi.openAuthModal();
-      },
-    });
-    cmds.push({
-      id: "action:lock",
-      title: "Lock / Clear Stored API Key",
-      subtitle: "Remove the API key from this browser session",
-      category: "Actions",
-      icon: "lock",
-      keywords: "lock clear logout api key auth",
-      run: function () {
-        if (window.proxsynthApi && window.proxsynthApi.clearKey) window.proxsynthApi.clearKey();
-      },
-    });
-    cmds.push({
-      id: "action:hitl",
-      title: "Open HITL Approval Queue",
-      subtitle: "Review pending high-risk actions",
-      category: "Actions",
-      icon: "shield-alert",
-      keywords: "hitl approval queue pending operator human",
-      run: function () {
-        if (window.proxsynthHitl && window.proxsynthHitl.open) window.proxsynthHitl.open();
-      },
-    });
     var a = getApp();
+    // [id, title, icon, extra search words, what it does]
+    [
+      ["wizard", "Set up a project", "folder-plus", "new engagement wizard create target onboarding", function () { if (window.proxsynthWizard) window.proxsynthWizard.open(); }],
+      ["intercept", "Turn intercept on or off", "crosshair", "pause hold trap ctrl+i", function () { a.toggleIntercept(); }],
+      ["connect-ai", "Connect an AI agent", "plug", "mcp onboarding claude opencode cursor hermes", function () { window.proxsynthConnectAi.open(); }],
+      ["hitl", "Approvals", "shield-alert", "hitl queue pending operator human", function () { window.proxsynthHitl.open(); }],
+      ["sessions", "Sessions", "cookie", "cookies sign in login auth token inject", function () { a.openSessionModal(); }],
+      ["terminal", "Live terminal", "terminal", "agent drawer alt+j", function () { window.proxsynthAgentControls.open(); }],
+      ["certificate", "Trust the certificate", "file-check-2", "root ca https tls install", function () { a.openCaWizard(); }],
+      ["tunnel", a && a.tunnelStatus && a.tunnelStatus.active ? "Close the public address" : "Open a public address for callbacks", "globe", "tunnel cloudflare ingress oast", function () { a.toggleTunnel(); }],
+      ["har", "Export traffic as HAR", "download", "archive save", function () { a.exportHar(); }],
+      ["markdown", "Export the report as Markdown", "download", "save", function () { a.exportReport(); }],
+      ["sarif", "Export findings as SARIF", "download", "save ci", function () { a.downloadSarifReport(); }],
+      ["openapi", "Export the API as OpenAPI", "download", "save swagger", function () { a.exportOpenAPI(); }],
+      ["apikey", "API key", "key-round", "auth proxsynth_api_key lock unlock password", function () { window.proxsynthApi.openAuthModal(); }],
+      ["lock", "Forget the API key", "lock", "clear logout remove", function () { window.proxsynthApi.clearKey(); }],
+      ["update", "Check for an update", "refresh-cw", "version upgrade", function () { a.checkForUpdates(true); a.showUpdateModal = true; }],
+      ["theme", "Switch between light and dark", "sun-moon", "theme color appearance mode", function () { window.proxsynthUi.toggleTheme(); }],
+      ["sidebar", "Fold or unfold the menu", "panel-left", "sidebar collapse navigation ctrl+b", function () { a.toggleSidebar(); }],
+      ["shortcuts", "Keyboard shortcuts", "keyboard", "help keys", function () { a.showHotkeysModal = true; }],
+      ["clear", "Delete requests and findings", "trash-2", "clear history reset", function () { a.clearLogs(); }],
+    ].forEach(function (c) {
+      cmds.push({ id: "action:" + c[0], title: c[1], subtitle: "", category: "Action", icon: c[2], keywords: c[3], run: c[4] });
+    });
     var projects = (a && Array.isArray(a.projects)) ? a.projects : [];
     var names = ["ALL"];
     projects.forEach(function (p) {
@@ -207,12 +150,11 @@
     });
     if (names.indexOf(currentProject()) === -1 && currentProject() !== "ALL") names.push(currentProject());
     names.forEach(function (name) {
-      var label = name === "ALL" ? "ALL PROJECTS" : name;
       cmds.push({
         id: "project:" + name,
-        title: "Switch project: " + label,
-        subtitle: currentProject() === name ? "Current workspace scope" : "Change active project context",
-        category: "Projects",
+        title: name === "ALL" ? "All projects" : name,
+        subtitle: currentProject() === name ? "Selected" : "",
+        category: "Project",
         icon: "folder-open",
         keywords: ("project switch " + name).toLowerCase(),
         run: function () { switchProject(name); },
@@ -236,7 +178,7 @@
     if (state.activeIndex >= state.items.length) state.activeIndex = Math.max(0, state.items.length - 1);
     clear(listEl);
     if (!state.items.length) {
-      listEl.appendChild(el("div", { style: { padding: "18px", textAlign: "center", color: "var(--ds-ink-mute)", fontSize: "11px" }, text: "No commands match your search." }));
+      listEl.appendChild(el("div", { class: "ds-state", text: "Nothing found. Try another word." }));
       return;
     }
     state.items.forEach(function (cmd, idx) {
@@ -248,14 +190,9 @@
         "aria-selected": active ? "true" : "false",
         tabindex: "-1",
       });
-      var left = el("span", { style: { display: "flex", alignItems: "center", gap: "8px", minWidth: "0" } });
-      left.appendChild(el("i", { "data-lucide": cmd.icon || "terminal", class: "w-3.5 h-3.5", style: { color: active ? "var(--ds-signal)" : "var(--ds-ink-mute)", flexShrink: "0" } }));
-      var textWrap = el("span", { style: { display: "flex", flexDirection: "column", minWidth: "0", gap: "1px" } });
-      textWrap.appendChild(el("span", { class: "cp-item-title", text: cmd.title }));
-      textWrap.appendChild(el("span", { class: "cp-item-sub", text: cmd.category + " \u00b7 " + cmd.subtitle }));
-      left.appendChild(textWrap);
-      btn.appendChild(left);
-      if (active) btn.appendChild(el("i", { "data-lucide": "corner-down-left", class: "w-3.5 h-3.5", style: { color: "var(--ds-signal)" } }));
+      btn.appendChild(el("i", { "data-lucide": cmd.icon || "terminal", "aria-hidden": "true" }));
+      btn.appendChild(el("span", { class: "cp-item-title", text: cmd.title }));
+      btn.appendChild(el("span", { class: "cp-item-sub", text: [cmd.category, cmd.subtitle].filter(Boolean).join(", ") }));
       btn.addEventListener("mouseenter", function () {
         if (state.activeIndex !== idx) {
           state.activeIndex = idx;
@@ -286,7 +223,7 @@
     var cmd = state.items[index];
     if (!cmd) return;
     close();
-    try { cmd.run(); } catch (e) { }
+    try { cmd.run(); } catch (e) { window.proxsynthUi.toast(cmd.title + " did not work", e.message, "error"); }
   }
 
   function executeActive() { execute(state.activeIndex); }
@@ -325,7 +262,7 @@
     }
   }, true);
 
-  document.addEventListener("proxsynth-tab-changed", function () {
+  window.addEventListener("proxsynth-tab-changed", function () {
     if (state.open) renderList();
   });
   window.addEventListener("proxsynth-project-changed", function () {

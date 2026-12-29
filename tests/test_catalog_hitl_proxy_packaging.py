@@ -9,11 +9,15 @@ import os
 import subprocess
 import sys
 import tempfile
-import tomllib
 import unittest
 import uuid
 from pathlib import Path
 from unittest import mock
+
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python 3.10
+    tomllib = None
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -400,6 +404,7 @@ class ProxyAndCaInjectionTests(unittest.TestCase):
 
 
 class PackagingAndCliTests(unittest.TestCase):
+    @unittest.skipIf(tomllib is None, "tomllib needs Python 3.11+")
     def test_pyproject_metadata_and_entry_points(self):
         data = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
         project = data["project"]

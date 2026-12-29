@@ -42,11 +42,11 @@
         totalTokensSaved: 0,
         compressionPct: 0,
         totalRawTokens: 0,
-        activeTier: 'Cognitive Hexagon (8 Super-Tools)',
+        activeTier: 'Hexagon, 8 tools',
         liveStats: null,
         preview: true,
         rawSample: 'GET /api/v1/profile HTTP/1.1\nHost: target.local\nAuthorization: Bearer <redacted>\n\nHTTP/1.1 200 OK\nContent-Type: text/html\nContent-Length: 48210\n\n<html><head><title>User Profile</title></head><body><form action="/api/v1/update" method="POST"><input name="username" value="admin"/><input name="role" value="ADMIN"/><input name="csrf_token" value="abc123xyz"/></form></body></html>',
-        distilledSample: '### [Example Distillation Preview: HTML DOM]\n**Page Title**: User Profile\n\n**Interactive Forms (1)**:\n- Form #1: `POST /api/v1/update` | Inputs: [username (text), role (text), csrf_token (hidden)]\n\n**Discovered API Endpoints & Links (1)**:\n- `/api/v1/update`'
+        distilledSample: '**Page Title**: User Profile\n\n**Interactive Forms (1)**:\n- Form #1: `POST /api/v1/update` | Inputs: [username (text), role (text), csrf_token (hidden)]\n\n**Discovered API Endpoints & Links (1)**:\n- `/api/v1/update`'
       };
 
       this.render();
@@ -81,92 +81,33 @@
       var confirmed = Number(live.confirmed_findings || 0);
       var potential = Number(live.potential_findings || 0);
 
-      var bar = h('section', { class: 'harness-token-bar', role: 'region', 'aria-label': 'AI Harness Token Economy Monitor' }, [
+      function metric(label, value, id) {
+        return h('div', { class: 'harness-metric-item' }, [
+          h('span', { class: 'harness-metric-label', text: label }),
+          h('span', { class: 'harness-metric-value', id: id }, [h('span', { class: 'tabular-nums', text: value })]),
+        ]);
+      }
+      var bar = h('section', { class: 'harness-token-bar', 'aria-label': 'Statistics' }, [
         h('div', { class: 'harness-metrics-group' }, [
-          h('div', { class: 'harness-metric-item' }, [
-            h('span', { class: 'harness-metric-label', text: 'HTTP Requests Logged' }),
-            h('span', { class: 'harness-savings-badge', id: 'harness-live-requests' }, [
-              h('i', { 'data-lucide': 'activity', class: 'w-3.5 h-3.5' }),
-              h('span', { class: 'tabular-nums', text: requests.toLocaleString() }),
-            ]),
-          ]),
-          h('div', { class: 'harness-metric-item' }, [
-            h('span', { class: 'harness-metric-label', text: 'Findings (Confirmed / Potential)' }),
-            h('span', { class: 'harness-savings-badge', id: 'harness-live-findings' }, [
-              h('i', { 'data-lucide': 'shield-alert', class: 'w-3.5 h-3.5' }),
-              h('span', { class: 'tabular-nums', text: confirmed.toLocaleString() + ' / ' + potential.toLocaleString() }),
-            ]),
-          ]),
-          h('div', { class: 'harness-metric-item' }, [
-            h('span', { class: 'harness-metric-label', text: 'Session Tokens Saved (est.)' }),
-            h('span', { class: 'harness-metric-value text-success', id: 'harness-tokens-saved-val' }, [
-              h('i', { 'data-lucide': 'zap', class: 'w-4 h-4 text-emerald-400' }),
-              h('span', { class: 'tabular-nums', text: st.totalTokensSaved.toLocaleString() }),
-            ]),
-          ]),
-          h('div', { class: 'harness-metric-item' }, [
-            h('span', { class: 'harness-metric-label', text: 'Compression Ratio' }),
-            h('span', { class: 'harness-savings-badge', id: 'harness-compression-badge' }, [
-              h('i', { 'data-lucide': 'arrow-down-right', class: 'w-3.5 h-3.5' }),
-              h('span', { class: 'tabular-nums', text: String(st.compressionPct) + '%' }),
-              ' Token Reduction',
-            ]),
-          ]),
-          h('div', { class: 'harness-metric-item' }, [
-            h('span', { class: 'harness-metric-label', text: 'Harness Schema Tier' }),
-            h('span', { class: 'harness-tier-pill' }, [
-              h('i', { 'data-lucide': 'shield-check', class: 'w-3.5 h-3.5 text-cyan-400' }),
-              st.activeTier,
-            ]),
-          ]),
+          metric('Requests captured', requests.toLocaleString(), 'harness-live-requests'),
+          metric('Findings, confirmed / potential', confirmed.toLocaleString() + ' / ' + potential.toLocaleString(), 'harness-live-findings'),
+          metric('Tokens saved this session (estimate)', st.totalTokensSaved.toLocaleString(), 'harness-tokens-saved-val'),
+          metric('Token reduction', String(st.compressionPct) + '%', 'harness-compression-badge'),
+          metric('Agent tool set', st.activeTier, 'harness-tier'),
         ]),
-        h('div', {}, [
-          h('button', {
-            type: 'button',
-            class: 'harness-btn-interactive',
-            id: 'harness-inspect-toggle-btn',
-            'aria-expanded': 'false',
-            'aria-controls': 'harness-context-drawer',
-            onclick: null,
-          }, [
-            h('i', { 'data-lucide': 'sparkles', class: 'w-4 h-4 text-cyan-400' }),
-            h('span', { text: 'Inspect Context Distillation Preview' }),
-          ]),
-        ]),
+        h('button', {
+          type: 'button', class: 'ds-btn ds-btn--sm', id: 'harness-inspect-toggle-btn',
+          'aria-expanded': 'false', 'aria-controls': 'harness-context-drawer', text: 'See a distilling example',
+        }),
       ]);
 
-      var drawer = h('div', {
-        id: 'harness-context-drawer',
-        class: 'harness-context-box',
-        hidden: true,
-        'aria-hidden': 'true',
-      }, [
-        h('div', {
-          style: { padding: '6px 10px', fontSize: '10px', color: 'var(--ds-ink-dim)', borderBottom: '1px solid var(--ds-line)', fontFamily: 'var(--ds-mono)' },
-          text: 'Example Distillation Preview (illustrative sample; live request/finding counts above come from /api/stats when available)',
-        }),
-        h('div', { class: 'harness-tabs', role: 'tablist', 'aria-label': 'Payload Context Views' }, [
-          h('button', {
-            type: 'button', class: 'harness-tab-btn', role: 'tab', id: 'tab-distilled',
-            'aria-selected': 'true', 'aria-controls': 'panel-distilled', tabindex: '0',
-          }, [
-            h('i', { 'data-lucide': 'sparkles', class: 'w-3.5 h-3.5 inline mr-1 text-cyan-400' }),
-            ' Example Distillation Preview (LLM Context)',
-          ]),
-          h('button', {
-            type: 'button', class: 'harness-tab-btn', role: 'tab', id: 'tab-raw',
-            'aria-selected': 'false', 'aria-controls': 'panel-raw', tabindex: '-1',
-          }, [
-            h('i', { 'data-lucide': 'file-text', class: 'w-3.5 h-3.5 inline mr-1 text-slate-400' }),
-            ' Example Raw Intercepted Payload',
-          ]),
+      var drawer = h('div', { id: 'harness-context-drawer', class: 'harness-context-box', hidden: true, 'aria-hidden': 'true' }, [
+        h('div', { class: 'ds-tabs', role: 'tablist', 'aria-label': 'Example' }, [
+          h('button', { type: 'button', class: 'ds-tab', role: 'tab', id: 'tab-distilled', 'aria-selected': 'true', 'aria-controls': 'panel-distilled', tabindex: '0', text: 'What the agent reads' }),
+          h('button', { type: 'button', class: 'ds-tab', role: 'tab', id: 'tab-raw', 'aria-selected': 'false', 'aria-controls': 'panel-raw', tabindex: '-1', text: 'Original response' }),
         ]),
-        h('div', { id: 'panel-distilled', class: 'harness-tab-panel', role: 'tabpanel', 'aria-labelledby': 'tab-distilled' }, [
-          h('code', { text: st.distilledSample }),
-        ]),
-        h('div', { id: 'panel-raw', class: 'harness-tab-panel', role: 'tabpanel', 'aria-labelledby': 'tab-raw', hidden: true }, [
-          h('code', { text: st.rawSample }),
-        ]),
+        h('div', { id: 'panel-distilled', class: 'harness-tab-panel', role: 'tabpanel', 'aria-labelledby': 'tab-distilled' }, [h('code', { text: st.distilledSample })]),
+        h('div', { id: 'panel-raw', class: 'harness-tab-panel', role: 'tabpanel', 'aria-labelledby': 'tab-raw', hidden: true }, [h('code', { text: st.rawSample })]),
       ]);
 
       this.container.appendChild(bar);

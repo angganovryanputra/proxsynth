@@ -12,7 +12,7 @@ window.HypothesesModule = {
         total_hypotheses: 0,
         planned_count: 0,
         in_progress_count: 0,
-        confirmed_findings_count: 0,
+        confirmed_count: 0,
         disproven_count: 0,
         blocked_count: 0,
         untested_agenda: []
@@ -65,15 +65,13 @@ window.HypothesesModule = {
 
     async createHypothesisFromUI() {
       if (!this.newHypothesisForm.target.trim() || !this.newHypothesisForm.hypothesis.trim()) {
-        alert('Please specify both a target and an attack hypothesis.');
+        window.proxsynthUi.toast('Fill in the target and the hypothesis', '', 'error');
         return;
       }
 
       let proj = this.selectedProject;
       if (!proj || proj === 'ALL') {
-        proj = typeof this.resolveConcreteProject === 'function'
-          ? this.resolveConcreteProject('Select target project to register this hypothesis:')
-          : prompt('Please enter target project for this hypothesis:', 'default');
+        proj = await this.resolveConcreteProject('Which project is this hypothesis for?');
         if (!proj) return;
       }
 
@@ -106,16 +104,16 @@ window.HypothesesModule = {
             agent_id: 'human_operator'
           };
           this.showToast({
-            title: 'Hypothesis Registered',
-            message: `Recorded #${created.id} [${created.vuln_type}] on ${created.target} for '${proj}'`
+            title: 'Hypothesis added',
+            message: created.target
           });
           await this.fetchHypotheses();
         } else {
           const err = await resp.text();
-          alert('Failed to register hypothesis: ' + err);
+          window.proxsynthUi.toast('The hypothesis was not saved', err, 'error');
         }
       } catch (err) {
-        alert('Error: ' + err);
+        window.proxsynthUi.toast('The hypothesis was not saved', String(err), 'error');
       } finally {
         this.isSubmittingHypothesis = false;
       }
@@ -136,21 +134,20 @@ window.HypothesesModule = {
         if (resp.ok) {
           const updated = await resp.json();
           this.showToast({
-            title: `Hypothesis #${hypId} Updated`,
-            message: `Status transitioned to ${newStatus}`
+            title: `Hypothesis #${hypId} is now ${newStatus.toLowerCase()}`
           });
           await this.fetchHypotheses();
         } else {
           const err = await resp.text();
-          alert('Failed to update hypothesis: ' + err);
+          window.proxsynthUi.toast('The status was not saved', err, 'error');
         }
       } catch (err) {
-        console.error('Error updating hypothesis status:', err);
+        window.proxsynthUi.toast('The status was not saved', String(err), 'error');
       }
     },
 
     async deleteHypothesisUI(hypId) {
-      if (!confirm(`Delete hypothesis #${hypId} from agent working memory?`)) return;
+      if (!await window.proxsynthUi.confirmDialog({ title: `Delete hypothesis #${hypId}?`, message: 'The agent no longer sees it.', confirmText: 'Delete', danger: true })) return;
       const proj = this.selectedProject === 'ALL' ? 'all' : (this.selectedProject || 'default');
 
       try {
@@ -160,8 +157,7 @@ window.HypothesesModule = {
 
         if (resp.ok) {
           this.showToast({
-            title: 'Hypothesis Deleted',
-            message: `Hypothesis #${hypId} removed from working memory.`
+            title: `Hypothesis #${hypId} deleted`
           });
           if (this.selectedHypothesisDetail && this.selectedHypothesisDetail.id === hypId) {
             this.selectedHypothesisDetail = null;
@@ -169,7 +165,7 @@ window.HypothesesModule = {
           await this.fetchHypotheses();
         }
       } catch (err) {
-        console.error('Error deleting hypothesis:', err);
+        window.proxsynthUi.toast('The hypothesis was not deleted', String(err), 'error');
       }
     },
 
@@ -190,8 +186,8 @@ window.HypothesesModule = {
           this.hypothesesList.splice(existingIdx, 1, hyp);
         }
         this.showToast({
-          title: `[AI Working Memory] New Hypothesis`,
-          message: `${hyp.agent_id || 'Agent'}: [${hyp.vuln_type}] ${hyp.target}`
+          title: 'New hypothesis from the agent',
+          message: `${window.proxsynthUi.humanStatus(hyp.vuln_type)}, ${hyp.target}`
         });
         this.fetchHypotheses();
       } else if (msg.type === 'HYPOTHESIS_UPDATED' && msg.hypothesis) {
@@ -202,8 +198,8 @@ window.HypothesesModule = {
         }
         if (hyp.status === 'CONFIRMED') {
           this.showToast({
-            title: `🏆 VULNERABILITY CONFIRMED!`,
-            message: `[${hyp.vuln_type}] ${hyp.target} was confirmed by agent!`
+            title: 'The agent confirmed a hypothesis',
+            message: `${window.proxsynthUi.humanStatus(hyp.vuln_type)}, ${hyp.target}`
           });
         }
         this.fetchHypotheses();
@@ -237,23 +233,6 @@ window.HypothesesModule = {
       }
 
       return list;
-    },
-
-    getHypothesisStatusBadge(status) {
-      const s = (status || 'PLANNED').toUpperCase();
-      switch (s) {
-        case 'CONFIRMED':
-          return 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40 ring-1 ring-emerald-500/30';
-        case 'TESTING':
-          return 'bg-amber-500/20 text-amber-300 border-amber-500/40 ring-1 ring-amber-500/30';
-        case 'DISPROVEN':
-          return 'bg-slate-700/60 text-slate-400 border-slate-600/40';
-        case 'BLOCKED':
-          return 'bg-rose-500/20 text-rose-300 border-rose-500/40';
-        case 'PLANNED':
-        default:
-          return 'bg-sky-500/20 text-sky-300 border-sky-500/40';
-      }
     }
   }
 };

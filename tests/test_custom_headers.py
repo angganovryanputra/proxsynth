@@ -1429,7 +1429,6 @@ class CustomHeadersUiStaticTests(unittest.TestCase):
     def test_ui_module_exists_and_has_markers(self):
         self.assertTrue(BOUNTY_JS.exists())
         for marker in (
-            "Bug Bounty Custom Headers",
             "/headers",
             "scopeBountyMount",
             "bountyHeadersSection",
@@ -1440,8 +1439,6 @@ class CustomHeadersUiStaticTests(unittest.TestCase):
             "proxsynth-project-changed",
             "MutationObserver",
             "state.editingHeader",
-            "Cancel Edit",
-            "Update Header",
             "Leave blank to keep existing value",
             "method: editing ? \"PUT\" : \"POST\"",
         ):
@@ -1456,8 +1453,6 @@ class CustomHeadersUiStaticTests(unittest.TestCase):
             self.html,
             r'<script\s+[^>]*src=["\']/static/js/bounty_ui\.js(?:\?[^"\']*)?["\'][^>]*>\s*</script>',
         )
-        for marker in ("Bug Bounty Custom Headers", "/headers", "customHeaders"):
-            self.assertIn(marker, self.html)
         self.assertLess(len(self.html.encode("utf-8")), 720_000, "index.html exceeded 720,000 byte budget")
         self.assertEqual(self.html.count("<template"), self.html.count("</template>"))
 

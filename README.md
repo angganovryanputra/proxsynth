@@ -158,10 +158,12 @@ Host (Windows / Linux / macOS / WSL)
 
 ### Security Hardening & Modern Pentester UX Workbench
 - **Air-Gapped UI & Zero HTML Sinks:** All frontend assets (`alpinejs@3.13.5`, `lucide@0.468.0`, local fonts) are vendored under `frontend/vendor/` with **0 external CDN requests** and **0 `innerHTML` / `outerHTML` / `insertAdjacentHTML` sinks** across `frontend/js/`. `frontend/js/core/api.js` injects `X-Proxsynth-Key` on same-origin calls and appends `?api_key=` only for WebSockets.
-- **Dual Dark/Light Theme & Anti-Lag Performance:** Crisp **Dark / Light** theme toggle (`localStorage` persisted, zero FOUC), collapsible navigation rail with **29 unique Lucide icons**, offline Sans/Mono typography (`tabular-nums`), **0 custom CSS `backdrop-filter`** on scrolling layers, scoped icon rendering, `requestAnimationFrame` WebSocket batching, and centralized visibility-aware polling.
-- **Fast Onboarding & Keyboard Ergonomics:** **`Ctrl+K` / `Cmd+K` Command Palette** (`frontend/js/modals/command-palette.js`) for instant navigation, theme/sidebar toggles, and project switching; topbar **Connect AI** onboarding modal (`frontend/js/modals/connect-ai.js`) reading live `/api/mcp/info` with 7 harness tabs and 1-click Copy JSON/CLI; plus live **Worker Online / Web-Only** status pill.
-- **Fail-Closed Scope & Tier-2 HITL Gate:** New projects and imported bundles default to `strict_mode=true` / `lab_permissive=false`. High-risk operations (`ot_write`, `modbus_write`, `ad_acl_write`, Tier-2 `tool_install`, destructive CLI) pause at the header/sidebar **HITL Approval Queue** (`frontend/js/modals/hitl.js`, Pending + History tabs) with live counters, `tool_install` package/source/reason/TTL cards, SHA-256 fingerprinting, and single-use `CONSUMED` enforcement.
-- **Pentester Proxy & Triage Ergonomics:** Docked split-pane Proxy Inspector (`bottom` / `right` / `modal-expanded`) with keyboard navigation, persisted 1-click **Hide Static Assets**, DOM-safe JSON syntax highlighting, inline JWT/Base64/URL decoder, **Side-by-Side LCS Response Diff** (Repeater & BOLA Matrix), **WebSocket Frames Viewer + Visual Intercept**, **Swissky Payload Vault** (280 vectors with `§PAYLOAD§` markers), and **1-Click Promote to Finding** across Proxy, Repeater, and WebSockets (enforcing same-project `log_id` isolation).
+- **One Design System, Dark & Light:** Every colour, size and component comes from `frontend/css/design-system.css` (WCAG AA text contrast in both themes, checked by a test; nothing smaller than 12 px). Text uses the bundled Atkinson Hyperlegible Next and Mono (SIL OFL 1.1), whose 0/O and 1/l/I are easy to tell apart. **0 `backdrop-filter`**, scoped icon rendering, `requestAnimationFrame` WebSocket batching and visibility-aware polling keep long lists fast.
+- **Works at Any Window Width:** Wide windows show menu, list and detail side by side. Below 900 px the detail opens over the full screen and a bottom bar (Traffic, Targets, Test, Findings, More) replaces the menu, so the console fits beside a terminal.
+- **Fast Onboarding & Keyboard Ergonomics:** **`Ctrl+K` / `Cmd+K`** finds every screen, action and project (`frontend/js/modals/command-palette.js`); the four-step project setup (`wizard.js`) covers target, scope, sign-in and start; **Connect AI** (`frontend/js/modals/connect-ai.js`) reads live `/api/mcp/info` and offers copy-ready CLI and JSON for 7 agents; a status pill shows whether the Kali worker is available.
+- **Fail-Closed Scope & Tier-2 HITL Gate:** New projects and imported bundles default to `strict_mode=true` / `lab_permissive=false`. High-risk operations (`ot_write`, `modbus_write`, `ad_acl_write`, Tier-2 `tool_install`, destructive CLI) pause under **Approvals** in the top bar (`frontend/js/modals/hitl.js`, Waiting + History tabs) with live counters, `tool_install` package/source/reason/TTL cards, SHA-256 fingerprinting, and single-use `CONSUMED` enforcement.
+- **Pentester Proxy & Triage Ergonomics:** Full-height request list with the detail at the side, below or full width, keyboard navigation, **Hide static files**, DOM-safe JSON highlighting, inline JWT/Base64/URL decoder, **side-by-side response diff** (Repeater & Access matrix), **WebSocket viewer + intercept**, **Swissky payloads** (280 vectors with `§PAYLOAD§` markers), and **Promote to finding** across Requests, Repeater, and WebSockets (enforcing same-project `log_id` isolation).
+- **One Target View:** Website pages, API operations (OpenAPI) and other systems share one list and one zoomable, keyboard-operable map with four lenses: Structure, Features, Workflow and Attack paths.
 - **CA/mTLS, Tamper-Evident Audit & Portable Bundles:** Dynamic Root CA + Frida presets (`127.0.0.1`, `10.0.2.2` AVD, LAN IP), AES-encrypted per-project mTLS loaded via zero-overwritten ephemeral temp files, SHA-256 hash-chained `EngagementAuditLog`, and **Portable Project Bundles (`.json` and `.zip` + verified evidence)** with Zip Slip/symlink/zip-bomb protection.
 - **Known limits:** Forward proxy relays traffic over HTTP/1.1 internally while persisting HTTP/2 upgrade & gRPC protocol metadata (`GET /api/proxy/capabilities`); full native HTTP/2 multiplexing/trailers framing is tracked for a future phase alongside Domain 7 (Cloud & Kubernetes Posture Audit).
 
@@ -251,7 +253,7 @@ proxsynth_autonomous_step(action="capabilities", platform="ot", project="client-
 
 ## Dashboard, Modular API & Reporting
 
-Open `http://127.0.0.1:8000` to access the 8 consolidated workspaces (`Alt+Shift+1..8`) or press `Ctrl+K` for the Command Palette.
+Open `http://127.0.0.1:8000`. The menu has six groups: **Traffic, Targets, Test, Findings, Agent, Settings**. `Alt+Shift+1..8` opens the main screens and `Ctrl+K` finds everything else.
 
 Key REST & MCP endpoints (organized across `backend/app.py` and `backend/routers/`):
 - **MCP Discovery & Transports (`mcp_routes.py`):** `GET /api/mcp/info` (public metadata, never leaks keys), `/mcp` (Streamable HTTP), `/mcp/sse` (SSE)
@@ -353,7 +355,7 @@ mcp_core/
   tools/hexagon.py, context.py, report.py, ... (106 tools)
 frontend/
   index.html (zero-build modules), css/ (Dark/Light tokens, zero backdrop-filter), vendor/ (pinned alpine/lucide/local fonts)
-  js/domains.js (Multi-Domain Console), js/attack_surface.js, js/agent_controls.js
+  js/attack_surface.js + js/graph_view.js (targets and map), js/domains.js (other systems), js/agent_controls.js
   js/core/{api.js,store.js,ui.js}, js/views/{proxy,websockets,findings,vault,repeater,fuzzer,campaigns,scope,audit,settings}.js
   js/modals/{wizard,hitl,auth,connect-ai,command-palette}.js, js/components/harness-token-monitor.js
 docs/

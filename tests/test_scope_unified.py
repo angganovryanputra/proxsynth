@@ -542,7 +542,8 @@ class ScopeUnifiedUIStaticTests(unittest.TestCase):
         scope_js = (FRONTEND / "js" / "views" / "scope.js").read_text(encoding="utf-8")
 
         for marker in (
-            "Strict Engagement Scope (Fail-Closed)",
+            "engagementScopeForm.strict_mode",
+            "ot_register_ranges",
             "engagementScopeForm",
             "/engagement-scope",
             "denied_domains",

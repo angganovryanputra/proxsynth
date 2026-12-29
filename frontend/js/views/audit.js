@@ -1,102 +1,95 @@
-/* Proxsynth Engagement Audit Log view (P2.3): read-only table + SHA-256 hash-chain check. */
+/* Audit log: what was changed, by whom, with a check that no entry was altered afterwards. */
 (function () {
   if (window.proxsynthAudit) return;
 
-  // Shared UI core (core/ui.js) — consume proxsynthUi instead of duplicating boilerplate.
   function api(path, opts) { return window.proxsynthUi.api(path, opts); }
-  function getApp() { return window.proxsynthUi.getApp(); }
   function currentProject() { return window.proxsynthUi.concreteProject(); }
   function el(tag, attrs, children) { return window.proxsynthUi.el(tag, attrs, children); }
   function clear(n) { return window.proxsynthUi.clear(n); }
+  function human(v) { return window.proxsynthUi.humanStatus(v); }
   var state = { entries: [], integrity: null, loading: false, error: "" };
-
+  var seq = 0;
 
   function refresh() {
-    var mount = document.getElementById("auditLogMount");
-    if (!mount) return;
+    if (!document.getElementById("auditLogMount")) return;
+    var mine = ++seq;
     state.loading = true; state.error = "";
     render();
-    var proj = currentProject();
-    api("/api/audit/log?project=" + encodeURIComponent(proj) + "&limit=500").then(function (res) {
-      if (!res.ok) throw new Error("HTTP " + res.status);
+    api("/api/audit/log?project=" + encodeURIComponent(currentProject()) + "&limit=500").then(function (res) {
+      if (!res.ok) throw new Error("the server answered " + res.status);
       return res.json();
     }).then(function (data) {
+      if (mine !== seq) return;
       state.entries = data.entries || [];
       state.integrity = data.integrity || null;
-      state.loading = false;
-      render();
     }).catch(function (err) {
-      state.loading = false;
-      state.error = "Failed to load audit log: " + (err && err.message ? err.message : err);
-      render();
-    });
+      if (mine === seq) state.error = "The audit log did not load: " + (err && err.message ? err.message : err);
+    }).then(function () { if (mine === seq) { state.loading = false; render(); } });
   }
 
   function verify() {
-    var proj = currentProject();
-    api("/api/audit/log/verify?project=" + encodeURIComponent(proj), { method: "POST" }).then(function (r) { return r.json(); }).then(function (d) {
+    var mine = seq;
+    api("/api/audit/log/verify?project=" + encodeURIComponent(currentProject()), { method: "POST" }).then(function (r) {
+      if (!r.ok) throw new Error("the server answered " + r.status);
+      return r.json();
+    }).then(function (d) {
+      if (mine !== seq) return;
       state.integrity = d.integrity || null;
       render();
-    }).catch(function () { });
+      if (state.integrity && state.integrity.valid) window.proxsynthUi.toast("The log is intact", state.integrity.entries + " entries checked.", "success");
+    }).catch(function (e) { window.proxsynthUi.toast("The check did not run", e.message, "error"); });
+  }
+
+  function row(e) {
+    var details = e.details && Object.keys(e.details).length ? JSON.stringify(e.details) : "";
+    return el("tr", {}, [
+      el("td", { "data-label": "Time", text: String(e.created_at || "").replace("T", " ").slice(0, 19) }),
+      el("td", { "data-label": "Who", text: [e.actor_type, e.actor_id].filter(Boolean).join(" ") }),
+      el("td", { "data-label": "What" }, [el("strong", { text: human(e.action) })]),
+      el("td", { "data-label": "Object", class: "ds-cell-wrap", text: [e.resource_type, e.resource_id].filter(Boolean).join(" ") }),
+      el("td", { "data-label": "Details", class: "ds-mono ds-cell-wrap", text: details }),
+      el("td", { "data-label": "Hash", class: "ds-mono ds-text-mute", title: "Entry " + (e.entry_hash || "") + "\nPrevious " + (e.prev_hash || ""), text: String(e.entry_hash || "").slice(0, 12) }),
+    ]);
   }
 
   function render() {
     var mount = document.getElementById("auditLogMount");
     if (!mount) return;
+    var old = mount.querySelector(".ds-scroll");
+    var top = old ? old.scrollTop : 0;
     clear(mount);
-    var wrap = el("div", { style: { display: "flex", flexDirection: "column", height: "100%", background: "var(--ds-void)", color: "var(--ds-ink)", fontFamily: "var(--ds-mono)" } });
-    if (window.proxsynthUi && window.proxsynthUi.isGlobalProject()) {
-      var bannerHost = el("div");
-      window.proxsynthUi.renderAllProjectBanner(bannerHost);
-      wrap.appendChild(bannerHost);
+    var integrity = state.integrity;
+    var head = el("div", { class: "ds-toolbar ds-toolbar--bar" }, [
+      el("button", { type: "button", class: "ds-btn", text: "Check the log", onclick: verify }),
+      el("button", { type: "button", class: "ds-btn", text: "Refresh", onclick: refresh }),
+      integrity ? el("span", { class: integrity.valid ? "ds-text-verified" : "ds-text-confirmed", text: integrity.valid ? integrity.entries + " entries, none altered" : "Some entries were altered" }) : null,
+      el("span", { class: "ds-text-dim", text: "Project " + currentProject() }),
+    ]);
+    var body = el("div", { class: "ds-pane ds-pane--list" });
+    window.proxsynthUi.renderAllProjectBanner(body);
+    if (state.error) body.appendChild(el("p", { class: "ds-banner ds-banner--error", role: "alert", text: state.error }));
+    if (integrity && !integrity.valid) {
+      body.appendChild(el("p", { class: "ds-banner ds-banner--error", role: "alert", text: "The hash chain is broken: " + JSON.stringify(integrity.problems || []) }));
     }
-    var head = el("div", { style: { display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center", padding: "10px 12px", borderBottom: "1px solid var(--ds-line)", background: "var(--ds-raised)" } });
-    head.appendChild(el("div", { style: { fontSize: "13px", fontWeight: "700" }, text: "Engagement Audit Log (append-only, hash-chained)" }));
-    head.appendChild(el("span", { style: { fontSize: "11px", color: "var(--ds-ink-dim)" }, text: "project: " + currentProject() }));
-    var valid = state.integrity && state.integrity.valid;
-    var badgeTone = !state.integrity ? "var(--ds-ink-dim)" : (valid ? "var(--ds-verified)" : "var(--ds-confirmed)");
-    head.appendChild(el("span", { style: { padding: "2px 8px", borderRadius: "999px", border: "1px solid " + badgeTone, color: badgeTone, fontSize: "10px", fontWeight: "700" }, text: !state.integrity ? "NO DATA" : (valid ? "CHAIN VALID (" + state.integrity.entries + ")" : "CHAIN CORRUPTED") }));
-    head.appendChild(el("button", { class: "ds-btn", text: "Refresh", onclick: refresh }));
-    head.appendChild(el("button", { class: "ds-btn ds-btn--primary", text: "Verify Hash Chain", onclick: verify }));
-    wrap.appendChild(head);
-
-    if (state.error) wrap.appendChild(el("div", { style: { padding: "8px 12px", color: "var(--ds-confirmed)", background: "var(--ds-confirmed-wash)", fontSize: "11px" }, text: state.error }));
-    if (state.integrity && !state.integrity.valid) {
-      wrap.appendChild(el("div", { style: { padding: "8px 12px", color: "var(--ds-confirmed)", background: "var(--ds-confirmed-wash)", fontSize: "11px" }, text: "Integrity check failed: " + JSON.stringify(state.integrity.problems || []) }));
+    if (state.entries.length) {
+      body.appendChild(el("div", { class: "ds-scroll", tabindex: "0", role: "region", "aria-label": "Audit entries" }, [
+        el("table", { class: "ds-table ds-table--stack" }, [
+          el("thead", {}, [el("tr", {}, ["Time", "Who", "What", "Object", "Details", "Hash"].map(function (h) { return el("th", { text: h }); }))]),
+          el("tbody", {}, state.entries.slice().reverse().map(row)),
+        ]),
+      ]));
+    } else if (!state.error) {
+      body.appendChild(el("div", { class: "ds-state" }, state.loading ? [el("p", { class: "ds-state__title", text: "Loading the audit log" })] : [
+        el("p", { class: "ds-state__title", text: "Nothing recorded yet" }),
+        el("p", { class: "ds-state__hint", text: "Scope changes, approvals, finding decisions, high-risk commands, exports and deletions of this project are listed here. Entries cannot be edited." }),
+      ]));
     }
-
-    var body = el("div", { style: { flex: "1", overflow: "auto" } });
-    if (state.loading && !state.entries.length) {
-      body.appendChild(el("div", { style: { padding: "20px", fontSize: "12px", color: "var(--ds-ink-dim)" }, text: "Loading audit log…" }));
-    } else if (!state.entries.length) {
-      body.appendChild(el("div", { style: { padding: "20px", fontSize: "12px", color: "var(--ds-ink-dim)" }, text: "No audit entries recorded for this project yet. Scope changes, HITL decisions, finding transitions, high-risk commands, project clears and exports are appended here." }));
-    } else {
-      var table = el("table", { class: "ds-table" });
-      var thead = el("thead");
-      var htr = el("tr");
-      ["#", "Timestamp", "Actor", "Action", "Resource", "Details", "Prev Hash", "Entry Hash"].forEach(function (h) { htr.appendChild(el("th", { text: h })); });
-      thead.appendChild(htr); table.appendChild(thead);
-      var tbody = el("tbody");
-      state.entries.slice().reverse().forEach(function (e) {
-        var tr = el("tr");
-        tr.appendChild(el("td", { text: String(e.id) }));
-        tr.appendChild(el("td", { text: String(e.created_at || "").replace("T", " ").slice(0, 19) }));
-        tr.appendChild(el("td", { text: String(e.actor_type || "") + ":" + String(e.actor_id || "") }));
-        tr.appendChild(el("td", { style: { color: "var(--ds-signal)", fontWeight: "700" }, text: e.action || "" }));
-        tr.appendChild(el("td", { text: String(e.resource_type || "") + " " + String(e.resource_id || "") }));
-        tr.appendChild(el("td", { style: { whiteSpace: "normal", maxWidth: "360px", wordBreak: "break-word" }, text: JSON.stringify(e.details || {}) }));
-        tr.appendChild(el("td", { title: e.prev_hash || "", style: { color: "var(--ds-ink-mute)" }, text: String(e.prev_hash || "").slice(0, 12) }));
-        tr.appendChild(el("td", { title: e.entry_hash || "", style: { color: "var(--ds-verified)" }, text: String(e.entry_hash || "").slice(0, 12) }));
-        tbody.appendChild(tr);
-      });
-      table.appendChild(tbody);
-      body.appendChild(table);
-    }
-    wrap.appendChild(body);
-    mount.appendChild(wrap);
+    mount.appendChild(el("div", { class: "ds-work" }, [head, body]));
+    var fresh = mount.querySelector(".ds-scroll");
+    if (fresh) fresh.scrollTop = top;
   }
 
   window.proxsynthAudit = { refresh: refresh, verify: verify, state: state };
-  window.addEventListener("proxsynth-project-changed", function () { if (document.getElementById("auditLogMount")) refresh(); });
-  document.addEventListener("DOMContentLoaded", function () { setTimeout(function () { if (document.getElementById("auditLogMount")) refresh(); }, 800); });
+  window.addEventListener("proxsynth-project-changed", function () { state.entries = []; state.integrity = null; refresh(); });
+  document.addEventListener("DOMContentLoaded", function () { setTimeout(refresh, 800); });
 })();

@@ -1,18 +1,16 @@
-/* Proxsynth HITL Approval Gate UI — header trigger + top-right drawer with
-   Pending/History tabs (History shows CONSUMED/EXPIRED/APPROVED/DENIED decisions).
-   Includes live pending counter badges, first-class tool_install rendering and
-   visibility-aware polling. */
+/* Proxsynth approvals: the button in the top bar and the panel it opens, with the
+   actions that wait for the operator and the earlier decisions (HITL queue).
+   The panel is only redrawn when the list changes, so a reason that is being typed
+   stays. Polling stops while the page is hidden. */
 (function () {
   if (window.proxsynthHitl) return;
 
   // Shared UI core (core/ui.js) — consume proxsynthUi instead of duplicating boilerplate.
   function api(path, opts) { return window.proxsynthUi.api(path, opts); }
-  function getApp() { return window.proxsynthUi.getApp(); }
   function currentProject() { return window.proxsynthUi.currentProject(); }
   function el(tag, attrs, children) { return window.proxsynthUi.el(tag, attrs, children); }
   function clear(n) { return window.proxsynthUi.clear(n); }
   function toast(title, message, type) { return window.proxsynthUi.toast(title, message, type); }
-  function refreshIcons(root) { return window.proxsynthUi.refreshIcons(root); }
   function humanStatus(raw) { return window.proxsynthUi.humanStatus(raw); }
   function statusPill(raw) { return window.proxsynthUi.statusPill(raw); }
 
@@ -21,8 +19,22 @@
   var open = false;
   var historyMode = false;
   var seen = {};
+  var drafts = {};     // request_id -> reason typed so far
+  var deciding = {};   // request_id -> true while the answer is being sent
+  var drawnAs = "";
   var wrap = null;
   var pollTask = null;
+
+  var ACTIONS = {
+    tool_install: "Install a tool", ot_write: "Write to an industrial device", modbus_write: "Write to an industrial device",
+    ad_acl_write: "Change Active Directory permissions", cli_high_risk: "Run a high-risk command", workflow_audit: "Run a workflow test"
+  };
+  // Approved once means run once for these. CONSUMED marks an approval that was used.
+  var ONE_TIME = ["tool_install", "ot_write", "modbus_write", "ad_acl_write"];
+  function kind(a) { return String(a.action_type || "").toLowerCase(); }
+  function actionName(a) { return ACTIONS[kind(a)] || humanStatus(a.action_type || "action"); }
+  function packageOf(a) { var d = a.details || {}; return String(d.package_name || d.package || a.target || "unknown"); }
+  function sourceOf(a) { return String((a.details || {}).source || "apt").toLowerCase(); }
 
   function ensureWrap() {
     if (wrap) return wrap;
@@ -32,63 +44,33 @@
   }
 
   function ensureHeaderMount() {
-    var host = document.getElementById("headerRightControls") || document.querySelector("header > div:last-child") || document.querySelector("header");
+    var host = document.getElementById("headerRightControls") || document.querySelector("header");
     if (!host) return null;
     var mount = document.getElementById("hitlHeaderMount");
-    if (!mount) {
-      mount = el("span", { id: "hitlHeaderMount", style: { display: "inline-flex", alignItems: "center" } });
-      // Right-side header control group, next to the Intercept toggle.
-      host.insertBefore(mount, host.firstChild);
-    } else if (mount.parentNode !== host) {
-      host.insertBefore(mount, host.firstChild);
-    }
-    return mount;
-  }
-
-  function ensureSidebarMount() {
-    var aside = document.querySelector('aside[aria-label="Application Navigation Rail"]');
-    if (!aside) return null;
-    var mount = document.getElementById("hitlSidebarMount");
-    if (!mount) {
-      mount = el("div", { id: "hitlSidebarMount", style: { padding: "0 8px 6px", flexShrink: "0" } });
-      aside.appendChild(mount);
-    } else if (mount.parentNode !== aside) {
-      aside.appendChild(mount);
-    }
+    if (!mount) mount = el("span", { id: "hitlHeaderMount" });
+    if (mount.parentNode !== host) host.insertBefore(mount, host.firstChild);
     return mount;
   }
 
   function fetchPending() {
     return api("/api/hitl/approvals?status=PENDING&limit=50").then(function (res) {
-      if (!res.ok) return null;
-      return res.json();
+      return res.ok ? res.json() : null;
     }).then(function (data) {
       if (!data) return;
-      var list = data.approvals || [];
-      list.forEach(function (a) {
-        if (!seen[a.request_id]) {
-          seen[a.request_id] = true;
-          var label = String(a.action_type || "high-risk action");
-          var targetLabel = String(a.target || "unknown");
-          if (String(a.action_type || "").toLowerCase() === "tool_install") {
-            var det = a.details || {};
-            label = "custom package install";
-            targetLabel = String(det.package_name || det.package || a.target || "unknown") + " (" + String(det.source || "apt") + ")";
-          }
-          toast("HITL Approval Required",
-            label + " -> " + targetLabel + " (request " + String(a.request_id).slice(0, 8) + "). Open the approval drawer.",
-            "warning");
-        }
+      approvals = data.approvals || [];
+      approvals.forEach(function (a) {
+        if (seen[a.request_id]) return;
+        seen[a.request_id] = true;
+        if (open) return;   // It is already on the screen.
+        toast("The agent needs your approval", actionName(a) + ": " + (kind(a) === "tool_install" ? packageOf(a) : a.target || ""), "warning");
       });
-      approvals = list;
       render();
     }).catch(function () { });
   }
 
   function fetchRecent() {
     return api("/api/hitl/approvals?limit=30").then(function (res) {
-      if (!res.ok) return null;
-      return res.json();
+      return res.ok ? res.json() : null;
     }).then(function (data) {
       if (!data) return;
       recent = data.approvals || [];
@@ -99,47 +81,31 @@
   function poll() {
     if (document.hidden) return;
     fetchPending();
-    fetchRecent();
+    if (open) fetchRecent();
   }
 
   function decide(requestId, decision) {
-    var reasonEl = document.getElementById("hitlReason_" + requestId);
-    var reason = reasonEl ? reasonEl.value : "";
+    deciding[requestId] = true;
+    render();
     api("/api/hitl/approvals/" + encodeURIComponent(requestId) + "/decide", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ decision: decision, reason: reason, actor: "operator" }),
+      body: JSON.stringify({ decision: decision, reason: drafts[requestId] || "", actor: "operator" }),
     }).then(function (res) {
-      if (!res.ok) throw new Error("HTTP " + res.status);
-      return res.json();
+      if (res.ok) return res.json();
+      return res.json().catch(function () { return {}; }).then(function (body) {
+        throw new Error(body.detail || (body.error && body.error.message) || "The server answered " + res.status + ".");
+      });
     }).then(function () {
-      delete seen[requestId];
-      // Immediate local UI refresh before the authoritative poll resolves.
+      delete drafts[requestId];
       approvals = approvals.filter(function (a) { return a.request_id !== requestId; });
-      render();
-      var verb = decision === "APPROVED" ? "approved" : "denied";
-      toast("HITL " + decision, "Approval request " + String(requestId).slice(0, 8) + " " + verb + ".", "success");
-      poll();
+      toast(decision === "APPROVED" ? "Approved" : "Denied", decision === "APPROVED" ? "The agent can continue." : "The agent was told not to do this.", "success");
     }).catch(function (e) {
-      toast("HITL decision failed", e && e.message ? e.message : String(e), "error");
+      toast("Your decision was not saved", e && e.message ? e.message : String(e), "error");
+    }).then(function () {
+      delete deciding[requestId];
+      render();
+      poll();
     });
-  }
-
-  function statusTone(status) {
-    var s = String(status || "").toUpperCase();
-    if (s === "CONSUMED") return "var(--ds-agent)";
-    if (s === "EXPIRED") return "var(--ds-ink-dim)";
-    if (s === "APPROVED") return "var(--ds-verified)";
-    if (s === "DENIED") return "var(--ds-confirmed)";
-    return "var(--ds-potential)";
-  }
-
-  function statusSummary(a) {
-    var bits = [];
-    if (a.status) bits.push(String(a.status).toUpperCase());
-    if (a.decided_at) bits.push("decided " + String(a.decided_at).replace("T", " ").slice(0, 19));
-    if (a.consumed_at) bits.push("consumed " + String(a.consumed_at).replace("T", " ").slice(0, 19));
-    if (a.expires_at) bits.push("expires " + String(a.expires_at).replace("T", " ").slice(0, 19));
-    return bits.join(" | ");
   }
 
   function parseExpiryMs(value) {
@@ -152,269 +118,176 @@
 
   function ttlLabel(a) {
     var ms = parseExpiryMs(a && a.expires_at);
-    if (ms === null) return "No expiry metadata";
+    if (ms === null) return "";
     var diff = Math.floor((ms - Date.now()) / 1000);
     if (diff <= 0) return "Expired";
     var h = Math.floor(diff / 3600);
     var m = Math.floor((diff % 3600) / 60);
-    var s = diff % 60;
-    if (h > 0) return "Expires in " + h + "h " + m + "m";
-    if (m > 0) return "Expires in " + m + "m " + s + "s";
-    return "Expires in " + s + "s";
+    return "Expires in " + (h ? h + " h " + m + " min" : m ? m + " min" : diff + " s");
   }
 
-  function infoRow(label, value, mono) {
-    var row = el("div", { style: { display: "flex", gap: "8px", alignItems: "baseline", marginBottom: "3px" } });
-    row.appendChild(el("span", { style: { minWidth: "86px", color: "var(--ds-ink-mute)", fontSize: "9px", textTransform: "uppercase", letterSpacing: "0.05em", fontWeight: "700" }, text: label }));
-    row.appendChild(el("span", { style: { color: "var(--ds-ink)", fontSize: "11px", wordBreak: "break-word", fontFamily: mono === false ? "var(--ds-sans)" : "var(--ds-mono)" }, text: String(value === null || value === undefined || value === "" ? "-" : value) }));
-    return row;
+  function facts(rows) {
+    return el("table", { class: "ds-kv ds-kv--named" }, [el("tbody", {}, rows.filter(function (r) { return r[1]; }).map(function (r) {
+      return el("tr", {}, [el("td", { class: "k", text: r[0] }), el("td", { class: "v", text: String(r[1]) })]);
+    }))]);
   }
 
-  function renderToolInstallDetails(card, a, details) {
-    var pkg = details.package_name || details.package || a.target || "-";
-    var source = String(details.source || "apt").toLowerCase() === "pipx" ? "pipx" : String(details.source || "apt").toLowerCase();
-    var container = details.container || "proxsynth-kali-worker";
-    var reason = a.reason || details.reason || details.agent_reason || details.message || "No reason supplied by agent";
-    var fp = String(a.action_fingerprint || "").slice(0, 12) || "-";
-
-    var box = el("div", { style: { padding: "7px 8px", borderRadius: "7px", background: "var(--ds-sunken)", border: "1px solid var(--ds-line)", marginBottom: "6px" } });
-    box.appendChild(infoRow("Package", pkg));
-    var srcRow = el("div", { style: { display: "flex", gap: "8px", alignItems: "center", marginBottom: "3px" } });
-    srcRow.appendChild(el("span", { style: { minWidth: "86px", color: "var(--ds-ink-mute)", fontSize: "9px", textTransform: "uppercase", letterSpacing: "0.05em", fontWeight: "700" }, text: "Source" }));
-    srcRow.appendChild(el("span", { class: "ds-pill " + (source === "pipx" ? "ds-pill--verified" : "ds-pill--pending"), text: source }));
-    srcRow.appendChild(el("span", { style: { color: "var(--ds-ink-dim)", fontSize: "10px" }, text: source === "pipx" ? "isolated pipx environment" : "apt package manager" }));
-    box.appendChild(srcRow);
-    box.appendChild(infoRow("Container", container));
-    box.appendChild(infoRow("Reason", reason, false));
-    card.appendChild(box);
-
-    var guard = el("div", { style: { display: "flex", flexWrap: "wrap", gap: "5px", alignItems: "center", marginBottom: "6px" } });
-    guard.appendChild(el("span", {
-      class: "ds-pill ds-pill--agent",
-      text: "Single-Use • SHA-256 Fingerprint Bound",
-      title: String(a.action_fingerprint || ""),
-    }));
-    guard.appendChild(el("span", {
-      style: { fontFamily: "var(--ds-mono)", fontSize: "9px", padding: "2px 6px", borderRadius: "999px", border: "1px solid var(--ds-line)", background: "var(--ds-overlay)", color: "var(--ds-ink-dim)" },
-      title: a.action_fingerprint || "",
-      text: "fp: " + fp,
-    }));
-    guard.appendChild(el("span", {
-      style: { fontFamily: "var(--ds-mono)", fontSize: "9px", padding: "2px 6px", borderRadius: "999px", border: "1px solid var(--ds-line)", background: "var(--ds-overlay)", color: "var(--ds-ink-dim)" },
-      text: ttlLabel(a),
-    }));
-    card.appendChild(guard);
-  }
-
-  function renderDecisionCard(a, interactive) {
+  function card(a, interactive) {
     var details = a.details || {};
-    var isToolInstall = String(a.action_type || "").toLowerCase() === "tool_install";
-    var card = el("div", { style: { padding: "9px", borderRadius: "8px", border: "1px solid var(--ds-line)", background: "var(--ds-void)", marginBottom: "8px" } });
-    var top = el("div", { style: { display: "flex", flexWrap: "wrap", gap: "5px", alignItems: "center", marginBottom: "5px" } });
-    top.appendChild(el("span", { style: { padding: "1px 6px", borderRadius: "5px", background: "var(--ds-confirmed-wash)", color: interactive ? "var(--ds-confirmed)" : statusTone(a.status), fontWeight: "700", fontSize: "10px", border: "1px solid " + (interactive ? "var(--ds-confirmed)" : statusTone(a.status)) }, text: interactive ? (a.risk_level || "HIGH") : humanStatus(a.status) }));
-    top.appendChild(el("span", { style: { fontWeight: "700" }, text: a.action_type || "action" }));
-    top.appendChild(el("span", { style: { color: "var(--ds-ink-dim)" }, text: "project: " + (a.project || "default") }));
-    if (interactive) {
-      try { top.appendChild(statusPill("PENDING_HITL")); } catch (e) { }
-    } else {
-      try { top.appendChild(statusPill(a.status || "UNKNOWN")); } catch (e) { }
-    }
-    card.appendChild(top);
+    var install = kind(a) === "tool_install";
+    var rows = install ? [
+      ["Package", packageOf(a)],
+      ["Source", sourceOf(a) === "pipx" ? "pipx, in its own environment" : sourceOf(a)],
+      ["Container", details.container || "proxsynth-kali-worker"],
+      ["Reason", details.reason || details.agent_reason || details.message || a.reason],
+    ] : [["Target", a.target]];
+    rows.push(["Asked by", a.requested_by || "agent"]);
+    if (String(currentProject()).toUpperCase() === "ALL") rows.push(["Project", a.project || "default"]);
+    if (a.campaign_id) rows.push(["Campaign", a.campaign_id]);
 
-    if (isToolInstall) {
-      renderToolInstallDetails(card, a, details);
+    var node = el("article", { class: "ds-entry" }, [
+      el("div", { class: "ds-toolbar" }, [
+        el("strong", { text: actionName(a) }),
+        interactive ? window.proxsynthUi.badge(humanStatus(a.risk_level || "HIGH") + " risk", String(a.risk_level || "HIGH").toLowerCase()) : statusPill(a.status || "UNKNOWN"),
+      ]),
+      facts(rows),
+    ]);
+    if (!install && Object.keys(details).length) node.appendChild(el("pre", { class: "ds-codeview", text: JSON.stringify(details, null, 2) }));
+
+    if (!interactive) {
+      var when = function (v) { return String(v).replace("T", " ").slice(0, 16); };
+      node.appendChild(el("small", { text: [
+        a.created_at && "Asked " + when(a.created_at), a.decided_at && "decided " + when(a.decided_at) + (a.decided_by ? " by " + a.decided_by : ""),
+        a.consumed_at && "used " + when(a.consumed_at)].filter(Boolean).join(", ") }));
+      if (a.reason && !install) node.appendChild(el("p", { text: a.reason }));
+      return node;
     }
 
-    card.appendChild(el("div", { style: { color: "var(--ds-ink)", wordBreak: "break-word", marginBottom: "3px" }, text: "Target: " + (a.target || "-") }));
-    card.appendChild(el("div", { style: { color: "var(--ds-ink-mute)", fontSize: "10px", marginBottom: "3px" }, text: statusSummary(a) }));
-    if (a.campaign_id) card.appendChild(el("div", { style: { color: "var(--ds-ink-mute)", fontSize: "10px", marginBottom: "3px" }, text: "campaign: " + a.campaign_id }));
-    if (details && Object.keys(details).length) {
-      card.appendChild(el("pre", { style: { margin: "0 0 6px", padding: "5px 6px", borderRadius: "5px", background: "var(--ds-sunken)", color: "var(--ds-ink-dim)", fontSize: "10px", whiteSpace: "pre-wrap", wordBreak: "break-word", maxHeight: "90px", overflow: "auto" }, text: JSON.stringify(details, null, 2) }));
-    }
-    card.appendChild(el("div", { style: { color: "var(--ds-ink-mute)", fontSize: "10px", marginBottom: interactive ? "5px" : "0" }, text: "request_id: " + a.request_id + " | requested_by: " + (a.requested_by || "agent") + (a.decided_by ? " | decided_by: " + a.decided_by : "") }));
-    if (a.reason && !isToolInstall) card.appendChild(el("div", { style: { color: "var(--ds-ink-dim)", fontSize: "10px", marginBottom: interactive ? "5px" : "0" }, text: "reason: " + a.reason }));
-    if (interactive) {
-      var reason = el("input", {
-        id: "hitlReason_" + a.request_id, type: "text", placeholder: "Decision reason (optional)...",
-        style: { width: "100%", boxSizing: "border-box", background: "var(--ds-sunken)", color: "var(--ds-ink)", border: "1px solid var(--ds-line)", borderRadius: "6px", padding: "5px 7px", fontFamily: "var(--ds-mono)", fontSize: "10px", marginBottom: "6px" }
-      });
-      card.appendChild(reason);
-      var row = el("div", { style: { display: "flex", gap: "6px" } });
-      row.appendChild(el("button", { type: "button", class: "ds-btn ds-btn--primary", style: { fontSize: "10px", padding: "4px 9px" }, text: "Approve", onclick: function () { decide(a.request_id, "APPROVED"); } }));
-      row.appendChild(el("button", { type: "button", class: "ds-btn ds-btn--danger", style: { fontSize: "10px", padding: "4px 9px" }, text: "Deny", onclick: function () { decide(a.request_id, "DENIED"); } }));
-      card.appendChild(row);
-    } else {
-      // Show decision/consumption/expiry times for history verification.
-      var timeline = el("div", { style: { display: "flex", flexWrap: "wrap", gap: "4px", marginTop: "5px", fontSize: "9px", color: "var(--ds-ink-mute)" } });
-      ["created_at", "decided_at", "consumed_at", "expires_at"].forEach(function (k) {
-        if (!a[k]) return;
-        timeline.appendChild(el("span", { style: { padding: "1px 5px", borderRadius: "4px", border: "1px solid var(--ds-line)", background: "var(--ds-overlay)" }, text: k.replace("_at", "") + ": " + String(a[k]).replace("T", " ").slice(0, 19) }));
-      });
-      card.appendChild(timeline);
-    }
-    return card;
+    var print = String(a.action_fingerprint || "").slice(0, 12);
+    node.appendChild(el("small", { title: String(a.action_fingerprint || "") }, [
+      el("span", { dataset: { expires: a.request_id }, text: ttlLabel(a) }),
+      (ttlLabel(a) ? ". " : "") + "Your approval counts for exactly this action" + (ONE_TIME.indexOf(kind(a)) === -1 ? "" : ", one time") + (print ? " (" + print + ")." : "."),
+    ]));
+    var reason = el("input", {
+      id: "hitlReason_" + a.request_id, class: "ds-input", type: "text", value: drafts[a.request_id] || "",
+      oninput: function () { drafts[a.request_id] = reason.value; },
+    });
+    node.appendChild(window.proxsynthUi.field("Reason (optional)", reason));
+    var busy = Boolean(deciding[a.request_id]);
+    node.appendChild(el("div", { class: "ds-toolbar" }, [
+      el("button", { type: "button", class: "ds-btn ds-btn--primary", text: "Approve", disabled: busy, onclick: function () { decide(a.request_id, "APPROVED"); } }),
+      el("button", { type: "button", class: "ds-btn ds-btn--danger", text: "Deny", disabled: busy, onclick: function () { decide(a.request_id, "DENIED"); } }),
+    ]));
+    return node;
   }
 
-  function renderBadge(count) {
-    return el("span", {
-      id: "hitlPendingCount",
-      class: "hitl-count-badge" + (count ? "" : " is-zero"),
-      title: count + " pending approval(s)",
-      text: String(count),
-    });
+  function inProject(a) {
+    var proj = currentProject();
+    return proj === "ALL" || !a.project || a.project === proj;
+  }
+
+  function renderButton(count) {
+    var mount = ensureHeaderMount();
+    if (!mount) return;
+    var btn = document.getElementById("hitlApprovalFab");
+    if (!btn) {
+      btn = el("button", { id: "hitlApprovalFab", type: "button", title: "Actions waiting for your approval", onclick: function () { toggle(!open); } },
+        ["Approvals", el("span", { id: "hitlPendingCount" })]);
+      mount.appendChild(btn);
+    }
+    btn.className = "ds-icon-btn" + (count ? " ds-pill--potential" : "");
+    btn.setAttribute("aria-label", "Approvals, " + count + " waiting");
+    btn.setAttribute("aria-expanded", open ? "true" : "false");
+    var badge = document.getElementById("hitlPendingCount");
+    badge.className = "hitl-count-badge" + (count ? "" : " is-zero");
+    badge.textContent = String(count);
+  }
+
+  function tab(label, count, history) {
+    return el("button", {
+      type: "button", role: "tab", class: "ds-tab", "aria-selected": historyMode === history ? "true" : "false",
+      onclick: function () { historyMode = history; if (history) fetchRecent(); render(); },
+    }, [el("span", { text: label }), el("span", { text: String(count) })]);
   }
 
   function render() {
-    var mount = ensureHeaderMount();
-    var sidebarMount = ensureSidebarMount();
-    var proj = currentProject();
-    var visible = approvals.filter(function (a) { return proj === "ALL" || !a.project || a.project === proj; });
-    var count = visible.length;
+    var waiting = approvals.filter(inProject);
+    var history = recent.filter(function (a) { return inProject(a) && String(a.status || "").toUpperCase() !== "PENDING"; });
+    renderButton(waiting.length);
+    var root = ensureWrap();
+    if (!open) { clear(root); drawnAs = ""; return; }
 
-    // Header trigger button (replaces old bottom-left floating FAB that covered the sidebar footer).
-    if (mount) {
-      clear(mount);
-      var active = count > 0;
-      var btn = el("button", {
-        id: "hitlApprovalFab",
-        type: "button",
-        class: "ds-btn" + (open ? " ds-btn--primary" : "") + (active ? " ds-pill ds-pill--potential" : ""),
-        title: "Human-in-the-Loop approval queue (click to open; History shows CONSUMED/EXPIRED/APPROVED/DENIED)",
-        "aria-label": "HITL Approval Queue, " + count + " pending",
-        "aria-expanded": open ? "true" : "false",
-        style: { display: "inline-flex", alignItems: "center", gap: "5px", padding: "5px 9px", fontSize: "11px", fontWeight: "700" },
-        onclick: function () { open = !open; render(); if (open) poll(); },
+    // Same list as before: only the remaining time changes.
+    var now = JSON.stringify([historyMode, currentProject(), waiting, history, deciding]);
+    if (now === drawnAs) {
+      waiting.forEach(function (a) {
+        Array.prototype.forEach.call(root.querySelectorAll("[data-expires]"), function (n) { if (n.dataset.expires === String(a.request_id)) n.textContent = ttlLabel(a); });
       });
-      btn.appendChild(document.createTextNode("HITL"));
-      btn.appendChild(renderBadge(count));
-      mount.appendChild(btn);
+      return;
     }
+    drawnAs = now;
+    var focused = root.contains(document.activeElement) ? document.activeElement : null;
+    var keep = focused && focused.id ? { id: focused.id, at: focused.selectionStart } : null;
+    clear(root);
 
-    if (sidebarMount) {
-      clear(sidebarMount);
-      var sbtn = el("button", {
-        id: "hitlSidebarBtn",
-        type: "button",
-        class: "hitl-sidebar-btn",
-        title: "HITL Approval Queue (" + count + " pending)",
-        "aria-label": "HITL Approval Queue, " + count + " pending",
-        onclick: function () { open = true; render(); poll(); },
-      });
-      sbtn.appendChild(el("i", { "data-lucide": "shield-alert", style: { width: "13px", height: "13px", color: count ? "var(--ds-potential)" : "var(--ds-ink-mute)" } }));
-      sbtn.appendChild(el("span", { style: { flex: "1", textAlign: "left" }, text: "Approvals" }));
-      sbtn.appendChild(el("span", {
-        id: "hitlSidebarPendingCount",
-        class: "hitl-count-badge" + (count ? "" : " is-zero"),
-        text: String(count),
-      }));
-      sidebarMount.appendChild(sbtn);
-      refreshIcons(sidebarMount);
+    var list = historyMode ? history : waiting;
+    var ui = window.proxsynthUi;
+    var body = el("div", { class: "ds-approvals__list" }, list.length ? list.map(function (a) { return card(a, !historyMode); }) : [
+      historyMode
+        ? ui.emptyState({ title: "No decisions yet", hint: "What you approve or deny is listed here." })
+        : ui.emptyState({ title: "Nothing is waiting", hint: "The agent stops and asks here before it writes to industrial devices, changes Active Directory, installs a tool or runs a high-risk command." }),
+    ]);
+    root.appendChild(el("div", { id: "hitlApprovalDrawer", class: "ds-approvals", role: "dialog", "aria-label": "Approvals", onkeydown: function (ev) { if (ev.key === "Escape") { ev.stopPropagation(); toggle(false); } } }, [
+      el("div", { class: "ds-approvals__head" }, [
+        el("h2", { class: "ds-modal__title", text: "Approvals" }),
+        el("button", { type: "button", class: "ds-btn ds-btn--sm ds-btn--quiet ds-icon-only", "aria-label": "Close approvals", onclick: function () { toggle(false); } }, [el("i", { "data-lucide": "x" })]),
+      ]),
+      el("div", { class: "ds-tabs", role: "tablist" }, [tab("Waiting", waiting.length, false), tab("History", history.length, true)]),
+      body,
+    ]));
+    ui.refreshIcons(root);
+    var again = keep && document.getElementById(keep.id);
+    if (again) {
+      again.focus();
+      try { again.setSelectionRange(keep.at, keep.at); } catch (e) { }
     }
+  }
 
-    var wrapEl = ensureWrap();
-    clear(wrapEl);
-    if (!open) return;
-
-    var drawer = el("div", {
-      id: "hitlApprovalDrawer", role: "dialog", "aria-label": "HITL Approval Queue & History",
-      style: {
-        position: "fixed", top: "56px", right: "16px", zIndex: "10001",
-        width: "min(460px, calc(100vw - 24px))", maxHeight: "calc(100vh - 72px)", overflowY: "auto",
-        background: "var(--ds-raised)", color: "var(--ds-ink)", border: "1px solid var(--ds-line-strong)",
-        borderRadius: "12px", padding: "12px", fontFamily: "var(--ds-mono)", fontSize: "11px",
-        boxShadow: "var(--ds-shadow-pop)",
-      },
-    });
-    var head = el("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "8px", gap: "6px" } });
-    head.appendChild(el("div", { style: { fontWeight: "700", fontSize: "12px" }, text: "HITL Approval Queue" }));
-    var tabs = el("div", { style: { display: "inline-flex", gap: "4px" } });
-    tabs.appendChild(el("button", {
-      type: "button", class: "ds-btn" + (!historyMode ? " ds-btn--primary" : ""), style: { fontSize: "10px", padding: "3px 7px" },
-      text: "Pending (" + count + ")", onclick: function () { historyMode = false; render(); },
-    }));
-    tabs.appendChild(el("button", {
-      type: "button", class: "ds-btn" + (historyMode ? " ds-btn--primary" : ""), style: { fontSize: "10px", padding: "3px 7px" },
-      text: "History (" + recent.length + ")", onclick: function () { historyMode = true; fetchRecent(); render(); },
-    }));
-    head.appendChild(tabs);
-    head.appendChild(el("button", { type: "button", class: "ds-btn", text: "\u2715", "aria-label": "Close HITL queue", style: { padding: "3px 7px" }, onclick: function () { open = false; render(); } }));
-    drawer.appendChild(head);
-
-    if (!historyMode) {
-      if (!count) {
-        if (window.proxsynthUi && window.proxsynthUi.emptyState) {
-          drawer.appendChild(window.proxsynthUi.emptyState({
-            icon: "shield-check",
-            title: "No pending approvals",
-            hint: "High-risk actions like OT writes, live AD ACL changes and custom tool installs pause here for explicit operator approval.",
-            actions: [
-              { label: "Connect AI", primary: true, onclick: function () { if (window.proxsynthConnectAi && window.proxsynthConnectAi.open) window.proxsynthConnectAi.open(); } },
-              { label: "Refresh", onclick: poll },
-            ],
-          }));
-        } else {
-          drawer.appendChild(el("div", { style: { color: "var(--ds-ink-dim)", padding: "8px 0" }, text: "No pending high-risk actions. OT writes, live AD ACL changes and exploit/destructive CLI commands pause here for operator approval." }));
-        }
-      }
-      visible.forEach(function (a) { drawer.appendChild(renderDecisionCard(a, true)); });
-    } else {
-      var history = recent.filter(function (a) { return proj === "ALL" || !a.project || a.project === proj; });
-      if (!history.length) {
-        if (window.proxsynthUi && window.proxsynthUi.emptyState) {
-          drawer.appendChild(window.proxsynthUi.emptyState({
-            icon: "history",
-            title: "No approval history yet",
-            hint: "Decisions on high-risk actions appear here with their fingerprint, decision reason and consumption timeline.",
-            actions: [{ label: "View Pending", onclick: function () { historyMode = false; render(); } }],
-          }));
-        } else {
-          drawer.appendChild(el("div", { style: { color: "var(--ds-ink-dim)", padding: "8px 0" }, text: "No approval decisions recorded yet." }));
-        }
-      }
-      history.forEach(function (a) { drawer.appendChild(renderDecisionCard(a, false)); });
-    }
-    wrapEl.appendChild(drawer);
+  function toggle(show) {
+    open = Boolean(show);
+    render();
+    if (open) return poll();
+    var btn = document.getElementById("hitlApprovalFab");
+    if (btn) btn.focus();
   }
 
   function init() {
     ensureWrap();
-    ensureHeaderMount();
-    ensureSidebarMount();
     render();
     poll();
-    if (!pollTask) {
-      pollTask = window.proxsynthUi.startVisibleInterval(poll, 5000);
-    }
+    if (!pollTask) pollTask = window.proxsynthUi.startVisibleInterval(poll, 5000);
   }
 
   window.addEventListener("proxsynth-ws-message", function (ev) {
     var msg = ev.detail || {};
-    if (msg.type === "HITL_APPROVAL_REQUIRED") {
-      open = true;
-      poll();
-    } else if (msg.type === "HITL_APPROVAL_DECIDED") {
-      poll();
-    }
+    if (msg.type === "HITL_APPROVAL_REQUIRED") { open = true; historyMode = false; poll(); }
+    else if (msg.type === "HITL_APPROVAL_DECIDED") poll();
   });
   window.addEventListener("proxsynth-auth-changed", function () { poll(); });
   window.addEventListener("proxsynth-project-changed", function () { if (open) poll(); render(); });
-  window.addEventListener("proxsynth-tab-changed", function () { if (open) poll(); });
   document.addEventListener("DOMContentLoaded", function () { setTimeout(init, 500); });
-  // Header may be rendered slightly after DOMContentLoaded in slow loads.
-  var bootRetries = 0;
-  (function bootHeaderMount() {
-    bootRetries += 1;
-    if (ensureHeaderMount()) {
-      render();
-      if (bootRetries > 3) return;
-    }
-    if (bootRetries <= 40) setTimeout(bootHeaderMount, 150);
+  // The top bar can appear after this file has loaded.
+  var tries = 0;
+  (function waitForHeader() {
+    tries += 1;
+    if (ensureHeaderMount()) return render();
+    if (tries <= 40) setTimeout(waitForHeader, 150);
   })();
 
   window.proxsynthHitl = {
     refresh: poll,
-    open: function () { open = true; poll(); render(); },
-    close: function () { open = false; render(); },
+    open: function () { toggle(true); },
+    close: function () { toggle(false); },
     setHistory: function (flag) { historyMode = !!flag; if (historyMode) fetchRecent(); render(); },
     pendingCount: function () { return approvals.length; },
   };
